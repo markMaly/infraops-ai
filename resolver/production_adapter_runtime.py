@@ -4,12 +4,16 @@ Not a new recovery engine or phase framework. Collectors call existing modules
 (wan_health, mikrotik_router_health, technitium, qnap, plex, zyxel, …). Mutation
 handoff uses ``execute_supported_software_adapter`` / production write paths.
 Planner recommendations never authorize mutation.
+
+INT-004: Ubuntu NUC is distinct from Raspberry Pi; Docker/Loki/systemd have
+read-only collectors; every dispatch stamps honesty_class.
 """
 from __future__ import annotations
 
 import time
 from typing import Any, Callable
 
+from .adapter_honesty import annotate_honesty
 from .multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
 from .production_device_adapters import PHYSICAL_RECOVERY_CONTRACTS, physical_recovery_capabilities
 from .rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
@@ -761,24 +765,398 @@ def collect_malachov(*, database: str | None = None, now: float | None = None) -
     }
 
 
-def collect_grafana_prometheus(*, probes: dict | None = None, now: float | None = None) -> dict:
+def collect_grafana_prometheus(
+    *,
+    probes: dict | None = None,
+    opener=None,
+    now: float | None = None,
+) -> dict:
     stamp = time.time() if now is None else float(now)
-    probes = probes if isinstance(probes, dict) else {}
+    probes = dict(probes) if isinstance(probes, dict) else {}
+    if not probes and opener is not None:
+        from .monitoring_direct_health import monitoring_direct_health
+
+        prom = monitoring_direct_health("prometheus", opener=opener, clock=lambda: stamp)
+        graf = monitoring_direct_health("grafana", opener=opener, clock=lambda: stamp)
+        loki = monitoring_direct_health("loki", opener=opener, clock=lambda: stamp)
+        probes = {
+            "prometheus_up": prom.get("status") == "healthy",
+            "grafana_up": graf.get("status") == "healthy",
+            "loki_up": loki.get("status") == "healthy",
+            "direct": {"prometheus": prom, "grafana": graf, "loki": loki},
+            "freshness_ok": True,
+        }
     if not probes:
         return {
             "adapter_id": "grafana_prometheus",
             "status": "Not configured",
+            "reason": "live_collector_not_configured",
             "authority": "none",
             "automatic_write": False,
         }
+    prom_up = probes.get("prometheus_up")
+    graf_up = probes.get("grafana_up")
+    loki_up = probes.get("loki_up")
+    if prom_up is True and graf_up is not False:
+        status = "ok"
+    elif prom_up is False or graf_up is False:
+        status = "Degraded"
+    else:
+        status = "Unknown"
     return {
         "adapter_id": "grafana_prometheus",
-        "collector": "application_health/independent_watchdog",
-        "prometheus_up": probes.get("prometheus_up"),
-        "grafana_up": probes.get("grafana_up"),
+        "collector": "application_health/monitoring_direct_health",
+        "prometheus_up": prom_up,
+        "grafana_up": graf_up,
+        "loki_up": loki_up,
         "collectors": probes.get("collectors") if isinstance(probes.get("collectors"), list) else [],
         "freshness_ok": probes.get("freshness_ok"),
-        "status": "ok" if probes.get("prometheus_up") is True else "Degraded",
+        "direct": probes.get("direct") if isinstance(probes.get("direct"), dict) else {},
+        "status": status,
+        "authority": "none",
+        "automatic_write": False,
+        "observed": stamp,
+    }
+
+
+def collect_loki(*, opener=None, probe: dict | None = None, now: float | None = None) -> dict:
+    """Dedicated Loki readiness collector — never folded into silent Grafana success."""
+    stamp = time.time() if now is None else float(now)
+    if isinstance(probe, dict) and probe:
+        healthy = probe.get("status") == "healthy" or probe.get("loki_up") is True
+        return {
+            "adapter_id": "loki",
+            "collector": "monitoring_direct_health",
+            "loki_up": healthy,
+            "probe": probe,
+            "status": "ok" if healthy else "Degraded",
+            "authority": "none",
+            "automatic_write": False,
+            "observed": stamp,
+        }
+    if opener is None:
+        return {
+            "adapter_id": "loki",
+            "status": "Not configured",
+            "reason": "live_collector_not_configured",
+            "authority": "none",
+            "automatic_write": False,
+        }
+    from .monitoring_direct_health import monitoring_direct_health
+
+    result = monitoring_direct_health("loki", opener=opener, clock=lambda: stamp)
+    healthy = result.get("status") == "healthy"
+    return {
+        "adapter_id": "loki",
+        "collector": "monitoring_direct_health",
+        "loki_up": healthy,
+        "probe": result,
+        "status": "ok" if healthy else ("Degraded" if result.get("status") == "unhealthy" else "Unknown"),
+        "authority": "none",
+        "automatic_write": False,
+        "observed": stamp,
+    }
+
+
+def collect_ubuntu_nuc(
+    *,
+    database: str | None = None,
+    observation: dict | None = None,
+    enrollment: list | None = None,
+    host_probes: dict | None = None,
+    now: float | None = None,
+) -> dict:
+    """Ubuntu NUC control-plane RO collector — never aliases Raspberry Pi."""
+    stamp = time.time() if now is None else float(now)
+    from .nuc_control_plane import nuc_control_plane_snapshot, project_nuc_health
+    from .ubuntu_host_adapter import capability_contract, network_observation
+
+    host_network = None
+    if isinstance(host_probes, dict) and host_probes:
+        host_network = network_observation(
+            links=host_probes.get("links"),
+            routes=host_probes.get("routes"),
+            dns_ok=host_probes.get("dns_ok"),
+            internet_ok=host_probes.get("internet_ok"),
+            management_ok=host_probes.get("management_ok"),
+            observed=stamp,
+        )
+
+    control_plane = None
+    if isinstance(observation, dict) and observation:
+        from .nuc_control_plane import nuc_control_plane_enrollment
+
+        try:
+            specs = nuc_control_plane_enrollment(
+                enrollment
+                if isinstance(enrollment, list)
+                else [{"device": "ubuntu_nuc", "require_independent_probes": True}]
+            )
+            control_plane = project_nuc_health(specs[0], observation)
+        except ValueError as exc:
+            return {
+                "adapter_id": "ubuntu_nuc",
+                "collector": "nuc_control_plane+ubuntu_host_adapter",
+                "status": "Not configured",
+                "reason": str(exc),
+                "not_raspberry_pi": True,
+                "capability": capability_contract(),
+                "authority": "none",
+                "automatic_write": False,
+                "observed": stamp,
+            }
+    elif database:
+        snap = nuc_control_plane_snapshot(database, now=stamp)
+        control_plane = snap.get("control_plane") if isinstance(snap, dict) else None
+        if isinstance(control_plane, dict) and control_plane.get("status") == "stale":
+            return {
+                "adapter_id": "ubuntu_nuc",
+                "collector": "nuc_control_plane+ubuntu_host_adapter",
+                "control_plane": control_plane,
+                "host_network": host_network,
+                "not_raspberry_pi": True,
+                "capability": capability_contract(),
+                "status": "stale",
+                "freshness": "stale",
+                "authority": "none",
+                "automatic_write": False,
+                "observed": snap.get("observed") if isinstance(snap, dict) else stamp,
+            }
+
+    if control_plane is None and host_network is None:
+        return {
+            "adapter_id": "ubuntu_nuc",
+            "collector": "nuc_control_plane+ubuntu_host_adapter",
+            "status": "Not configured",
+            "reason": "live_collector_not_configured",
+            "not_raspberry_pi": True,
+            "capability": capability_contract(),
+            "authority": "none",
+            "automatic_write": False,
+        }
+
+    cp_status = control_plane.get("status") if isinstance(control_plane, dict) else None
+    independent = (
+        control_plane.get("independent_probes_present") is True
+        if isinstance(control_plane, dict)
+        else False
+    )
+    if cp_status == "observed" and independent:
+        status = "ok"
+    elif cp_status == "warning" and independent:
+        status = "Degraded"
+    elif cp_status == "unknown" or (control_plane and not independent):
+        status = "Unknown"
+        if isinstance(control_plane, dict) and control_plane.get("failure_kind") == "missing_independent_probes":
+            return {
+                "adapter_id": "ubuntu_nuc",
+                "collector": "nuc_control_plane+ubuntu_host_adapter",
+                "control_plane": control_plane,
+                "host_network": host_network,
+                "not_raspberry_pi": True,
+                "capability": capability_contract(),
+                "status": "Not configured",
+                "reason": "missing_independent_probes",
+                "authority": "none",
+                "automatic_write": False,
+                "observed": stamp,
+            }
+    elif host_network is not None and control_plane is None:
+        status = "ok" if host_network.get("routing_health") is True else "Unknown"
+    else:
+        status = "Unknown"
+
+    return {
+        "adapter_id": "ubuntu_nuc",
+        "collector": "nuc_control_plane+ubuntu_host_adapter",
+        "control_plane": control_plane,
+        "host_network": host_network,
+        "not_raspberry_pi": True,
+        "capability": capability_contract(),
+        "status": status,
+        "authority": "none",
+        "automatic_write": False,
+        "observed": stamp,
+    }
+
+
+def collect_docker(
+    *,
+    enrollment: list | dict | None = None,
+    observations: list | None = None,
+    runner=None,
+    now: float | None = None,
+) -> dict:
+    """Read-only Docker container observe — recovery writes stay gated elsewhere."""
+    stamp = time.time() if now is None else float(now)
+    from .docker_recovery import docker_recovery_enrollment
+    from .production_device_adapters import observe_docker_container
+
+    bindings: dict = {}
+    if isinstance(enrollment, dict):
+        bindings = enrollment
+    elif isinstance(enrollment, list) and enrollment:
+        try:
+            bindings = docker_recovery_enrollment(enrollment)
+        except ValueError as exc:
+            return {
+                "adapter_id": "docker",
+                "collector": "observe_docker_container",
+                "status": "Not configured",
+                "reason": str(exc),
+                "containers": [],
+                "authority": "none",
+                "automatic_write": False,
+                "observed": stamp,
+            }
+
+    containers: list[dict] = []
+    if isinstance(observations, list) and observations:
+        for row in observations:
+            if not isinstance(row, dict):
+                continue
+            containers.append(
+                {
+                    "Id": row.get("Id") or row.get("container_id"),
+                    "State": row.get("State") or row.get("status"),
+                    "Name": row.get("Name") or row.get("service") or row.get("name"),
+                    "Health": row.get("Health"),
+                    "RestartPolicy": row.get("RestartPolicy"),
+                    "protocol": "docker",
+                    "service": row.get("service"),
+                }
+            )
+    elif bindings and runner is not None:
+        for instance, target in bindings.items():
+            container_id = target.get("container_id") if isinstance(target, dict) else None
+            if not isinstance(container_id, str):
+                continue
+            try:
+                observed = observe_docker_container(
+                    container_id,
+                    name=target.get("service") if isinstance(target, dict) else None,
+                    runner=runner,
+                )
+                containers.append({**observed, "instance": instance, "service": target.get("service")})
+            except (ValueError, OSError, RuntimeError) as exc:
+                containers.append(
+                    {
+                        "instance": instance,
+                        "service": target.get("service") if isinstance(target, dict) else None,
+                        "error": type(exc).__name__,
+                        "protocol": "docker",
+                    }
+                )
+
+    if not containers and not bindings:
+        return {
+            "adapter_id": "docker",
+            "collector": "observe_docker_container",
+            "status": "Not configured",
+            "reason": "live_collector_not_configured",
+            "containers": [],
+            "authority": "none",
+            "automatic_write": False,
+        }
+    if not containers:
+        return {
+            "adapter_id": "docker",
+            "collector": "observe_docker_container",
+            "status": "Unknown",
+            "reason": "observation_or_runner_required",
+            "enrollment_count": len(bindings),
+            "containers": [],
+            "authority": "none",
+            "automatic_write": False,
+            "observed": stamp,
+        }
+
+    running = sum(1 for c in containers if c.get("State") == "running")
+    errors = sum(1 for c in containers if c.get("error"))
+    if errors and running == 0:
+        status = "Unreachable"
+    elif running == len(containers):
+        status = "ok"
+    elif running > 0:
+        status = "Degraded"
+    else:
+        status = "Unknown"
+    return {
+        "adapter_id": "docker",
+        "collector": "observe_docker_container",
+        "containers": containers,
+        "running_count": running,
+        "enrollment_count": len(bindings),
+        "status": status,
+        "authority": "none",
+        "automatic_write": False,
+        "observed": stamp,
+    }
+
+
+def collect_systemd(
+    *,
+    units: list | None = None,
+    observations: list | None = None,
+    runner=None,
+    now: float | None = None,
+) -> dict:
+    """Read-only systemd unit observe via existing production probe."""
+    stamp = time.time() if now is None else float(now)
+    from .production_device_adapters import _run_systemd_probe
+    from .ubuntu_host_adapter import systemd_health_contract
+
+    rows: list[dict] = []
+    if isinstance(observations, list) and observations:
+        for row in observations:
+            if not isinstance(row, dict):
+                continue
+            unit = row.get("unit") or row.get("Id")
+            if not isinstance(unit, str):
+                continue
+            try:
+                contract = systemd_health_contract(
+                    unit,
+                    active_state=row.get("ActiveState") or row.get("active_state") or "inactive",
+                    invocation_id=row.get("InvocationID") or row.get("invocation_id") or "unknown",
+                )
+            except ValueError:
+                contract = {"unit": unit, "authority": "none"}
+            rows.append({**row, **contract, "protocol": "systemd"})
+    elif isinstance(units, list) and units and runner is not None:
+        for unit in units:
+            if not isinstance(unit, str):
+                continue
+            try:
+                probed = _run_systemd_probe(unit, runner=runner)
+                rows.append(probed)
+            except (ValueError, OSError, RuntimeError) as exc:
+                rows.append({"unit": unit, "error": type(exc).__name__, "protocol": "systemd"})
+
+    if not rows:
+        return {
+            "adapter_id": "systemd",
+            "collector": "production_device_adapters.systemd_probe",
+            "status": "Not configured",
+            "reason": "live_collector_not_configured",
+            "units": [],
+            "authority": "none",
+            "automatic_write": False,
+        }
+
+    active = sum(1 for r in rows if r.get("ActiveState") == "active")
+    if active == len(rows):
+        status = "ok"
+    elif active > 0:
+        status = "Degraded"
+    else:
+        status = "Unknown"
+    return {
+        "adapter_id": "systemd",
+        "collector": "production_device_adapters.systemd_probe",
+        "units": rows,
+        "active_count": active,
+        "status": status,
         "authority": "none",
         "automatic_write": False,
         "observed": stamp,
@@ -789,8 +1167,13 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
     """Dispatch to real collectors — never invent endpoints."""
     ctx = context if isinstance(context, dict) else {}
     now = ctx.get("now")
+    stamp = time.time() if now is None else float(now)
+
+    def _finish(payload: dict) -> dict:
+        return annotate_honesty(payload, now=stamp)
+
     if adapter_id == "ccr2004" or adapter_id == "mikrotik":
-        return collect_ccr2004(transport=ctx.get("transport"), enrollment=ctx.get("enrollment"), now=now)
+        return _finish(collect_ccr2004(transport=ctx.get("transport"), enrollment=ctx.get("enrollment"), now=now))
     if adapter_id in ("starlink", "teltonika", "wan"):
         wan = collect_wan_paths(
             database=ctx.get("database"),
@@ -801,97 +1184,165 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
         )
         if adapter_id in ("starlink", "teltonika"):
             paths = [p for p in wan.get("paths", []) if p.get("family") == adapter_id]
-            return {**wan, "adapter_id": adapter_id, "paths": paths, "family": adapter_id}
-        return wan
+            return _finish({**wan, "adapter_id": adapter_id, "paths": paths, "family": adapter_id})
+        return _finish(wan)
     if adapter_id == "technitium":
         peer = ctx.get("peer") or "dns1"
-        return collect_technitium_peer(
-            peer=peer,
-            probe=ctx.get("probe"),
-            expected_record=ctx.get("expected_record"),
-            topology_generation=ctx.get("topology_generation"),
-            now=now,
+        return _finish(
+            collect_technitium_peer(
+                peer=peer,
+                probe=ctx.get("probe"),
+                expected_record=ctx.get("expected_record"),
+                topology_generation=ctx.get("topology_generation"),
+                now=now,
+            )
         )
     if adapter_id == "zyxel":
-        return collect_zyxel(database=ctx.get("database"), now=now)
+        return _finish(collect_zyxel(database=ctx.get("database"), now=now))
     if adapter_id == "qnap":
-        return collect_qnap(
-            session=ctx.get("session"),
-            storage=ctx.get("storage"),
-            auth_probe=ctx.get("auth_probe"),
-            profile=ctx.get("profile"),
-            now=now,
+        return _finish(
+            collect_qnap(
+                session=ctx.get("session"),
+                storage=ctx.get("storage"),
+                auth_probe=ctx.get("auth_probe"),
+                profile=ctx.get("profile"),
+                now=now,
+            )
         )
     if adapter_id == "plex":
-        return collect_plex(observation=ctx.get("observation"), qnap_ok=ctx.get("qnap_ok"), now=now)
+        return _finish(collect_plex(observation=ctx.get("observation"), qnap_ok=ctx.get("qnap_ok"), now=now))
+    if adapter_id in ("ubuntu_nuc", "ubuntu", "nuc"):
+        return _finish(
+            collect_ubuntu_nuc(
+                database=ctx.get("database"),
+                observation=ctx.get("observation"),
+                enrollment=ctx.get("enrollment"),
+                host_probes=ctx.get("host_probes"),
+                now=now,
+            )
+        )
     if adapter_id == "raspberry_pi":
-        return collect_raspberry_pi(database=ctx.get("database"), now=now)
+        return _finish(collect_raspberry_pi(database=ctx.get("database"), now=now))
+    if adapter_id == "docker":
+        docker_obs = ctx.get("observations")
+        if docker_obs is None and isinstance(ctx.get("observation"), list):
+            docker_obs = ctx.get("observation")
+        elif docker_obs is None and isinstance(ctx.get("observation"), dict):
+            docker_obs = [ctx["observation"]]
+        return _finish(
+            collect_docker(
+                enrollment=ctx.get("enrollment"),
+                observations=docker_obs,
+                runner=ctx.get("runner") or ctx.get("docker_runner"),
+                now=now,
+            )
+        )
+    if adapter_id == "systemd":
+        systemd_obs = ctx.get("observations")
+        if systemd_obs is None and isinstance(ctx.get("observation"), list):
+            systemd_obs = ctx.get("observation")
+        elif systemd_obs is None and isinstance(ctx.get("observation"), dict):
+            systemd_obs = [ctx["observation"]]
+        return _finish(
+            collect_systemd(
+                units=ctx.get("units"),
+                observations=systemd_obs,
+                runner=ctx.get("runner") or ctx.get("systemd_runner"),
+                now=now,
+            )
+        )
     if adapter_id == "cloudflare_tunnel":
-        return collect_cloudflare(observation=ctx.get("observation"), now=now)
+        return _finish(collect_cloudflare(observation=ctx.get("observation"), now=now))
     if adapter_id == "fibaro":
-        return collect_fibaro(database=ctx.get("database"), now=now)
+        return _finish(collect_fibaro(database=ctx.get("database"), now=now))
     if adapter_id in ("hue", "philips_hue"):
-        return collect_hue(
-            enrollment=ctx.get("enrollment"),
-            reader=ctx.get("reader") or ctx.get("http_get") or ctx.get("transport"),
-            now=now,
+        return _finish(
+            collect_hue(
+                enrollment=ctx.get("enrollment"),
+                reader=ctx.get("reader") or ctx.get("http_get") or ctx.get("transport"),
+                now=now,
+            )
         )
     if adapter_id in ("nanoleaf", "tapo", "nuki", "netatmo", "samsung_tv", "hdhomerun"):
-        return collect_smarthome_http_family(
-            adapter_id,
-            enrollment=ctx.get("enrollment"),
-            reader=ctx.get("reader") or ctx.get("http_get") or ctx.get("transport"),
-            now=now,
+        return _finish(
+            collect_smarthome_http_family(
+                adapter_id,
+                enrollment=ctx.get("enrollment"),
+                reader=ctx.get("reader") or ctx.get("http_get") or ctx.get("transport"),
+                now=now,
+            )
         )
     if adapter_id in SMART_HOME_OBSERVE_STUB_IDS:
-        return collect_smart_home_observe_stub(adapter_id, now=now)
+        return _finish(collect_smart_home_observe_stub(adapter_id, now=now))
     if adapter_id == "malachov":
-        return collect_malachov(database=ctx.get("database"), now=now)
-    if adapter_id == "grafana_prometheus":
-        return collect_grafana_prometheus(probes=ctx.get("probes"), now=now)
-    if adapter_id == "homebridge":
-        return collect_homebridge(
-            enrollment=ctx.get("enrollment"),
-            http_get=ctx.get("http_get") or ctx.get("transport"),
+        return _finish(collect_malachov(database=ctx.get("database"), now=now))
+    if adapter_id in ("grafana_prometheus", "grafana", "prometheus"):
+        out = collect_grafana_prometheus(
+            probes=ctx.get("probes"),
+            opener=ctx.get("opener"),
             now=now,
+        )
+        if adapter_id in ("grafana", "prometheus"):
+            out = {**out, "adapter_id": adapter_id, "component": adapter_id}
+        return _finish(out)
+    if adapter_id == "loki":
+        return _finish(
+            collect_loki(opener=ctx.get("opener"), probe=ctx.get("probe") or ctx.get("probes"), now=now)
+        )
+    if adapter_id == "homebridge":
+        return _finish(
+            collect_homebridge(
+                enrollment=ctx.get("enrollment"),
+                http_get=ctx.get("http_get") or ctx.get("transport"),
+                now=now,
+            )
         )
     if adapter_id == "crs_priority":
         if callable(ctx.get("transport")):
             try:
                 payload = ctx["transport"]()
             except Exception as exc:
-                return {
-                    "adapter_id": adapter_id,
-                    "status": "Unreachable",
-                    "reason": type(exc).__name__,
-                    "authority": "none",
-                    "automatic_write": False,
-                }
+                return _finish(
+                    {
+                        "adapter_id": adapter_id,
+                        "status": "Unreachable",
+                        "reason": type(exc).__name__,
+                        "authority": "none",
+                        "automatic_write": False,
+                    }
+                )
             parsed = parse_routeros_rest_bundle(payload if isinstance(payload, dict) else {})
             optical = payload.get("optical") if isinstance(payload, dict) else None
-            return {
+            return _finish(
+                {
+                    "adapter_id": adapter_id,
+                    "assets": ["CRS310", "CRS328"],
+                    "collector": "mikrotik_switch_rest",
+                    "parsed": parsed,
+                    "optical": optical if isinstance(optical, dict) else {},
+                    "status": "ok" if parsed.get("identity") else "Unknown",
+                    "authority": "none",
+                    "automatic_write": False,
+                    "observed": stamp,
+                }
+            )
+        return _finish(
+            {
                 "adapter_id": adapter_id,
-                "assets": ["CRS310", "CRS328"],
-                "collector": "mikrotik_switch_rest",
-                "parsed": parsed,
-                "optical": optical if isinstance(optical, dict) else {},
-                "status": "ok" if parsed.get("identity") else "Unknown",
+                "status": "Not configured",
+                "reason": "collector_transport_required",
                 "authority": "none",
                 "automatic_write": False,
             }
-        return {
+        )
+    return _finish(
+        {
             "adapter_id": adapter_id,
-            "status": "Not configured",
-            "reason": "collector_transport_required",
+            "status": "Unsupported",
             "authority": "none",
             "automatic_write": False,
         }
-    return {
-        "adapter_id": adapter_id,
-        "status": "Unsupported",
-        "authority": "none",
-        "automatic_write": False,
-    }
+    )
 
 
 def continuous_worker_drive_accepted_recovery(

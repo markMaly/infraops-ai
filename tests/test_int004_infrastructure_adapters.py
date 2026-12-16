@@ -1,0 +1,287 @@
+"""INT-004: infrastructure adapter completion — fixtures/staging only."""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from resolver.adapter_honesty import HONESTY_CLASSES, annotate_honesty, classify_honesty
+from resolver.adapter_priority import ADAPTER_PRIORITY, supported_adapter_inventory
+from resolver.architecture.device_catalog import DEVICE_CATALOG
+from resolver.production_adapter_runtime import (
+    collect_docker,
+    collect_loki,
+    collect_ubuntu_nuc,
+    run_real_adapter_collection,
+)
+from resolver.testing.hermetic_ssh import HermeticStubTransport
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "int004"
+
+MANDATE_ADAPTERS = (
+    "ubuntu_nuc",
+    "docker",
+    "mikrotik",
+    "zyxel",
+    "starlink",
+    "teltonika",
+    "qnap",
+    "technitium",
+    "cloudflare_tunnel",
+    "grafana_prometheus",
+    "loki",
+    "fibaro",
+    "plex",
+)
+
+
+def _load(name: str):
+    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+class HonestyClassTests(unittest.TestCase):
+    def test_vocabulary(self):
+        self.assertEqual(HONESTY_CLASSES, frozenset({"unavailable", "stale", "inferred", "observed"}))
+
+    def test_classify_unavailable_and_observed(self):
+        self.assertEqual(classify_honesty(status="Not configured"), "unavailable")
+        self.assertEqual(classify_honesty(status="ok", evidence_present=True), "observed")
+        self.assertEqual(classify_honesty(status="stale"), "stale")
+        self.assertEqual(classify_honesty(status="Degraded", evidence_present=True), "inferred")
+
+    def test_annotate_stamps_payload(self):
+        out = annotate_honesty({"status": "Not configured", "authority": "elevated"})
+        self.assertEqual(out["honesty_class"], "unavailable")
+        self.assertEqual(out["authority"], "none")
+
+
+class InventoryAuditTests(unittest.TestCase):
+    def test_mandate_adapters_enrolled(self):
+        inventory_ids = {row["id"] for row in supported_adapter_inventory()}
+        for adapter_id in MANDATE_ADAPTERS:
+            if adapter_id == "mikrotik":
+                self.assertIn("mikrotik", inventory_ids)
+                continue
+            self.assertIn(adapter_id, inventory_ids, adapter_id)
+            self.assertIn(adapter_id, ADAPTER_PRIORITY, adapter_id)
+
+    def test_ubuntu_nuc_not_pi_alias(self):
+        rows = {row["id"]: row for row in supported_adapter_inventory()}
+        self.assertTrue(rows["ubuntu_nuc"].get("not_raspberry_pi"))
+        self.assertTrue(rows["raspberry_pi"].get("not_ubuntu_nuc"))
+        self.assertNotIn("ubuntu_host_adapter", rows["raspberry_pi"]["monitor_api"])
+        self.assertIn("ubuntu_host_adapter", rows["ubuntu_nuc"]["monitor_api"])
+        catalog_ids = {row.device_id for row in DEVICE_CATALOG}
+        self.assertIn("ubuntu_nuc", catalog_ids)
+        self.assertIn("loki", catalog_ids)
+        self.assertIn("raspberry_pi_api", catalog_ids)
+
+
+class UbuntuNucCollectorTests(unittest.TestCase):
+    def test_unavailable_without_evidence(self):
+        out = run_real_adapter_collection("ubuntu_nuc", {})
+        self.assertEqual(out["status"], "Not configured")
+        self.assertEqual(out["honesty_class"], "unavailable")
+        self.assertTrue(out["not_raspberry_pi"])
+        self.assertNotEqual(out.get("collector"), "raspberry_pi_fleet")
+
+    def test_observed_from_fixture(self):
+        obs = _load("nuc_observation.json")
+        enrollment = [{"device": "nuc-lab-1", "require_independent_probes": True}]
+        out = collect_ubuntu_nuc(observation=obs, enrollment=enrollment, now=1_700_000_000.0)
+        self.assertEqual(out["adapter_id"], "ubuntu_nuc")
+        self.assertEqual(out["status"], "ok")
+        self.assertTrue(out["not_raspberry_pi"])
+        stamped = run_real_adapter_collection(
+            "ubuntu_nuc",
+            {"observation": obs, "enrollment": enrollment, "now": 1_700_000_000.0},
+        )
+        self.assertEqual(stamped["honesty_class"], "observed")
+        self.assertIsNot(stamped.get("collector"), "raspberry_pi_fleet")
+
+    def test_missing_independent_probes_unavailable(self):
+        out = run_real_adapter_collection(
+            "ubuntu_nuc",
+            {
+                "observation": {"monitoring_stack": {"grafana": "ok"}},
+                "enrollment": [{"device": "nuc-lab-1", "require_independent_probes": True}],
+                "now": 1.0,
+            },
+        )
+        self.assertEqual(out["honesty_class"], "unavailable")
+        self.assertEqual(out["reason"], "missing_independent_probes")
+
+
+class DockerCollectorTests(unittest.TestCase):
+    def test_unavailable_without_enrollment(self):
+        out = run_real_adapter_collection("docker", {})
+        self.assertEqual(out["status"], "Not configured")
+        self.assertEqual(out["honesty_class"], "unavailable")
+
+    def test_degraded_from_fixture_observations(self):
+        rows = _load("docker_observations.json")
+        out = collect_docker(observations=rows, now=1_700_000_000.0)
+        self.assertEqual(out["status"], "Degraded")
+        self.assertEqual(out["running_count"], 1)
+        stamped = run_real_adapter_collection(
+            "docker", {"observations": rows, "now": 1_700_000_000.0}
+        )
+        self.assertEqual(stamped["honesty_class"], "inferred")
+        self.assertEqual(stamped["authority"], "none")
+        self.assertFalse(stamped["automatic_write"])
+
+    def test_runner_path_observe_only(self):
+        container_id = "c" * 64
+
+        def runner(argv):
+            self.assertEqual(argv[0], "/usr/bin/docker")
+            return "\n".join(
+                [
+                    container_id,
+                    "running",
+                    "2024-01-01T00:00:00Z",
+                    "unless-stopped",
+                    "healthy",
+                    "/grafana",
+                ]
+            )
+
+        enrollment = [
+            {
+                "instance": "loki:3100",
+                "service": "loki",
+                "probe": "http://loki:3100/ready",
+            }
+        ]
+        # enrollment alone without container_id → Unknown, not invented healthy
+        out = annotate_honesty(collect_docker(enrollment=enrollment, runner=runner, now=2.0))
+        self.assertEqual(out["status"], "Unknown")
+        self.assertEqual(out["honesty_class"], "inferred")
+
+
+class LokiGrafanaCollectorTests(unittest.TestCase):
+    def test_loki_unavailable_without_opener(self):
+        out = run_real_adapter_collection("loki", {})
+        self.assertEqual(out["honesty_class"], "unavailable")
+        self.assertEqual(out["adapter_id"], "loki")
+
+    def test_loki_probe_fixture(self):
+        out = collect_loki(probe={"status": "healthy"}, now=3.0)
+        self.assertEqual(out["status"], "ok")
+        self.assertTrue(out["loki_up"])
+        stamped = run_real_adapter_collection("loki", {"probe": {"status": "healthy"}, "now": 3.0})
+        self.assertEqual(stamped["honesty_class"], "observed")
+
+    def test_grafana_prometheus_fixture(self):
+        probes = _load("monitoring_probes.json")
+        out = run_real_adapter_collection(
+            "grafana_prometheus", {"probes": probes, "now": 4.0}
+        )
+        self.assertEqual(out["status"], "ok")
+        self.assertEqual(out["honesty_class"], "observed")
+        self.assertTrue(out["loki_up"])
+
+
+class ReusedCollectorHonestyTests(unittest.TestCase):
+    def test_mikrotik_requires_transport(self):
+        out = run_real_adapter_collection("mikrotik", {})
+        self.assertEqual(out["honesty_class"], "unavailable")
+
+    def test_mikrotik_observed_with_transport(self):
+        out = run_real_adapter_collection(
+            "ccr2004",
+            {
+                "transport": lambda: {
+                    "system_identity": {"name": "CCR2004-Core"},
+                    "system_resource": {"version": "7.14", "board-name": "CCR2004"},
+                    "interfaces": [{"name": "ether1"}],
+                },
+                "now": 5.0,
+            },
+        )
+        self.assertEqual(out["status"], "ok")
+        self.assertEqual(out["honesty_class"], "observed")
+
+    def test_wan_families_require_enrollment(self):
+        for family in ("starlink", "teltonika"):
+            out = run_real_adapter_collection(family, {})
+            self.assertEqual(out["honesty_class"], "unavailable", family)
+
+    def test_plex_blocked_without_qnap(self):
+        out = run_real_adapter_collection(
+            "plex",
+            {"observation": {"machine_identifier": "abc"}, "qnap_ok": False, "now": 6.0},
+        )
+        self.assertEqual(out["status"], "Blocked")
+        self.assertEqual(out["honesty_class"], "inferred")
+
+    def test_cloudflare_and_fibaro_unavailable(self):
+        self.assertEqual(
+            run_real_adapter_collection("cloudflare_tunnel", {})["honesty_class"],
+            "unavailable",
+        )
+        self.assertEqual(run_real_adapter_collection("fibaro", {})["honesty_class"], "unavailable")
+
+    def test_systemd_from_observation(self):
+        out = run_real_adapter_collection(
+            "systemd",
+            {
+                "observations": [
+                    {
+                        "unit": "infraops-agent.service",
+                        "ActiveState": "active",
+                        "InvocationID": "inv-1",
+                    }
+                ],
+                "now": 7.0,
+            },
+        )
+        self.assertEqual(out["status"], "ok")
+        self.assertEqual(out["honesty_class"], "observed")
+
+
+class HermeticFakeIsolationTests(unittest.TestCase):
+    def test_hermetic_stub_lives_outside_ssh_transport_module_body(self):
+        import resolver.ssh_transport as ssh_mod
+
+        source = Path(ssh_mod.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("class HermeticStubTransport", source)
+        self.assertTrue(issubclass(HermeticStubTransport, object))
+        # Compat re-export still works via __getattr__
+        self.assertIs(ssh_mod.HermeticStubTransport, HermeticStubTransport)
+
+
+class CleanArchitectureWrappersTests(unittest.TestCase):
+    def test_thin_wrappers_dispatch(self):
+        from resolver.infrastructure.adapters import docker as docker_ad
+        from resolver.infrastructure.adapters import loki as loki_ad
+        from resolver.infrastructure.adapters import ubuntu_nuc as nuc_ad
+
+        self.assertEqual(nuc_ad.collect({})["adapter_id"], "ubuntu_nuc")
+        self.assertEqual(docker_ad.collect({})["honesty_class"], "unavailable")
+        self.assertEqual(loki_ad.collect({})["honesty_class"], "unavailable")
+
+
+class StagingSqliteNucTests(unittest.TestCase):
+    def test_stale_snapshot_from_database(self):
+        from resolver.nuc_control_plane import nuc_control_plane_collect
+
+        obs = _load("nuc_observation.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "nuc.sqlite")
+            nuc_control_plane_collect(
+                db,
+                [{"device": "nuc-lab-1", "require_independent_probes": True}],
+                obs,
+                now=100.0,
+            )
+            out = run_real_adapter_collection(
+                "ubuntu_nuc", {"database": db, "now": 100.0 + 2000.0}
+            )
+            self.assertEqual(out["status"], "stale")
+            self.assertEqual(out["honesty_class"], "stale")
+
+
+if __name__ == "__main__":
+    unittest.main()
