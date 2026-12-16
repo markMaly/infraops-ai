@@ -1,7 +1,10 @@
 """Premium UX REST API — presentation shaping only.
 
-Routes are advisory. physical_writes always false. production_go always false
-from this surface. Never declares Final Acceptance.
+Honesty / acceptance GETs may be unauthenticated (no sensitive infra payload).
+Operational compose under /api/premium-ux/operations* requires admin auth —
+never exposes twin/incident/prediction/backup/security payloads anonymously.
+
+physical_writes always false. production_go always false. Never declares Final Acceptance.
 """
 from __future__ import annotations
 
@@ -15,6 +18,7 @@ def _fail_closed(reason: str, status: int = 503) -> tuple[int, dict[str, Any]]:
     return status, {
         "ok": False,
         "error": reason,
+        "error_id": reason,
         "authority": "none",
         "physical_writes": False,
         "production_go": False,
@@ -39,11 +43,14 @@ def premium_ux_http_dispatch(
     query: Mapping[str, str] | None = None,
     body: Mapping[str, Any] | None = None,
     pack_factory: Callable[[], Mapping[str, Any]] | None = None,
+    operations_factory: Callable[[], Mapping[str, Any]] | None = None,
     authorized: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     """Dispatch /api/premium-ux/* and /premium-ux/* routes.
 
-    Read surfaces are available without admin auth (honesty defaults).
+    Honesty/acceptance reads are available without admin auth.
+    Operational screens require ``authorized`` — unauthenticated GETs get 403
+    without screen payloads.
     POST that attempts to flip GO/ACCEPTED is always refused.
     """
     method_u = method.upper()
@@ -64,8 +71,12 @@ def premium_ux_http_dispatch(
         "/premium-ux/feature-status": "/api/premium-ux/feature-status",
         "/premium-ux/go-nogo": "/api/premium-ux/go-nogo",
         "/premium-ux/catalog-authority": "/api/premium-ux/catalog-authority",
+        "/premium-ux/operations": "/api/premium-ux/operations",
     }
     route = aliases.get(route, route)
+    # /premium-ux/operations/<screen> alias
+    if route.startswith("/premium-ux/operations/"):
+        route = "/api/premium-ux/operations/" + route.split("/premium-ux/operations/", 1)[1]
     if not route.startswith("/api/premium-ux"):
         return _fail_closed("not_found", 404)
 
@@ -79,6 +90,34 @@ def premium_ux_http_dispatch(
         if not authorized:
             return _fail_closed("administrator_authorization_required", 403)
         return _fail_closed("premium_ux_mutations_not_supported", 405)
+
+    # --- Auth-gated operational compose (Workstream I) ---
+    if route == "/api/premium-ux/operations" or route.startswith("/api/premium-ux/operations/"):
+        if not authorized:
+            # Explicitly omit screens — no sensitive infrastructure leakage.
+            return _fail_closed("administrator_authorization_required", 403)
+        if operations_factory is None:
+            return _fail_closed("premium_ux_operations_unavailable")
+        try:
+            ops = dict(operations_factory())
+        except Exception as exc:  # noqa: BLE001
+            return _fail_closed(f"premium_ux_operations_failed:{type(exc).__name__}")
+        ops["production_go"] = False
+        ops["final_acceptance"] = False
+        ops["authority"] = "none"
+        ops["physical_writes"] = False
+        ops["sensitive"] = True
+        if route == "/api/premium-ux/operations":
+            return _ok(ops)
+        screen_id = route.rsplit("/", 1)[-1]
+        screens = ops.get("screens") or []
+        match = next(
+            (s for s in screens if isinstance(s, dict) and s.get("screen_id") == screen_id),
+            None,
+        )
+        if match is None:
+            return _fail_closed("operational_screen_not_found", 404)
+        return _ok({"screen": match, "sensitive": True})
 
     if pack_factory is None:
         return _fail_closed("premium_ux_pack_unavailable")
@@ -149,7 +188,6 @@ def premium_ux_http_dispatch(
                 item["honesty_status"] = "BLOCKED"
                 item["detail"] = "false_accepted_stripped"
             if hermetic:
-                # Hermetic ACCEPTED must never claim operator GO.
                 item["operator_go"] = False
                 item["hermetic_only"] = True
             else:
@@ -184,6 +222,28 @@ def default_pack_factory(
         return premium_ux_acceptance_pack(
             repo_root=repo_root,
             hermetic_ci_green=hermetic_ci_green,
+        )
+
+    return _factory
+
+
+def default_operations_factory(
+    *,
+    database: str | None = None,
+    providers: Mapping[str, Callable[[], Mapping[str, Any] | None]] | None = None,
+    use_default_providers: bool = True,
+) -> Callable[[], Mapping[str, Any]]:
+    """Factory for auth-gated operational compose pack."""
+
+    def _factory() -> Mapping[str, Any]:
+        from resolver.application.use_cases.premium_ux_operations import (
+            premium_ux_operations_pack,
+        )
+
+        return premium_ux_operations_pack(
+            providers=providers,
+            database=database,
+            use_default_providers=use_default_providers,
         )
 
     return _factory

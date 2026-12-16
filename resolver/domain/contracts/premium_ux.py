@@ -59,6 +59,18 @@ HONESTY_PANEL_IDS: tuple[str, ...] = (
     "production_acceptance",
 )
 
+# Workstream I — operational screens fed by runtime feature services.
+# All are sensitive: presentation must require admin auth for payloads.
+OPERATIONAL_SCREEN_IDS: tuple[str, ...] = (
+    "digital_twin",
+    "incidents",
+    "predictions",
+    "remediation_simulation",
+    "network_health",
+    "backup_status",
+    "security_posture",
+)
+
 _SLICE_STATUSES = frozenset(
     {
         "READY",
@@ -193,6 +205,52 @@ class FeatureStatusRecord:
             and not self.hermetic_only
         ):
             raise ValueError("accepted_requires_operator_go")
+
+
+@dataclass(frozen=True)
+class OperationalScreen:
+    """One Premium UX operational screen bound to a runtime feature service.
+
+    Sensitive by default — never expose via unauthenticated GET. Unavailable /
+    unknown when evidence is missing; never invents healthy inventory.
+    """
+
+    screen_id: str
+    title: str
+    state: PanelState
+    summary: str
+    source_path: str
+    error_id: str | None = None
+    sensitive: bool = True
+    invents_inventory: bool = False
+    invents_healthy_empty: bool = False
+    physical_writes: bool = False
+    authority: AuthorityKind = "none"
+    detail: Mapping[str, Any] = field(default_factory=dict)
+    schema_version: str = SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "screen_id", _require_nonempty("screen_id", self.screen_id))
+        if self.screen_id not in OPERATIONAL_SCREEN_IDS:
+            raise ValueError("operational_screen_id_unknown")
+        object.__setattr__(self, "title", _require_nonempty("title", self.title))
+        object.__setattr__(self, "summary", _require_nonempty("summary", self.summary))
+        object.__setattr__(self, "state", _require_panel_state(self.state))
+        object.__setattr__(self, "source_path", _require_nonempty("source_path", self.source_path))
+        if self.authority != "none":
+            raise ValueError("premium_ux_authority_must_be_none")
+        if self.physical_writes:
+            raise ValueError("operational_screen_physical_writes_forbidden")
+        if self.invents_inventory or self.invents_healthy_empty:
+            raise ValueError("operational_screen_invention_forbidden")
+        if not self.sensitive:
+            raise ValueError("operational_screen_must_be_sensitive")
+        if self.error_id is not None:
+            object.__setattr__(self, "error_id", _require_nonempty("error_id", self.error_id))
+        if self.schema_version != SCHEMA_VERSION:
+            raise ValueError("premium_ux_schema_version_mismatch")
+        # Frozen dataclass: freeze detail mapping as a plain dict copy.
+        object.__setattr__(self, "detail", dict(self.detail or {}))
 
 
 @dataclass(frozen=True)
@@ -379,6 +437,26 @@ def honesty_panel_to_dict(row: HonestyPanel) -> dict[str, Any]:
     }
     if row.device_count is not None:
         out["device_count"] = row.device_count
+    return out
+
+
+def operational_screen_to_dict(row: OperationalScreen) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "screen_id": row.screen_id,
+        "title": row.title,
+        "state": row.state,
+        "summary": row.summary,
+        "source_path": row.source_path,
+        "sensitive": True,
+        "invents_inventory": False,
+        "invents_healthy_empty": False,
+        "physical_writes": False,
+        "authority": row.authority,
+        "detail": dict(row.detail),
+        "schema_version": row.schema_version,
+    }
+    if row.error_id:
+        out["error_id"] = row.error_id
     return out
 
 

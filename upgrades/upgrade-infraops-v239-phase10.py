@@ -25,10 +25,12 @@ def apply(path: str | pathlib.Path) -> None:
         "    from resolver.presentation.api.premium_ux import (\n"
         "        premium_ux_http_dispatch,\n"
         "        default_pack_factory as premium_ux_default_pack_factory,\n"
+        "        default_operations_factory as premium_ux_default_operations_factory,\n"
         "    )\n"
         "except Exception:\n"
         "    premium_ux_http_dispatch=globals().get('premium_ux_http_dispatch')\n"
         "    premium_ux_default_pack_factory=globals().get('premium_ux_default_pack_factory')\n"
+        "    premium_ux_default_operations_factory=globals().get('premium_ux_default_operations_factory')\n"
     )
     if "premium_ux_http_dispatch" not in source:
         marker = "import os\n"
@@ -54,13 +56,20 @@ def apply(path: str | pathlib.Path) -> None:
                     raw=self.rfile.read(max(0,min(length,1_000_000))) if length else b'{}'
                     body=json.loads(raw.decode() or '{}')
                 factory=premium_ux_default_pack_factory() if 'premium_ux_default_pack_factory' in globals() and callable(premium_ux_default_pack_factory) else None
-                status,payload=premium_ux_http_dispatch(_pux_path,method=self.command,body=body,pack_factory=factory,authorized=authorized) if callable(globals().get('premium_ux_http_dispatch') or premium_ux_http_dispatch) else (503,{'ok':False,'error':'premium_ux_dispatch_unavailable','authority':'none','physical_writes':False,'production_go':False,'final_acceptance':False})
+                ops_factory=premium_ux_default_operations_factory() if 'premium_ux_default_operations_factory' in globals() and callable(premium_ux_default_operations_factory) else None
+                # Operations compose is sensitive — dispatch itself 403s when authorized=False.
+                status,payload=premium_ux_http_dispatch(_pux_path,method=self.command,body=body,pack_factory=factory,operations_factory=ops_factory,authorized=authorized) if callable(globals().get('premium_ux_http_dispatch') or premium_ux_http_dispatch) else (503,{'ok':False,'error':'premium_ux_dispatch_unavailable','error_id':'premium_ux_dispatch_unavailable','authority':'none','physical_writes':False,'production_go':False,'final_acceptance':False})
                 if isinstance(payload,dict):
                     payload['production_go']=False
                     payload['final_acceptance']=False
+                    # Belt-and-braces: never leak operations screens on unauthorized.
+                    if (not authorized) and ('screens' in payload or 'screen' in payload):
+                        payload.pop('screens',None); payload.pop('screen',None)
+                        payload['ok']=False; payload['error']='administrator_authorization_required'; payload['error_id']='administrator_authorization_required'
+                        status=403
                 return self.respond(status,json.dumps(payload,default=str))
             except Exception:
-                return self.respond(503,json.dumps({'ok':False,'error':'premium_ux_unavailable','authority':'none','physical_writes':False,'production_go':False,'final_acceptance':False}))
+                return self.respond(503,json.dumps({'ok':False,'error':'premium_ux_unavailable','error_id':'premium_ux_unavailable','authority':'none','physical_writes':False,'production_go':False,'final_acceptance':False}))
 '''
 
     if "if self.path=='/topology':" in source:

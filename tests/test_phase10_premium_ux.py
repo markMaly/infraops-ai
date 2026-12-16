@@ -11,9 +11,11 @@ from pathlib import Path
 from resolver.domain.contracts.premium_ux import (
     ACCEPTANCE_CRITERION_IDS,
     HONESTY_PANEL_IDS,
+    OPERATIONAL_SCREEN_IDS,
     AcceptanceCriterion,
     FeatureStatusRecord,
     HonestyPanel,
+    OperationalScreen,
     ProductionGoNoGo,
     default_no_go,
     refuse_false_accepted,
@@ -28,7 +30,12 @@ from resolver.application.use_cases.premium_ux_acceptance import (
     premium_ux_acceptance_pack,
     production_go_nogo_decision,
 )
+from resolver.application.use_cases.premium_ux_operations import (
+    build_operational_screens,
+    premium_ux_operations_pack,
+)
 from resolver.presentation.api.premium_ux import (
+    default_operations_factory,
     default_pack_factory,
     premium_ux_http_dispatch,
 )
@@ -265,6 +272,48 @@ class AcceptanceHarnessTests(unittest.TestCase):
         self.assertFalse(decision.final_acceptance)
 
 
+class OperationalComposeTests(unittest.TestCase):
+    def test_screens_cover_mandated_ids(self):
+        providers = {
+            sid: (lambda sid=sid: {"ok": True, "items": [{"id": sid}], "authority": "none"})
+            for sid in OPERATIONAL_SCREEN_IDS
+        }
+        rows = build_operational_screens(providers=providers)
+        self.assertEqual([r.screen_id for r in rows], list(OPERATIONAL_SCREEN_IDS))
+        for row in rows:
+            self.assertTrue(row.sensitive)
+            self.assertFalse(row.physical_writes)
+            self.assertFalse(row.invents_inventory)
+            self.assertEqual(row.state, "live")
+
+    def test_missing_provider_is_unavailable_with_error_id(self):
+        rows = build_operational_screens(providers={})
+        self.assertEqual(len(rows), len(OPERATIONAL_SCREEN_IDS))
+        for row in rows:
+            self.assertEqual(row.state, "unavailable")
+            self.assertTrue(row.error_id)
+            self.assertIn("provider_missing", row.error_id)
+
+    def test_screen_rejects_non_sensitive(self):
+        with self.assertRaises(ValueError):
+            OperationalScreen(
+                screen_id="digital_twin",
+                title="Twin",
+                state="unavailable",
+                summary="x",
+                source_path="/digital-twin-brief",
+                sensitive=False,
+            )
+
+    def test_operations_pack_shape(self):
+        pack = premium_ux_operations_pack(providers={})
+        self.assertTrue(pack["ok"])
+        self.assertTrue(pack["sensitive"])
+        self.assertFalse(pack["production_go"])
+        self.assertFalse(pack["physical_writes"])
+        self.assertEqual(len(pack["screens"]), len(OPERATIONAL_SCREEN_IDS))
+
+
 class PresentationApiTests(unittest.TestCase):
     def test_status_and_go_nogo_routes(self):
         factory = default_pack_factory(ROOT, hermetic_ci_green=True)
@@ -283,6 +332,54 @@ class PresentationApiTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertEqual(body["go_nogo"]["decision"], "NO_GO")
+
+    def test_operations_requires_auth_and_hides_payload(self):
+        ops = default_operations_factory(
+            providers={
+                "digital_twin": lambda: {
+                    "ok": True,
+                    "claims": [{"kind": "confirmed", "text": "secret topology"}],
+                }
+            },
+            use_default_providers=False,
+        )
+        status, body = premium_ux_http_dispatch(
+            "/api/premium-ux/operations",
+            operations_factory=ops,
+            authorized=False,
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(body["error"], "administrator_authorization_required")
+        self.assertEqual(body["error_id"], "administrator_authorization_required")
+        self.assertNotIn("screens", body)
+        self.assertNotIn("screen", body)
+
+        status, body = premium_ux_http_dispatch(
+            "/api/premium-ux/operations",
+            operations_factory=ops,
+            authorized=True,
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(body["sensitive"])
+        self.assertIn("screens", body)
+        by_id = {s["screen_id"]: s for s in body["screens"]}
+        self.assertEqual(by_id["digital_twin"]["state"], "live")
+
+        status, body = premium_ux_http_dispatch(
+            "/api/premium-ux/operations/digital_twin",
+            operations_factory=ops,
+            authorized=True,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["screen"]["screen_id"], "digital_twin")
+
+        status, body = premium_ux_http_dispatch(
+            "/premium-ux/operations/digital_twin",
+            operations_factory=ops,
+            authorized=False,
+        )
+        self.assertEqual(status, 403)
+        self.assertNotIn("screen", body)
 
     def test_post_go_refused(self):
         factory = default_pack_factory(ROOT)
@@ -373,24 +470,37 @@ class PresentationApiTests(unittest.TestCase):
 
 class UiHonestySurfaceTests(unittest.TestCase):
     def test_premium_ux_page_present_in_both_owners(self):
-        for source, label in ((UI, "index.html"), (OVERHAUL, "ux-overhaul.js")):
+        ui = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        overhaul = (ROOT / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="utf-8")
+        for source, label in ((ui, "index.html"), (overhaul, "ux-overhaul.js")):
             self.assertIn("premiumUxHonestyPage", source, label)
+            self.assertIn("premiumUxOperationsPage", source, label)
             self.assertIn("premium-ux-honesty", source, label)
             self.assertIn("false_accepted_refused_in_ui", source, label)
             self.assertIn("final_acceptance=false", source, label)
             self.assertIn("production_go=false", source, label)
             self.assertIn("P10-A1", source, label)
             self.assertIn("/api/premium-ux/status", source, label)
+            self.assertIn("/api/premium-ux/operations", source, label)
             self.assertIn("premiumux:premiumUxHonestyPage", source, label)
+            self.assertIn("premiumuxops:premiumUxOperationsPage", source, label)
             self.assertIn("['premiumux','Premium UX honesty']", source, label)
+            self.assertIn("hermetic_only", source, label)
+            self.assertIn("administrator_authorization_required", source, label)
+            # Network command page consumes live WAN evidence.
+            self.assertIn("request('/wan-health')", source, label)
+            self.assertIn("request('/wan-policy-brief')", source, label)
+            self.assertIn("request('/recovery-readiness')", source, label)
 
     def test_upgrade_script_exists(self):
         path = ROOT / "upgrades" / "upgrade-infraops-v239-phase10.py"
         self.assertTrue(path.is_file())
         text = path.read_text(encoding="utf-8")
         self.assertIn("premium_ux_http_dispatch", text)
+        self.assertIn("premium_ux_default_operations_factory", text)
         self.assertIn("production_go", text)
         self.assertIn("final_acceptance", text)
+        self.assertIn("administrator_authorization_required", text)
 
     def test_upgrade_script_applies(self):
         import importlib.util
@@ -412,6 +522,8 @@ class UiHonestySurfaceTests(unittest.TestCase):
             out = target.read_text(encoding="utf-8")
             self.assertIn("premium_ux_http_dispatch", out)
             self.assertIn("/api/premium-ux", out)
+            self.assertIn("operations_factory", out)
+            self.assertIn("premium_ux_default_operations_factory", out)
 
 
 if __name__ == "__main__":
