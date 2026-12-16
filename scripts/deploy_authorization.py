@@ -214,6 +214,8 @@ def authorize(
         return False, reason, evidence
     try:
         ledger = AuthorizationLedger(ledger_path)
+        if not ledger.check_available():
+            raise ValueError("invalid_ledger_schema")
     except (ValueError, OSError):
         evidence["reason"] = "authorization_ledger_unavailable"
         return False, evidence["reason"], evidence
