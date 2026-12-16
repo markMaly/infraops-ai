@@ -1,0 +1,36 @@
+# Phase 9 tip-local AUD-R4-08 bind (draft #38 only)
+
+| Field | Value |
+|-------|-------|
+| **Scope** | Tip-local for Phase 9 draft PR `#38` (`cursor/phase9-smart-home-incidents-90e6`) |
+| **Authoritative release bind** | `docs/v2381/aud-r4-08-v2381-candidate-bind.json` on **main** |
+| **BUILD-003 on Phase 2 tip `0e224e19`** | Still binds agent `24a1031c…` (PARTIAL / HOLD) — **authoritative** |
+| **This tip-local agent** | `286f276f…` (deterministic `generate_release_agent_v2381()` on this branch tip) |
+| **Exact** | Untouched (`f98a2ed9` / `b838674e…`) |
+| **Production** | **NO-GO** |
+| **Merge** | Do **not** merge tip-local digests over main release-bind artifacts |
+
+## Why tip-local exists
+
+AUD-R4-08 `v2381-hotfix` verifies generated agent/executor/content SHAs against the candidate bind. Phase 9 READY projectors plus tip remedia in `production_device_adapters` flatten into the generated agent, so tip regenerate yields `286f276f…` vs BUILD-003 PARTIAL `24a1031c…`.
+
+Do **not** rewrite Phase 2 release-bind artifacts on this feature PR. Prefer tip-local bind for AUD-R4-08 on this branch only.
+
+## How CI selects it
+
+`scripts/aud_r4_08_prod_staging_accept.py` loads:
+
+1. `INFRAOPS_V2381_CANDIDATE_BIND_PATH` if set (tip-local override)
+2. else first `docs/v2381/*-tip-local/aud-r4-08-v2381-candidate-bind.json` with `tip_local_only=true`
+3. else `docs/v2381/aud-r4-08-v2381-candidate-bind.json` (authoritative)
+
+Staging `prod-equivalent-accept` and `tests` BUILD-002 digest check prefer tip-local when present. Exact freeze lane unchanged.
+
+## Divergence table
+
+| Digest | Authoritative (main / BUILD-003 PARTIAL @ `0e224e19`) | Tip-local (#38) |
+|--------|------------------------------------------------------|-----------------|
+| `app_py_sha256` / agent | `24a1031c…` | `286f276f…` |
+| `executor_sha256` | `9664cf65…` | `ad751d98…` |
+| `release_content_sha256` | `aa8ef34e…` | `21c21971…` |
+| `tip_sha` | `null` | `null` |
