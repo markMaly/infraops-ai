@@ -61,16 +61,18 @@ _OUTCOMES = frozenset(("success", "failure", "ambiguous", "blocked"))
 _VERDICTS = frozenset(("approved", "rejected", "unclear", "stale"))
 _PREDICTIVE = frozenset(("ready", "partial", "blocked", "unavailable"))
 
-# Twin-dependent predictive surfaces — DEPENDENCY_BLOCKED until Phase 3 PR #31 contracts land on main.
+# Twin-dependent predictive surfaces — INT-001 evidence-gated (not unconditional BLOCKED).
+# Catalog default is unavailable until Twin+Memory deps are wired and evidence present.
 TWIN_DEPENDENT_PREDICTIVE_SURFACES: Mapping[str, PredictiveReadiness] = {
-    "topology_cascade_forecast": "blocked",
-    "live_twin_recurrence_prediction": "blocked",
-    "capacity_impact_via_twin_graph": "blocked",
-    "cross_site_blast_radius_forecast": "blocked",
+    "topology_cascade_forecast": "unavailable",
+    "live_twin_recurrence_prediction": "unavailable",
+    "capacity_impact_via_twin_graph": "unavailable",
+    "cross_site_blast_radius_forecast": "unavailable",
+    "historical_incident_correlation": "unavailable",
 }
 TWIN_DEPENDENCY_REASON = (
-    "DEPENDENCY_BLOCKED: Phase 3 digital-twin topology contracts (PR #31) are not on main; "
-    "no fabricated forecasts."
+    "unavailable: twin/memory evidence evaluated per invoke (INT-001); "
+    "no fabricated forecasts; authority=none."
 )
 
 
@@ -648,7 +650,7 @@ def new_incident_memory(
 
 
 def twin_dependent_predictive_statuses(now: float | None = None) -> tuple[PredictiveSurfaceStatus, ...]:
-    """Return honest DEPENDENCY_BLOCKED markers for twin-gated predictive surfaces."""
+    """Return evidence-gated readiness markers for twin/memory predictive surfaces."""
     stamp = _ts(now)
     rows: list[PredictiveSurfaceStatus] = []
     for surface, readiness in TWIN_DEPENDENT_PREDICTIVE_SURFACES.items():

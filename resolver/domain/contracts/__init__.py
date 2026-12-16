@@ -63,6 +63,18 @@ from .memory_catalog_bridge import (
     rca_memory_to_catalog,
     remediation_to_knowledge_record,
 )
+from .twin_memory_evidence import (
+    CapacityHistoryEvidence,
+    HistoricalCorrelationEvidence,
+    RecurrenceEvidence,
+    TwinMemoryEvidenceBundle,
+)
+from .twin_predictive import (
+    TWIN_PREDICTIVE_SURFACES,
+    TwinPredictiveResult,
+    available_result,
+    unavailable_result,
+)
 from .recovery import (
     AdmissionDecision,
     FenceToken,
@@ -78,6 +90,7 @@ __all__ = [
     "BehaviorBaseline",
     "CapabilityStamp",
     "CapacityForecastRecord",
+    "CapacityHistoryEvidence",
     "ConfidenceUncertaintyReport",
     "DependencyEdge",
     "DomainFailure",
@@ -87,6 +100,7 @@ __all__ = [
     "FenceToken",
     "FeatureRunRecord",
     "FingerprintRecurrenceObservation",
+    "HistoricalCorrelationEvidence",
     "HistoricalCorrelationFact",
     "IncidentMemoryRecord",
     "IncidentRecord",
@@ -103,6 +117,7 @@ __all__ = [
     "PredictiveSurfaceStatus",
     "RCAKnowledgeEntry",
     "RCAResult",
+    "RecurrenceEvidence",
     "RecoveryAction",
     "RecoveryDispatch",
     "RecoveryPlan",
@@ -110,8 +125,12 @@ __all__ = [
     "ReservationState",
     "SCHEMA_VERSION",
     "TelemetryObservation",
+    "TWIN_PREDICTIVE_SURFACES",
+    "TwinMemoryEvidenceBundle",
+    "TwinPredictiveResult",
     "VerificationEvidenceRecord",
     "apply_capability_stamp",
+    "available_result",
     "capability_stamp",
     "clamp_event_authority",
     "feature_run_record",
@@ -131,4 +150,5 @@ __all__ = [
     "rca_memory_to_catalog",
     "remediation_to_knowledge_record",
     "twin_dependent_predictive_statuses",
+    "unavailable_result",
 ]

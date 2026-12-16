@@ -55,6 +55,10 @@ class Phase4P2CompatExportTests(unittest.TestCase):
             "EvidenceRecommendation",
             "LearningFeedback",
             "incident_memory_to_catalog",
+            "HistoricalCorrelationEvidence",
+            "RecurrenceEvidence",
+            "CapacityHistoryEvidence",
+            "TwinMemoryEvidenceBundle",
         ):
             self.assertTrue(hasattr(contracts, name), msg=f"missing memory export: {name}")
             self.assertIn(name, contracts.__all__)
@@ -62,7 +66,13 @@ class Phase4P2CompatExportTests(unittest.TestCase):
     def test_ports_init_exports_memory_and_optional_twin(self):
         import resolver.application.ports as ports
 
-        for name in ("MemoryStorePort", "IncidentMemoryPort", "EmergencyStopPort"):
+        for name in (
+            "MemoryStorePort",
+            "IncidentMemoryPort",
+            "EmergencyStopPort",
+            "MemoryEvidencePort",
+            "CapacityForecastPort",
+        ):
             self.assertTrue(hasattr(ports, name))
             self.assertIn(name, ports.__all__)
         # Twin ports only when Phase 3 module is present (#31).
@@ -173,14 +183,19 @@ class Phase4AiMemoryContractTests(unittest.TestCase):
                 authority="admission",  # type: ignore[arg-type]
             )
 
-    def test_twin_dependent_surfaces_are_blocked(self):
+    def test_twin_dependent_surfaces_are_evidence_gated(self):
+        from resolver.domain.contracts.memory import TWIN_DEPENDENT_PREDICTIVE_SURFACES
+
+        self.assertIn(
+            "historical_incident_correlation", TWIN_DEPENDENT_PREDICTIVE_SURFACES
+        )
         statuses = twin_dependent_predictive_statuses(now=100.0)
-        self.assertGreaterEqual(len(statuses), 3)
+        self.assertGreaterEqual(len(statuses), 5)
         for row in statuses:
-            self.assertEqual(row.readiness, "blocked")
+            self.assertEqual(row.readiness, "unavailable")
             self.assertEqual(row.authority, "none")
-            self.assertIn("DEPENDENCY_BLOCKED", row.reason)
-            self.assertIn("#31", row.reason)
+            self.assertIn("INT-001", row.reason)
+            self.assertNotIn("DEPENDENCY_BLOCKED", row.reason)
 
 
 class Phase4AiMemoryStoreTests(unittest.TestCase):
@@ -287,7 +302,12 @@ class Phase4AiMemoryStoreTests(unittest.TestCase):
         self.assertEqual(len(snap.recommendations), 1)
         self.assertEqual(snap.authority, "none")
         self.assertFalse(snap.authorizes_physical_execution)
-        self.assertTrue(all(s.readiness == "blocked" for s in snap.predictive_surfaces))
+        self.assertTrue(
+            all(s.readiness == "unavailable" for s in snap.predictive_surfaces)
+        )
+        self.assertTrue(
+            any(s.surface == "historical_incident_correlation" for s in snap.predictive_surfaces)
+        )
 
         # Persistence round-trip
         loaded = self.store.get_incident("inc_dns_1")
@@ -323,8 +343,8 @@ class Phase4AiMemoryStoreTests(unittest.TestCase):
     def test_honesty_matrix_marks_twin_surfaces_blocked(self):
         honesty = memory_feature_honesty()
         self.assertIn("SATISFIED", honesty["depends_on_phase2_pr28"])
-        self.assertEqual(honesty["topology_cascade_forecast"], "DEPENDENCY_BLOCKED")
-        self.assertIn("DEPENDENCY_BLOCKED", honesty["depends_on_phase3_twin_pr31"])
+        self.assertIn("unavailable", honesty["topology_cascade_forecast"])
+        self.assertIn("draft #31", honesty["depends_on_phase3_twin_pr31"])
         self.assertEqual(honesty["physical_execution"], "DISABLED")
         self.assertEqual(honesty["phase4_overall"], "PARTIAL")
         self.assertIn("ACCEPTED", honesty["baseline_anomaly_observation"])
@@ -332,7 +352,9 @@ class Phase4AiMemoryStoreTests(unittest.TestCase):
         self.assertIn("ACCEPTED", honesty["fingerprint_recurrence_observation"])
         self.assertIn("ACCEPTED", honesty["ai_confidence_uncertainty"])
         self.assertIn("ACCEPTED", honesty["capacity_forecast_from_samples"])
-        self.assertEqual(honesty["live_twin_recurrence_prediction"], "DEPENDENCY_BLOCKED")
+        self.assertIn("unavailable", honesty["live_twin_recurrence_prediction"])
+        self.assertIn("IMPLEMENTED", honesty["memory_evidence_port_int001"])
+        self.assertIn("unavailable", honesty["historical_incident_correlation"])
         self.assertEqual(honesty["phase2_final_pass"], "GRANTED")
         self.assertIn("KEEP DRAFT", honesty["draft_pr"])
 
@@ -341,11 +363,13 @@ class Phase4AiMemoryStoreTests(unittest.TestCase):
             TwinDependencyBlocked,
             TwinPredictiveAdapter,
             assert_no_fabricated_twin_forecast,
+            wire_twin_predictive_adapter,
         )
+        from resolver.domain.contracts.twin_predictive import TWIN_PREDICTIVE_SURFACES
 
         adapter = TwinPredictiveAdapter()
         refusal = adapter.topology_cascade_forecast(now=42.0)
-        self.assertEqual(refusal.status, "DEPENDENCY_BLOCKED")
+        self.assertEqual(refusal.status, "unavailable")
         self.assertIsNone(refusal.forecast)
         self.assertIsNone(refusal.confidence)
         self.assertFalse(refusal.authorizes_physical_execution)
@@ -354,16 +378,32 @@ class Phase4AiMemoryStoreTests(unittest.TestCase):
         with self.assertRaises(TwinDependencyBlocked):
             adapter.live_twin_recurrence_prediction(raise_on_block=True)
 
-        for surface in (
-            "capacity_impact_via_twin_graph",
-            "cross_site_blast_radius_forecast",
-        ):
+        # Without Twin+Memory deps, every surface is evidence-gated unavailable.
+        for surface in TWIN_PREDICTIVE_SURFACES:
             row = adapter.invoke(surface, now=43.0)
-            self.assertEqual(row.status, "DEPENDENCY_BLOCKED")
-            self.assertIn("DEPENDENCY_BLOCKED", row.reason)
+            self.assertEqual(row.status, "unavailable")
+            self.assertIsNone(row.forecast)
+            self.assertIsNone(row.confidence)
+            assert_no_fabricated_twin_forecast(row)
 
-        statuses = adapter.readiness(now=44.0)
-        self.assertTrue(all(s.readiness == "blocked" for s in statuses))
+        # Memory DI wiring: SqliteMemoryStore + MemoryIntelligenceService.
+        wired = wire_twin_predictive_adapter(store=self.store)
+        self.assertIs(wired.memory, self.store)
+        self.assertIsNotNone(wired.intelligence)
+        # Memory alone still cannot satisfy twin-gated surfaces.
+        cap = wired.capacity_impact_via_twin_graph(
+            "disk_a", "disk_used_percent", now=44.0
+        )
+        self.assertEqual(cap.status, "unavailable")
+        self.assertIn("twin", cap.reason)
+        hist = wired.historical_incident_correlation("inc_x", now=45.0)
+        self.assertEqual(hist.status, "unavailable")
+        self.assertIn("twin", hist.reason)
+
+        statuses = wired.readiness(now=46.0)
+        readiness = {row["surface"]: row["readiness"] for row in statuses}
+        self.assertEqual(readiness["topology_cascade_forecast"], "blocked")
+        self.assertEqual(readiness["historical_incident_correlation"], "blocked")
 
     def test_recurrence_confidence_capacity_and_history_recommendations(self):
         # Single incident → insufficient recurrence (no invented probability).
@@ -567,6 +607,134 @@ class Phase4AiMemoryStoreTests(unittest.TestCase):
         self.assertIsNotNone(loaded)
         self.assertEqual(loaded["authority"], "none")
         self.assertTrue(str(loaded["type"]).startswith("memory."))
+
+    def test_int001_memory_evidence_port_honest_retrieval(self):
+        """INT-001: Twin DI contracts — real evidence only; no fabrication."""
+        from resolver.application.use_cases.memory_evidence import MemoryEvidenceService
+        from resolver.application.use_cases.twin_predictive_adapters import (
+            assert_no_fabricated_twin_forecast,
+        )
+        from resolver.domain.contracts.twin_memory_evidence import (
+            TwinMemoryEvidenceBundle,
+        )
+
+        evidence = MemoryEvidenceService(self.store)
+
+        # Empty store → unavailable (not invented).
+        missing = evidence.historical_correlation("fp-missing", now=50.0)
+        self.assertEqual(missing.status, "unavailable")
+        self.assertEqual(missing.correlations, ())
+        self.assertFalse(missing.invented_data)
+
+        short = evidence.recurrence_evidence("fp-int001", now=50.0)
+        self.assertEqual(short.status, "insufficient")
+        self.assertEqual(short.reason, "fewer_than_two_incident_memory_rows")
+
+        # Seed observed incidents + correlation + capacity.
+        self.svc.remember_incident(
+            incident_id="inc_int_1",
+            fingerprint="fp-int001",
+            status="open",
+            evidence_ids=("ev_i1",),
+            now=100.0,
+        )
+        self.svc.remember_incident(
+            incident_id="inc_int_2",
+            fingerprint="fp-int001",
+            status="open",
+            evidence_ids=("ev_i2",),
+            now=100.0 + 3600.0,
+        )
+        self.svc.record_correlation(
+            left_key="inc_int_1",
+            right_key="inc_wan_peer",
+            relation="temporal_cluster",
+            support_count=2,
+            evidence_ids=("ev_corr_i",),
+            confidence=0.6,
+            first_seen_at=100.0,
+            last_seen_at=200.0,
+        )
+        now = 1_700_000_000.0
+        samples = [[now - 3600 * (8 - i), 30.0 + i * 2] for i in range(8)]
+        self.svc.forecast_capacity_from_samples(
+            asset_id="nuc_disk",
+            metric="used_pct",
+            samples=samples,
+            threshold=90.0,
+            evidence_ids=("ev_cap_i",),
+            now=now,
+        )
+        self.svc.capture_behavior_baseline(
+            asset_id="nuc_disk",
+            metric="used_pct",
+            samples=[30.0, 32.0, 34.0, 31.0],
+            window_seconds=600,
+            now=now,
+        )
+
+        short = evidence.recurrence_evidence("fp-int001", now=10_000.0)
+        # After one remember only was unavailable; with two → available or insufficient
+        # depending on observation — two incidents yields observed.
+        self.assertEqual(short.status, "available")
+        self.assertIsNotNone(short.observation)
+        self.assertEqual(short.observation.status, "observed")
+        self.assertFalse(short.invented_probability)
+
+        corr = evidence.historical_correlation("inc_int_1", now=10_100.0)
+        self.assertEqual(corr.status, "available")
+        self.assertGreaterEqual(len(corr.correlations), 1)
+
+        cap = evidence.capacity_history("nuc_disk", "used_pct", now=10_200.0)
+        self.assertEqual(cap.status, "available")
+        self.assertIsNotNone(cap.forecast)
+        self.assertIsNotNone(cap.baseline)
+        self.assertFalse(cap.invented_data)
+
+        bundle = evidence.evidence_bundle(
+            "fp-int001",
+            capacity_keys=[("nuc_disk", "used_pct")],
+            now=10_300.0,
+        )
+        self.assertIsInstance(bundle, TwinMemoryEvidenceBundle)
+        self.assertEqual(bundle.authority, "none")
+        self.assertFalse(bundle.authorizes_physical_execution)
+        self.assertEqual(bundle.twin_topology_status, "DEPENDENCY_BLOCKED")
+        self.assertEqual(bundle.recurrence.status, "available")
+        # Correlation via incident ids when fingerprint key empty.
+        self.assertEqual(bundle.correlation.status, "available")
+        self.assertEqual(bundle.capacity[0].status, "available")
+
+        # #31 TwinPredictiveAdapter DI: Memory store + intelligence, no Twin → unavailable.
+        from resolver.application.use_cases.twin_predictive_adapters import (
+            wire_twin_predictive_adapter,
+        )
+
+        adapter = wire_twin_predictive_adapter(store=self.store)
+        recur = adapter.live_twin_recurrence_prediction("fp-int001", now=10_400.0)
+        self.assertEqual(recur.status, "unavailable")
+        self.assertIn("twin", recur.reason)
+        self.assertIsNone(recur.forecast)
+        self.assertIsNone(recur.confidence)
+        assert_no_fabricated_twin_forecast(recur)
+
+        impact = adapter.capacity_impact_via_twin_graph(
+            "nuc_disk", "used_pct", now=10_500.0
+        )
+        self.assertEqual(impact.status, "unavailable")
+        self.assertIn("twin", impact.reason)
+
+        hist = adapter.historical_incident_correlation("inc_int_1", now=10_600.0)
+        self.assertEqual(hist.status, "unavailable")
+        self.assertIn("twin", hist.reason)
+
+        self.assertEqual(
+            adapter.topology_cascade_forecast(now=10_700.0).status, "unavailable"
+        )
+        self.assertEqual(
+            adapter.cross_site_blast_radius_forecast(now=10_800.0).status,
+            "unavailable",
+        )
 
 
 if __name__ == "__main__":

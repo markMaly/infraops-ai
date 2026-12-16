@@ -634,19 +634,34 @@ def memory_feature_honesty() -> Mapping[str, str]:
         "knowledge_retrieval": _HERMETIC_ACCEPTED,
         "phase2_catalog_bridge": _HERMETIC_ACCEPTED,
         "eda_memory_dual_write": _HERMETIC_ACCEPTED,
-        "twin_predictive_adapters": "DEPENDENCY_BLOCKED (fail-closed refusals only)",
-        "topology_cascade_forecast": "DEPENDENCY_BLOCKED",
-        "live_twin_recurrence_prediction": "DEPENDENCY_BLOCKED",
-        "capacity_impact_via_twin_graph": "DEPENDENCY_BLOCKED",
-        "cross_site_blast_radius_forecast": "DEPENDENCY_BLOCKED",
+        "memory_evidence_port_int001": (
+            "IMPLEMENTED (read-only Twin contract: correlation/recurrence/capacity)"
+        ),
+        "twin_predictive_adapters": (
+            "INT-001 evidence-gated (#31 body + Memory DI wiring); unavailable without evidence"
+        ),
+        "topology_cascade_forecast": "unavailable without Twin graph evidence",
+        "live_twin_recurrence_prediction": (
+            "unavailable without Twin+Memory recurrence evidence"
+        ),
+        "capacity_impact_via_twin_graph": (
+            "unavailable without Twin graph + Memory capacity evidence"
+        ),
+        "cross_site_blast_radius_forecast": "unavailable without Twin cross-site tags",
+        "historical_incident_correlation": (
+            "unavailable without Twin-overlapping Memory correlation evidence"
+        ),
         "phase4_overall": "PARTIAL",
         "phase4_hermetic_ci_tip": (
             "READY ACCEPTED on 7386bb9e5b578d4c07eb287dacd9fe0f650f99d4 SUCCESS (24/24); "
-            "adapter follow-up tip pending CI"
+            "INT-001 tip pending CI"
         ),
+        "int001_workstream": "B — Memory DI into TwinPredictiveAdapter / Integration #39",
         "phase2_final_pass": "GRANTED",
         "physical_execution": "DISABLED",
         "draft_pr": "KEEP DRAFT — no merge/deploy",
         "depends_on_phase2_pr28": "SATISFIED (merged main b7e39a5 / tip 0e224e19)",
-        "depends_on_phase3_twin_pr31": "DEPENDENCY_BLOCKED (draft #31 not on main)",
+        "depends_on_phase3_twin_pr31": (
+            "INT-001 tip baed20fb aligned; twin domain still draft #31 (not on main)"
+        ),
     }

@@ -13,6 +13,12 @@ from resolver.domain.contracts.memory import (
     RCAKnowledgeEntry,
     RemediationOutcomeMemory,
 )
+from resolver.domain.contracts.twin_memory_evidence import (
+    CapacityHistoryEvidence,
+    HistoricalCorrelationEvidence,
+    RecurrenceEvidence,
+    TwinMemoryEvidenceBundle,
+)
 
 
 class IncidentMemoryPort(Protocol):
@@ -79,6 +85,33 @@ class CapacityForecastPort(Protocol):
     def get_capacity_forecast(
         self, asset_id: str, metric: str
     ) -> CapacityForecastRecord | None: ...
+
+
+class MemoryEvidencePort(Protocol):
+    """Read-only INT-001 evidence Twin (and Integration #39) may DI.
+
+    Never invents forecasts/confidence. Missing rows → unavailable/insufficient.
+    """
+
+    def historical_correlation(
+        self, key: str, *, limit: int = 50, now: float | None = None
+    ) -> HistoricalCorrelationEvidence: ...
+
+    def recurrence_evidence(
+        self, fingerprint: str, *, now: float | None = None
+    ) -> RecurrenceEvidence: ...
+
+    def capacity_history(
+        self, asset_id: str, metric: str, *, now: float | None = None
+    ) -> CapacityHistoryEvidence: ...
+
+    def evidence_bundle(
+        self,
+        fingerprint: str,
+        *,
+        capacity_keys: Sequence[tuple[str, str]] | None = None,
+        now: float | None = None,
+    ) -> TwinMemoryEvidenceBundle: ...
 
 
 class MemoryStorePort(

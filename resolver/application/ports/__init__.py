@@ -12,9 +12,11 @@ import importlib
 
 from .memory import (
     BehaviorBaselinePort,
+    CapacityForecastPort,
     CorrelationMemoryPort,
     IncidentMemoryPort,
     LearningFeedbackPort,
+    MemoryEvidencePort,
     MemoryStorePort,
     RCAKnowledgePort,
     RecommendationPort,
@@ -27,20 +29,34 @@ from .recovery import (
     ReservationPort,
     VerificationPort,
 )
+from .twin_predictive_memory import (
+    TwinCapacityMemoryPort,
+    TwinCorrelationMemoryPort,
+    TwinIncidentMemoryPort,
+    TwinPredictiveIntelligencePort,
+    TwinPredictiveMemoryPort,
+)
 
 __all__ = [
     "BehaviorBaselinePort",
+    "CapacityForecastPort",
     "CorrelationMemoryPort",
     "EmergencyStopPort",
     "ExecutionPort",
     "FencePort",
     "IncidentMemoryPort",
     "LearningFeedbackPort",
+    "MemoryEvidencePort",
     "MemoryStorePort",
     "RCAKnowledgePort",
     "RecommendationPort",
     "RemediationMemoryPort",
     "ReservationPort",
+    "TwinCapacityMemoryPort",
+    "TwinCorrelationMemoryPort",
+    "TwinIncidentMemoryPort",
+    "TwinPredictiveIntelligencePort",
+    "TwinPredictiveMemoryPort",
     "VerificationPort",
 ]
 
