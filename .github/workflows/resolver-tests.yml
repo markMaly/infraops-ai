@@ -3,6 +3,10 @@ on:
   pull_request:
   push:
     branches:
+      # Post-merge honesty: main must re-run gates on the landed ref (see
+      # docs/production-readiness/MAIN_POST_MERGE_HARDENING.md). PR-only was a
+      # silent gap after #28 — skip on main ≠ pass.
+      - main
       - feature/autoresolver-local-first
       - 'fix/**'
       - 'gp*/**'

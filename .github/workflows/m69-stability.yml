@@ -1,7 +1,11 @@
 name: M6.9 Stability
 on:
   pull_request:
+  push:
+    branches: ["main"]
   workflow_dispatch:
+  # push:main required for post-merge Extended honesty — PR-green alone does
+  # not re-verify the merge commit (MAIN_POST_MERGE_HARDENING.md).
 permissions:
   contents: read
 jobs:
