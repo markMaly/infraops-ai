@@ -237,6 +237,7 @@ def authorize(
 def cmd_check(args: argparse.Namespace) -> int:
     provenance = json.loads(Path(args.provenance).read_text(encoding="utf-8"))
     acceptance = json.loads(Path(args.acceptance).read_text(encoding="utf-8"))
+    approval = json.loads(args.operator_approval.read_text(encoding="utf-8")) if args.operator_approval else None
     prior = None
     if args.prior_authorization:
         prior = json.loads(Path(args.prior_authorization).read_text(encoding="utf-8"))
@@ -255,6 +256,13 @@ def cmd_check(args: argparse.Namespace) -> int:
         operator_go=operator_go,
         allow_production=allow_production,
         prior_authorization=prior,
+        operator_approval=approval,
+        trusted_operator_pubkeys=trusted_pubkey_allowlist(env_var="INFRAOPS_OPERATOR_TRUSTED_PUBKEYS"),
+        target=args.target,
+        archive_path=args.archive,
+        trusted_workflow_sha=args.trusted_workflow_sha,
+        gh_binary=args.gh_binary,
+        ledger_path=args.ledger,
     )
     out = {
         "authorized": authorized,
@@ -293,6 +301,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Second explicit flag; never set by CI defaults; requires trusted pubkeys",
     )
+    p.add_argument("--operator-approval", type=Path)
+    p.add_argument("--target")
+    p.add_argument("--archive", type=Path)
+    p.add_argument("--trusted-workflow-sha")
+    p.add_argument("--gh-binary", type=Path)
+    p.add_argument("--ledger", type=Path)
     p.add_argument("--out", help="Write JSON evidence path")
     p.set_defaults(func=cmd_check)
     args = parser.parse_args(argv)
