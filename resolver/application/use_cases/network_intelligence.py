@@ -111,6 +111,18 @@ class NetworkIntelligenceService:
         self._restore = full_config_restore
         self._projected = 0
 
+    def path_loss_context(
+        self, *, wan_path: str, now: float | None = None
+    ) -> DependencySurfaceStatus:
+        """Public twin path-loss surface — no private-member coupling for callers."""
+        return self._twin.path_loss_context(wan_path=wan_path, now=now)
+
+    def cascade_wan_context(
+        self, *, origin: str, now: float | None = None
+    ) -> DependencySurfaceStatus:
+        """Public twin cascade surface — delegates to injected TwinNetworkContextPort."""
+        return self._twin.cascade_wan_context(origin=origin, now=now)
+
     def compose_topology(
         self,
         *,

@@ -1,15 +1,15 @@
 """Integrated E2E scenarios 1–14 (FIX-132) — application orchestration only.
 
-Composition (SqliteEventBus, twin store, HTTP dispatch) lives in
-``resolver.bootstrap.integrated_e2e``. This module never imports bootstrap,
-infrastructure, or presentation. Missing INT contracts stay DEPENDENCY_BLOCKED;
-physical writes stay false; never fabricate success.
+Composition (SqliteEventBus, twin store, HTTP dispatch, hermetic fleet stubs)
+lives in ``resolver.bootstrap.integrated_e2e``. This module never imports
+bootstrap, infrastructure, or presentation. Missing INT contracts stay
+DEPENDENCY_BLOCKED; physical writes stay false; never fabricate success.
 """
 from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping, Protocol, Sequence
+from typing import Mapping, Protocol, Sequence
 
 from resolver.application.orchestration.runtime_integration import (
     emergency_stop_blocks_mutations,
@@ -24,7 +24,6 @@ from resolver.application.use_cases.twin_predictive_adapters import (
     assert_no_fabricated_twin_forecast,
 )
 from resolver.domain.contracts.events import infrastructure_event
-from resolver.domain.contracts.twin import ADAPTER_FLEET
 
 
 SCENARIO_CATALOG: tuple[dict[str, str], ...] = (
@@ -46,10 +45,38 @@ SCENARIO_CATALOG: tuple[dict[str, str], ...] = (
 
 
 class EventBusPortLike(Protocol):
-    def publish(self, event: Mapping[str, Any], **kwargs: Any) -> Mapping[str, Any]: ...
+    def publish(
+        self, event: Mapping[str, object], **kwargs: object
+    ) -> Mapping[str, object]: ...
 
 
-TwinHttpDispatch = Callable[..., tuple[int, Mapping[str, Any]]]
+class EventStorePortLike(Protocol):
+    """Opaque Phase-2 event store — concrete SqliteEventStore from bootstrap."""
+
+
+class TwinPlatformFactory(Protocol):
+    def __call__(self) -> DigitalTwinPlatform: ...
+
+
+class TwinHttpDispatchPort(Protocol):
+    """Presentation twin HTTP dispatch — injected by bootstrap composition."""
+
+    def __call__(
+        self,
+        path: str,
+        *,
+        method: str = "GET",
+        query: Mapping[str, str] | None = None,
+        body: Mapping[str, object] | None = None,
+        platform_factory: TwinPlatformFactory | None = None,
+        memory_factory: object | None = None,
+        predictive_adapter_factory: object | None = None,
+        authorized: bool = False,
+    ) -> tuple[int, Mapping[str, object]]: ...
+
+
+class CloseHookPort(Protocol):
+    def __call__(self) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -58,12 +85,12 @@ class ScenarioResult:
     name: str
     status: str  # PASSED | DEPENDENCY_BLOCKED | UNAVAILABLE | FAILED
     detail: str
-    evidence: Mapping[str, Any] = field(default_factory=dict)
+    evidence: Mapping[str, object] = field(default_factory=dict)
     physical_writes: bool = False
     authority: str = "none"
     invented_data: bool = False
 
-    def as_dict(self) -> dict[str, Any]:
+    def as_dict(self) -> dict[str, object]:
         return {
             "scenario_id": self.scenario_id,
             "name": self.name,
@@ -76,90 +103,6 @@ class ScenarioResult:
         }
 
 
-class FleetDiscoveryStub:
-    """Hermetic discovery double — no infrastructure imports."""
-
-    def discover(self, *, now: float | None = None) -> list[Mapping[str, Any]]:
-        stamp = now or time.time()
-        rows: list[Mapping[str, Any]] = []
-        for adapter_id in ADAPTER_FLEET:
-            rows.append(
-                {
-                    "id": adapter_id,
-                    "adapter_id": adapter_id,
-                    "hostname": adapter_id.replace("_", "-"),
-                    "device_class": "network",
-                    "status": "observed",
-                    "confidence_class": "observed",
-                    "observed": stamp,
-                }
-            )
-        return rows
-
-
-class FleetProbesStub:
-    def probe_all(self, *, now: float | None = None) -> list[Mapping[str, Any]]:
-        stamp = now or time.time()
-        return [
-            {
-                "adapter_id": adapter_id,
-                "status": "ok",
-                "collector": "integrated_e2e",
-                "config_fingerprint": f"fp-{adapter_id}",
-                "observed": stamp,
-                "authority": "none",
-                "automatic_write": False,
-            }
-            for adapter_id in ADAPTER_FLEET
-        ]
-
-    def probe(self, adapter_id: str, *, now: float | None = None) -> Mapping[str, Any]:
-        return self.probe_all(now=now)[0]
-
-
-class LabTopologyStub:
-    def snapshot(self, *, now: float | None = None) -> Mapping[str, Any]:
-        stamp = now or time.time()
-        return {
-            "nodes": [
-                "mikrotik-ccr2004",
-                "mikrotik-crs328",
-                "zyxel-ap",
-                "technitium-dns",
-                "qnap-ts673a",
-                "plex",
-            ],
-            "edges": [
-                {
-                    "kind": "neighbor",
-                    "source": "mikrotik-ccr2004",
-                    "target": "mikrotik-crs328",
-                    "confidence": "reciprocal",
-                    "protocols": ["lldp"],
-                    "last_seen": stamp,
-                },
-                {
-                    "kind": "neighbor",
-                    "source": "mikrotik-crs328",
-                    "target": "zyxel-ap",
-                    "confidence": "reciprocal",
-                    "protocols": ["lldp"],
-                    "last_seen": stamp,
-                },
-            ],
-        }
-
-
-DEFAULT_ENROLLED_DEPS: dict[str, list[str]] = {
-    "technitium_dns": ["mikrotik_crs328"],
-    "zyxel_nwa210ax": ["mikrotik_crs328"],
-    "mikrotik_crs328": ["mikrotik_ccr2004"],
-    "plex": ["qnap_ts673a"],
-    "qnap_ts673a": ["mikrotik_crs328"],
-    "fibaro_hc3": ["mikrotik_crs328"],
-}
-
-
 class IntegratedE2ERuntime:
     """Combined isolated runtime — deps injected by bootstrap composition root."""
 
@@ -167,13 +110,13 @@ class IntegratedE2ERuntime:
         self,
         *,
         event_bus: EventBusPortLike,
-        event_store: Any,
+        event_store: EventStorePortLike,
         twin: DigitalTwinPlatform,
         predictive: TwinPredictiveAdapter,
         network: NetworkIntelligenceService,
         sandbox: EventDrivenRecoverySandbox,
-        twin_http_dispatch: TwinHttpDispatch,
-        close_hook: Callable[[], None] | None = None,
+        twin_http_dispatch: TwinHttpDispatchPort,
+        close_hook: CloseHookPort | None = None,
         bus_name: str = "SqliteEventBus",
     ) -> None:
         self.bus = event_bus
@@ -197,7 +140,7 @@ class IntegratedE2ERuntime:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
-    def ensure_reconciled(self, *, now: float | None = None) -> Mapping[str, Any]:
+    def ensure_reconciled(self, *, now: float | None = None) -> Mapping[str, object]:
         if self._reconciled:
             return {"ok": True, "cached": True}
         result = self.twin.reconcile(now=now or time.time())
@@ -223,7 +166,7 @@ class IntegratedE2ERuntime:
                 status="FAILED",
                 detail="unknown_scenario",
             )
-        runners: dict[str, Callable[[float], ScenarioResult]] = {
+        runners: dict[str, object] = {
             "1": self._sc1_wan_outage,
             "2": self._sc2_dns_recovery,
             "3": self._sc3_blast_radius,
@@ -239,14 +182,16 @@ class IntegratedE2ERuntime:
             "13": self._sc13_unauthorized_api,
             "14": self._sc14_ui_evidence,
         }
-        return runners[meta["id"]](stamp)
+        runner = runners[meta["id"]]
+        assert callable(runner)
+        return runner(stamp)
 
     def run_all(self, *, now: float | None = None) -> list[ScenarioResult]:
         stamp = now or time.time()
         return [self.run_scenario(s["id"], now=stamp) for s in SCENARIO_CATALOG]
 
     def _sc1_wan_outage(self, now: float) -> ScenarioResult:
-        twin_ctx = self.network._twin.path_loss_context(wan_path="bernolakovo-wan", now=now)
+        twin_ctx = self.network.path_loss_context(wan_path="bernolakovo-wan", now=now)
         readiness = str(getattr(twin_ctx, "readiness", "") or "")
         if readiness in {"DEPENDENCY_BLOCKED", "blocked", "BLOCKED"}:
             return self._blocked(
