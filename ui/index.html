@@ -2744,7 +2744,7 @@ async function premiumUxHonestyPage(root){
    for(const p of panels){
     const tone=p.state==='live'?'healthy':(p.state==='unavailable'||p.state==='unknown'?'warning':'unknown');
     panelCard.append(el('p',(p.title||p.panel_id)+' · '+p.state+(p.ran?' · ran':' · ran:false')+' — '+(p.summary||''),tone==='healthy'?'':'muted'));
-   }
+  }
   }
   let features=[];
   try{features=(await request('/api/premium-ux/feature-status')).feature_status||[];}catch(_e){
