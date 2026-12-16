@@ -52,6 +52,22 @@ class AuthorizationLedgerTests(unittest.TestCase):
         ), (False, "authorization_ledger_unavailable"))
         self.assertFalse(self.path.exists())
 
+    def test_invalid_schema_is_not_available(self):
+        import sqlite3
+        from contextlib import closing
+        self.assertTrue(AuthorizationLedger(self.path).check_available())
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("DROP TABLE authorization_consumption")
+            db.execute(
+                "CREATE TABLE authorization_consumption ("
+                "approval_id TEXT PRIMARY KEY NOT NULL, "
+                "evidence_id TEXT NOT NULL, consumed_at INTEGER NOT NULL)"
+            )
+            db.commit()
+        ledger = AuthorizationLedger(self.path)
+        self.assertFalse(ledger.check_available())
+        self.assertEqual(self.consume(), (False, "authorization_ledger_unavailable"))
+
     def test_invalid_identity_does_not_consume(self):
         self.assertFalse(self.consume(approval="invalid")[0])
         self.assertTrue(self.consume()[0])
