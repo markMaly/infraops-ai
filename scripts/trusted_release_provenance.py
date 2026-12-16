@@ -216,18 +216,62 @@ def resolve_source_sha(*, explicit: str | None = None) -> str:
     raise SystemExit("source_sha_unresolved")
 
 
-def resolve_git_tree_sha(*, explicit: str | None = None, source_sha: str | None = None) -> str:
-    if explicit and _HEX40.fullmatch(explicit):
-        return explicit
-    target = source_sha or "HEAD"
+def _git_rev_parse(rev: str) -> str | None:
     tip = subprocess.run(
-        ["git", "-C", str(ROOT), "rev-parse", f"{target}^{{tree}}"],
+        ["git", "-C", str(ROOT), "rev-parse", rev],
         capture_output=True,
         text=True,
         check=False,
     ).stdout.strip()
-    if _HEX40.fullmatch(tip):
-        return tip
+    return tip if tip and not tip.startswith("fatal:") else None
+
+
+def _git_tree_of(rev: str) -> str | None:
+    tip = _git_rev_parse(f"{rev}^{{tree}}")
+    return tip if tip and _HEX40.fullmatch(tip) else None
+
+
+def resolve_git_tree_sha(*, explicit: str | None = None, source_sha: str | None = None) -> str:
+    """Bind Exact source tree — never invent a tree for a missing commit.
+
+    Shallow ``pull_request`` merge checkouts often omit the PR-head object while
+    still exposing it as ``HEAD^2``. Prefer an explicit tree, then the named
+    source commit, then (only when it matches ``source_sha``) ``HEAD^2``, then
+    a depth-1 fetch of ``source_sha``. Do not silently bind ``HEAD`` (merge
+    commit) tree to a different ``source_sha``.
+    """
+    if explicit and _HEX40.fullmatch(explicit):
+        return explicit
+
+    if source_sha and _HEX40.fullmatch(source_sha):
+        tree = _git_tree_of(source_sha)
+        if tree:
+            return tree
+
+        # Merge-ref checkout: second parent is the PR head when present.
+        head2 = _git_rev_parse("HEAD^2")
+        if head2 and _HEX40.fullmatch(head2) and head2 == source_sha:
+            tree = _git_tree_of("HEAD^2")
+            if tree:
+                return tree
+
+        # Fetch the Exact source commit (no trust bypass — same SHA).
+        fetch = subprocess.run(
+            ["git", "-C", str(ROOT), "fetch", "--depth=1", "origin", source_sha],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if fetch.returncode == 0:
+            tree = _git_tree_of(source_sha)
+            if tree:
+                return tree
+
+        raise SystemExit("git_tree_sha_unresolved")
+
+    tree = _git_tree_of("HEAD")
+    if tree:
+        return tree
     raise SystemExit("git_tree_sha_unresolved")
 
 

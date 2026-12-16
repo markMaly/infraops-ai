@@ -640,11 +640,26 @@ jobs:
           # Authentic BUILD-003 provenance: Ed25519 + workflow identity + source/tree
           # bind + immutable digest + CycloneDX SBOM + cross-artifact consistency +
           # independent acceptance. Content-addressed SHA-256 alone is NOT enough.
-          pip install -q 'cryptography==51.0.1'
-          PYTHONPATH=tests:. python3 -B scripts/trusted_release_provenance.py assemble \
-            --evidence-dir docs/v2381/evidence \
-            --acceptance-verdict HOLD \
-            --require-ci-identity
+          #
+          # Shallow pull_request merge checkouts omit the PR-head object; fetch it
+          # so Exact source_sha^{tree} resolves (no trust bypass — same SHA).
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --depth=1 origin "${{ github.event.pull_request.head.sha }}"
+            TREE="$(git rev-parse '${{ github.event.pull_request.head.sha }}^{tree}')"
+            PYTHONPATH=tests:. python3 -B scripts/trusted_release_provenance.py assemble \
+              --evidence-dir docs/v2381/evidence \
+              --source-sha "${{ github.event.pull_request.head.sha }}" \
+              --git-tree-sha "${TREE}" \
+              --acceptance-verdict HOLD \
+              --require-ci-identity
+          else
+            TREE="$(git rev-parse 'HEAD^{tree}')"
+            PYTHONPATH=tests:. python3 -B scripts/trusted_release_provenance.py assemble \
+              --evidence-dir docs/v2381/evidence \
+              --git-tree-sha "${TREE}" \
+              --acceptance-verdict HOLD \
+              --require-ci-identity
+          fi
           test -s docs/v2381/evidence/trusted-release-provenance.json
           test -s docs/v2381/evidence/independent-acceptance-evidence.json
           # Bind tree to provenance source_sha (PR head), not merge-ref HEAD —

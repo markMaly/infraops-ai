@@ -213,6 +213,14 @@ class TrustedReleaseProvenanceTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(reason, "workflow_repository_untrusted")
 
+    def test_resolve_git_tree_sha_explicit_and_head(self):
+        # Explicit tree wins without requiring the commit object.
+        tree = self.trp.resolve_git_tree_sha(explicit="b" * 40, source_sha="a" * 40)
+        self.assertEqual(tree, "b" * 40)
+        # HEAD tree must resolve in this checkout (no invent).
+        head_tree = self.trp.resolve_git_tree_sha()
+        self.assertRegex(head_tree, r"^[0-9a-f]{40}$")
+
     def test_deploy_authorization_fail_closed_without_operator_go(self):
         key = self.Ed25519PrivateKey.generate()
         accept_key = self.Ed25519PrivateKey.generate()
