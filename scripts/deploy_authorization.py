@@ -49,6 +49,13 @@ def authorize(
     trusted_pubkeys: set[str] | None = None,
     prior_authorization: dict[str, Any] | None = None,
     trusted_acceptance_pubkeys: set[str] | None = None,
+    operator_approval: dict[str, Any] | None = None,
+    trusted_operator_pubkeys: set[str] | None = None,
+    target: str | None = None,
+    archive_path: Path | None = None,
+    trusted_workflow_sha: str | None = None,
+    gh_binary: Path | None = None,
+    ledger_path: Path | None = None,
 ) -> tuple[bool, str, dict[str, Any]]:
     """Return (authorized, reason, evidence). Fail closed on any doubt."""
     evidence: dict[str, Any] = {
@@ -175,7 +182,54 @@ def authorize(
     # A caller-supplied previous JSON document is not a trusted replay ledger.
     # Until a protected persistent authorization store and independently
     # verified workflow attestation are wired, production must remain denied.
-    evidence["reason"] = "independent_workflow_and_replay_verification_required"
+    if not all((operator_approval, trusted_operator_pubkeys, target, archive_path,
+                trusted_workflow_sha, gh_binary, ledger_path)):
+        evidence["reason"] = "independent_workflow_and_replay_verification_required"
+        return False, evidence["reason"], evidence
+    if trusted_operator_pubkeys.intersection(allowlist | acceptance_allowlist):
+        evidence["reason"] = "operator_trust_root_not_independent"
+        return False, evidence["reason"], evidence
+
+    from operator_release_approval import verify_operator_approval
+    from github_attestation_verifier import verify_archive_attestation
+    from authorization_ledger import AuthorizationLedger
+
+    ok, reason = verify_operator_approval(
+        operator_approval, provenance=provenance, acceptance=acceptance,
+        operator_keys=trusted_operator_pubkeys, target=target,
+    )
+    if not ok:
+        evidence["reason"] = f"operator_approval_denied:{reason}"
+        return False, evidence["reason"], evidence
+    approval_id = reason
+    hashes = provenance.get("artifact_sha256")
+    archive_digest = hashes.get("infraops-ai-2.38.1-remount.docker.tar.gz") if isinstance(hashes, dict) else None
+    ok, reason = verify_archive_attestation(
+        archive_path, expected_sha256=archive_digest, source_sha=expect_source_sha,
+        trusted_workflow_sha=trusted_workflow_sha, gh_binary=gh_binary,
+    )
+    evidence["attestation_verified"] = ok
+    if not ok:
+        evidence["reason"] = reason
+        return False, reason, evidence
+    try:
+        ledger = AuthorizationLedger(ledger_path)
+    except (ValueError, OSError):
+        evidence["reason"] = "authorization_ledger_unavailable"
+        return False, evidence["reason"], evidence
+    # Recheck expiry after potentially slow attestation verification.
+    ok, reason = verify_operator_approval(
+        operator_approval, provenance=provenance, acceptance=acceptance,
+        operator_keys=trusted_operator_pubkeys, target=target,
+    )
+    if not ok or reason != approval_id:
+        evidence["reason"] = "operator_approval_no_longer_valid"
+        return False, evidence["reason"], evidence
+    # Deliberately do not consume a real approval until the trusted installer
+    # boundary is integrated. Verification alone does not permit installation.
+    evidence["authorization_id"] = approval_id
+    evidence["ledger_available"] = True
+    evidence["reason"] = "verified_inputs_installer_boundary_not_integrated"
     return False, evidence["reason"], evidence
 
 
