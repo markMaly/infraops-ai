@@ -736,8 +736,8 @@ def assemble_from_evidence_dir(
     trusted_ci = None
     if matrix:
         trusted_ci = all(
-            bool(matrix.get(k))
-            for k in ("security_suite", "unique_required_ci", "prod_equivalent_accept")
+            matrix.get(k) is True
+            for k in ("security_suite", "unique_required_ci", "prod_equivalent_accept", "extended")
         )
 
     artifact_hashes = {
@@ -873,7 +873,8 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     # explicit dual materialization — here we still use the same ceremony but
     # distinct keypair for independence.
     accept_key, accept_source = load_or_generate_signing_key(
-        pem_path=args.acceptance_signing_key
+        pem_path=args.acceptance_signing_key,
+        pem_env="INFRAOPS_ACCEPTANCE_SIGNING_KEY_PEM",
     )
     # If both would be ephemeral from empty env, force a fresh second key.
     if accept_source == "ephemeral_ci" and key_source == "ephemeral_ci":
@@ -886,17 +887,22 @@ def cmd_assemble(args: argparse.Namespace) -> int:
         key_source=accept_source,
         verdict=verdict,
     )
-    # Bind acceptance gate into provenance only after acceptance exists — requires re-sign.
+    # Acceptance references provenance in one direction; a reverse content
+    # hash would become stale as soon as the acceptance is re-signed.
+    # This build ceremony cannot establish independent production acceptance.
+    # HOLD remains PENDING; FAIL stays FAIL. A locally requested PASS is not
+    # independent evidence and must remain PENDING until externally verified.
     body = {k: v for k, v in provenance.items() if k not in _SIG_DROP}
     gates = dict(body.get("gates") or {})
-    gates["independent_acceptance"] = "PASS"
+    gates["independent_acceptance"] = "FAIL" if verdict == "FAIL" else "PENDING"
     body["gates"] = gates
-    body["independent_acceptance_content_sha256"] = acceptance.get("content_sha256")
     provenance = sign_document(body, key, key_source=key_source)
-    # Acceptance still references the final provenance content hash.
-    accept_body = {k: v for k, v in acceptance.items() if k not in _SIG_DROP}
-    accept_body["provenance_content_sha256"] = provenance["content_sha256"]
-    acceptance = sign_document(accept_body, accept_key, key_source=accept_source)
+    acceptance = assemble_independent_acceptance(
+        provenance=provenance,
+        private_key=accept_key,
+        key_source=accept_source,
+        verdict=verdict,
+    )
 
     out_dir = Path(args.evidence_dir)
     p_path = write_json(out_dir / PROVENANCE_NAME, provenance)
