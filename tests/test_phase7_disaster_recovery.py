@@ -13,11 +13,13 @@ from resolver.application.use_cases.disaster_recovery import (
 from resolver.domain.contracts.disaster_recovery import (
     DR_SCHEMA_VERSION,
     BackupArtifact,
+    DependencyBlockedContract,
     DrRunbookBinding,
     FailoverPlan,
     HaHealthProjection,
     RestoreRehearsalReport,
     SiteAgentPosture,
+    dependency_blocked_contract,
     dependency_blocked_dr_statuses,
     new_backup_artifact,
     sha256_hex,
@@ -217,6 +219,33 @@ class Phase7DrContractTests(unittest.TestCase):
         self.assertEqual(surfaces["physical_failover_execution"], "BLOCKED")
         self.assertEqual(surfaces["live_nuc_dr_readiness_claim"], "BLOCKED")
 
+    def test_dependency_blocked_contract_refuses_execution_flags(self):
+        with self.assertRaises(ValueError):
+            DependencyBlockedContract(
+                id="dbc_1",
+                surface="twin_site_loss_sim_library",
+                gate="phase3_twin",
+                readiness="DEPENDENCY_BLOCKED",
+                reason="wait",
+                simulation_executed=True,
+            )
+        with self.assertRaises(ValueError):
+            DependencyBlockedContract(
+                id="dbc_2",
+                surface="twin_site_loss_sim_library",
+                gate="phase3_twin",
+                readiness="VERIFIED",  # type: ignore[arg-type]
+                reason="must stay blocked",
+            )
+        contract = dependency_blocked_contract(
+            surface="rehearsal_outcome_memory_retrieve",
+            scenario_id="reh_mem_1",
+            now=100.0,
+        )
+        self.assertEqual(contract.readiness, "DEPENDENCY_BLOCKED")
+        self.assertEqual(contract.gate, "phase4_memory")
+        self.assertFalse(contract.memory_retrieved)
+
 
 class Phase7DrServiceTests(unittest.TestCase):
     def setUp(self):
@@ -404,13 +433,43 @@ class Phase7DrServiceTests(unittest.TestCase):
 
     def test_feature_honesty_map(self):
         honesty = disaster_recovery_feature_honesty()
-        self.assertEqual(honesty["backup_restore_contracts"], "READY")
-        self.assertEqual(honesty["failover_planner_planning_only"], "READY")
-        self.assertEqual(honesty["ha_health_projection"], "READY")
-        self.assertEqual(honesty["runbook_as_code_bind"], "READY")
+        self.assertEqual(honesty["backup_restore_contracts"], "ACCEPTED")
+        self.assertEqual(honesty["failover_planner_planning_only"], "ACCEPTED")
+        self.assertEqual(honesty["ha_health_projection"], "ACCEPTED")
+        self.assertEqual(honesty["runbook_as_code_bind"], "ACCEPTED")
+        self.assertEqual(honesty["site_agent_observe_posture"], "ACCEPTED")
+        self.assertEqual(honesty["eda_event_envelopes_backup_restore_site"], "ACCEPTED")
+        self.assertEqual(honesty["phase7_hermetic_acceptance"], "ACCEPTED")
         self.assertEqual(honesty["twin_site_loss_sim_library"], "DEPENDENCY_BLOCKED")
+        self.assertEqual(honesty["rehearsal_outcome_memory_retrieve"], "DEPENDENCY_BLOCKED")
+        self.assertEqual(honesty["post_restore_heal_verify_hooks"], "DEPENDENCY_BLOCKED")
         self.assertEqual(honesty["physical_failover_execution"], "BLOCKED")
         self.assertEqual(honesty["phase7_overall"], "PARTIAL")
+        self.assertEqual(honesty["production_acceptance"], "NO-GO")
+
+    def test_dependency_blocked_adapters_refuse(self):
+        twin = self.svc.refuse_twin_site_loss_sim(
+            scenario_id="site_loss_malachov",
+            evidence_ids=("ev_sim_req",),
+            now=1_700_000_700.0,
+        )
+        mem = self.svc.refuse_rehearsal_memory_retrieve(
+            scenario_id="reh_prior_1",
+            now=1_700_000_710.0,
+        )
+        heal = self.svc.refuse_post_restore_heal_verify(
+            scenario_id="post_restore_1",
+            now=1_700_000_720.0,
+        )
+        self.assertEqual(twin.gate, "phase3_twin")
+        self.assertEqual(mem.gate, "phase4_memory")
+        self.assertEqual(heal.gate, "phase6_self_heal")
+        for row in (twin, mem, heal):
+            self.assertEqual(row.readiness, "DEPENDENCY_BLOCKED")
+            self.assertFalse(row.simulation_executed)
+            self.assertFalse(row.memory_retrieved)
+            self.assertFalse(row.heal_verify_executed)
+            self.assertEqual(row.authority, "none")
 
     def test_corrupt_authority_payload_fail_closed(self):
         content = b"x"

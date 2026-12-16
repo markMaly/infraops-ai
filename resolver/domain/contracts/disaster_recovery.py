@@ -31,8 +31,17 @@ RehearsalMode = Literal["report_only", "stage_private"]
 FailoverMode = Literal["planning_only"]
 ClusterCpStatus = Literal["not_configured", "multi_node_observed"]
 SiteConnectivity = Literal["available", "unavailable", "degraded", "unknown"]
-SliceReadiness = Literal["READY", "DEPENDENCY_BLOCKED", "BLOCKED", "PARTIAL"]
+SliceReadiness = Literal[
+    "READY",
+    "IMPLEMENTED",
+    "VERIFIED",
+    "ACCEPTED",
+    "DEPENDENCY_BLOCKED",
+    "BLOCKED",
+    "PARTIAL",
+]
 RunbookBindStatus = Literal["bound", "mismatch", "missing", "rejected"]
+BlockedGate = Literal["phase3_twin", "phase4_memory", "phase6_self_heal"]
 
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _SHA256 = re.compile(r"[a-f0-9]{64}")
@@ -477,12 +486,95 @@ class DrSliceStatus:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "surface", _require_nonempty("surface", self.surface, max_len=128))
-        if self.readiness not in ("READY", "DEPENDENCY_BLOCKED", "BLOCKED", "PARTIAL"):
+        if self.readiness not in (
+            "READY",
+            "IMPLEMENTED",
+            "VERIFIED",
+            "ACCEPTED",
+            "DEPENDENCY_BLOCKED",
+            "BLOCKED",
+            "PARTIAL",
+        ):
             raise ValueError("slice_readiness_invalid")
         object.__setattr__(self, "reason", _require_nonempty("reason", self.reason, max_len=512))
         if self.authority != "none":
             raise ValueError("dr_authority_must_be_none")
         object.__setattr__(self, "observed_at", _ts(self.observed_at))
+
+
+@dataclass(frozen=True)
+class DependencyBlockedContract:
+    """Typed adapter for slices that must wait on prior phase exit PASS.
+
+    Never fabricates twin sims, memory retrieves, or heal verifies. Callers may
+    only observe ``DEPENDENCY_BLOCKED`` honesty — execution stays refuse-closed.
+    """
+
+    id: str
+    surface: str
+    gate: BlockedGate
+    readiness: SliceReadiness
+    reason: str
+    scenario_id: str | None = None
+    evidence_ids: tuple[str, ...] = ()
+    observed_at: float = field(default_factory=time.time)
+    authority: Authority = "none"
+    schema_version: str = DR_SCHEMA_VERSION
+    authorizes_physical_execution: bool = False
+    simulation_executed: bool = False
+    memory_retrieved: bool = False
+    heal_verify_executed: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "id", _require_id("id", self.id))
+        object.__setattr__(self, "surface", _require_nonempty("surface", self.surface, max_len=128))
+        if self.gate not in ("phase3_twin", "phase4_memory", "phase6_self_heal"):
+            raise ValueError("blocked_gate_invalid")
+        if self.readiness != "DEPENDENCY_BLOCKED":
+            raise ValueError("dependency_contract_must_stay_blocked")
+        object.__setattr__(self, "reason", _require_nonempty("reason", self.reason, max_len=512))
+        if self.scenario_id is not None:
+            object.__setattr__(self, "scenario_id", _require_id("scenario_id", self.scenario_id))
+        object.__setattr__(self, "evidence_ids", _tuple_ids(self.evidence_ids))
+        if self.simulation_executed or self.memory_retrieved or self.heal_verify_executed:
+            raise ValueError("dependency_blocked_surface_must_not_execute")
+        if self.authorizes_physical_execution:
+            raise ValueError("dr_physical_execution_forbidden")
+        if self.authority != "none":
+            raise ValueError("dr_authority_must_be_none")
+        object.__setattr__(self, "observed_at", _ts(self.observed_at))
+        if self.schema_version != DR_SCHEMA_VERSION:
+            raise ValueError("schema_version_mismatch")
+
+
+_BLOCKED_GATE_BY_SURFACE: Mapping[str, BlockedGate] = {
+    "twin_site_loss_sim_library": "phase3_twin",
+    "rehearsal_outcome_memory_retrieve": "phase4_memory",
+    "post_restore_heal_verify_hooks": "phase6_self_heal",
+}
+
+
+def dependency_blocked_contract(
+    *,
+    surface: str,
+    scenario_id: str | None = None,
+    evidence_ids: Sequence[str] | None = None,
+    now: float | None = None,
+) -> DependencyBlockedContract:
+    """Build a refuse-closed adapter for a DEPENDENCY_BLOCKED Phase 7 surface."""
+    gate = _BLOCKED_GATE_BY_SURFACE.get(surface)
+    if gate is None:
+        raise ValueError("surface_not_dependency_blocked")
+    return DependencyBlockedContract(
+        id=_new_id("dbc"),
+        surface=surface,
+        gate=gate,
+        readiness="DEPENDENCY_BLOCKED",
+        reason=f"{surface} refuses until {gate} exit PASS",
+        scenario_id=scenario_id,
+        evidence_ids=_tuple_ids(evidence_ids),
+        observed_at=_ts(now),
+    )
 
 
 def new_backup_artifact(
