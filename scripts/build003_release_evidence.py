@@ -54,8 +54,14 @@ def _canonical_payload(doc: dict[str, Any]) -> bytes:
 
 
 def sign_document(doc: dict[str, Any]) -> dict[str, Any]:
+    """Content-addressed integrity helper — NOT a cryptographic signature.
+
+    Authentic BUILD-003 provenance requires ``trusted_release_provenance_v1``
+    (Ed25519) from ``scripts/trusted_release_provenance.py``.
+    """
     out = dict(doc)
     out["algorithm"] = "sha256-content-addressed"
+    out["unkeyed_sha256_insufficient"] = True
     out["signed_at_utc"] = datetime.now(timezone.utc).isoformat()
     out["signature_sha256"] = _sha256_bytes(_canonical_payload(out))
     return out
