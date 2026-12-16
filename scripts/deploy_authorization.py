@@ -193,6 +193,7 @@ def authorize(
     from operator_release_approval import verify_operator_approval
     from github_attestation_verifier import verify_archive_attestation
     from authorization_ledger import AuthorizationLedger
+    from attested_archive_contract import validate_archive
 
     ok, reason = verify_operator_approval(
         operator_approval, provenance=provenance, acceptance=acceptance,
@@ -209,6 +210,14 @@ def authorize(
         trusted_workflow_sha=trusted_workflow_sha, gh_binary=gh_binary,
     )
     evidence["attestation_verified"] = ok
+    if not ok:
+        evidence["reason"] = reason
+        return False, reason, evidence
+    ok, reason = validate_archive(
+        archive_path, expected_sha256=archive_digest,
+        expected_image_id=expect_image_id,
+    )
+    evidence["archive_contract_verified"] = ok
     if not ok:
         evidence["reason"] = reason
         return False, reason, evidence
