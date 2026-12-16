@@ -448,6 +448,49 @@ def prepare_agent(config, plan, sources, work, lock, *, run):
     return PreparedAgent(image, name, compose_up, expected, prefix, pids)
 
 
+def prepare_imported_package_agent(config, sources, *, image_id, run):
+    """Check an already imported immutable image without rebuilding or promoting it.
+
+    Only the trusted installer may import an archive after consuming approval.
+    This preparation helper does not authorize or perform that import.
+    """
+    if not isinstance(image_id, str) or not IMAGE_ID.fullmatch(image_id):
+        raise RuntimeDependencyError("docker_image_id_invalid")
+    if image_id == "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca":
+        raise RuntimeDependencyError("exact_image_forbidden")
+    name, compose_up, prefix = _compose_recipe(config, run=run)
+    actual = _run(run, [DOCKER, "image", "inspect", "--format", "{{.Id}}", image_id],
+                  "package_image_inspect", timeout=15).decode().strip()
+    if actual != image_id:
+        raise RuntimeDependencyError("package_image_identity_mismatch")
+    agent = sources["agent_path"]
+    expected = hashlib.sha256(agent).hexdigest()
+    executor = hashlib.sha256(sources["executor_path"]).hexdigest()
+    check = (
+        "import hashlib, pathlib, os; "
+        "assert os.geteuid() == 10001; "
+        "assert hashlib.sha256(pathlib.Path('/app/runtime/app.py').read_bytes()).hexdigest() == "
+        + repr(expected)
+        + "; assert hashlib.sha256(pathlib.Path('/app/runtime/executor.py').read_bytes()).hexdigest() == "
+        + repr(executor)
+    )
+    isolated = [DOCKER, "run", "--rm", "--pull", "never", "--network", "none",
+                "--read-only", "--cap-drop", "ALL", "--security-opt",
+                "no-new-privileges", "--user", "10001:10001",
+                "--pids-limit", "512", "--memory", "2g",
+                "--entrypoint", "python", image_id]
+    _run(run, [*isolated, "-B", "-c", check],
+         "package_runtime_hash_verification", timeout=90)
+    workers = sum(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                  and n.func.id in ("start_observed_worker", "Thread")
+                  for n in ast.walk(ast.parse(agent)))
+    pids = max(512, 4 * (workers + 16))
+    if pids > 4096:
+        raise RuntimeDependencyError("worker_budget_excessive")
+    return PreparedAgent(image_id, name, compose_up, expected, prefix, pids,
+                         runtime_kind="package_native")
+
+
 def start_prepared_agent(config, prepared, *, run):
     """After the durable candidate-start boundary, use tested image, never rebuild."""
     _run(run, [DOCKER, "image", "tag", prepared.image_id, prepared.image_name],
