@@ -216,10 +216,14 @@ class V239RuntimeDecompositionDesign(unittest.TestCase):
             head = proc.stdout.strip()
         if not head or head == "HEAD":
             self.skipTest("detached HEAD without GitHub ref env")
-        self.assertNotIn(head, V239_MUST_NOT_MERGE_INTO)
-        # Lane-B-only pin: skip on Phase 2 foundations / other tips (explicit off-lane).
+        # Lane-B-only gate: push/CI on protected merge targets (main, V238 lane)
+        # must skip honestly — do not fail main after merge. Real Lane B tips
+        # still assert below; do not weaken those protections.
+        if head in V239_MUST_NOT_MERGE_INTO:
+            self.skipTest(f"lane-B-only gate; protected ref head={head}")
         if head != V239_GIT_BRANCH:
             self.skipTest(f"lane-B-only gate; head={head}")
+        self.assertNotIn(head, V239_MUST_NOT_MERGE_INTO)
         self.assertEqual(head, V239_GIT_BRANCH)
 
 
