@@ -225,6 +225,10 @@ class V239RuntimeDecompositionDesign(unittest.TestCase):
             self.skipTest(f"lane-B-only gate; head={head}")
         self.assertNotIn(head, V239_MUST_NOT_MERGE_INTO)
         self.assertEqual(head, V239_GIT_BRANCH)
+        if os.environ.get("GITHUB_EVENT_NAME") in {"pull_request", "pull_request_target"}:
+            base = (os.environ.get("GITHUB_BASE_REF") or "").strip()
+            self.assertTrue(base, "Lane B pull request must expose its target ref")
+            self.assertNotIn(base, V239_MUST_NOT_MERGE_INTO)
 
 
 if __name__ == "__main__":
