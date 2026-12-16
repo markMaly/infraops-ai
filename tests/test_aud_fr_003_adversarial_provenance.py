@@ -493,39 +493,44 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
                 archive_path=Path(td) / "release.tar.gz",
                 trusted_workflow_sha="f" * 40,
                 gh_binary=Path(td) / "gh", ledger_path=ledger,
+                staging_root=Path(td),
             )
-            with patch("github_attestation_verifier.verify_archive_attestation",
-                       return_value=(False, "github_attestation_denied")):
-                ok, reason, evidence = self.deploy_authorization.authorize(**args)
-                self.assertFalse(ok)
-                self.assertEqual(reason, "github_attestation_denied")
-                self.assertFalse(evidence["deploy_authorized"])
-            expired = self.trp.sign_document(
-                body | {"issued_at": now - 300, "expires_at": now - 1},
-                operator, key_source="operator",
-            )
-            with patch("github_attestation_verifier.verify_archive_attestation") as verify:
-                ok, reason, _ = self.deploy_authorization.authorize(
-                    **(args | {"operator_approval": expired})
+            # The protected staging primitive has its own filesystem tests.
+            from contextlib import nullcontext
+            with patch("protected_archive_staging.stage_archive",
+                       side_effect=lambda *a, **kw: nullcontext(Path(td) / "snapshot.tar.gz")):
+                with patch("github_attestation_verifier.verify_archive_attestation",
+                           return_value=(False, "github_attestation_denied")):
+                    ok, reason, evidence = self.deploy_authorization.authorize(**args)
+                    self.assertFalse(ok)
+                    self.assertEqual(reason, "github_attestation_denied")
+                    self.assertFalse(evidence["deploy_authorized"])
+                expired = self.trp.sign_document(
+                    body | {"issued_at": now - 300, "expires_at": now - 1},
+                    operator, key_source="operator",
                 )
-                self.assertFalse(ok)
-                self.assertEqual(reason, "operator_approval_denied:approval_expired_or_invalid")
-                verify.assert_not_called()
-            with patch("github_attestation_verifier.verify_archive_attestation",
-                       return_value=(True, "github_attestation_verified")):
-                with patch("attested_archive_contract.validate_archive",
-                           return_value=(False, "archive_runtime_command_mismatch")):
-                    ok, reason, evidence = self.deploy_authorization.authorize(**args)
+                with patch("github_attestation_verifier.verify_archive_attestation") as verify:
+                    ok, reason, _ = self.deploy_authorization.authorize(
+                        **(args | {"operator_approval": expired})
+                    )
                     self.assertFalse(ok)
-                    self.assertEqual(reason, "archive_runtime_command_mismatch")
-                    self.assertFalse(evidence["archive_contract_verified"])
-                with patch("attested_archive_contract.validate_archive",
-                           return_value=(True, "archive_contract_verified")):
-                    ok, reason, evidence = self.deploy_authorization.authorize(**args)
-                    self.assertFalse(ok)
-                    self.assertEqual(reason, "verified_inputs_installer_boundary_not_integrated")
-                    self.assertTrue(evidence["archive_contract_verified"])
-                    self.assertFalse(evidence["production_go"])
+                    self.assertEqual(reason, "operator_approval_denied:approval_expired_or_invalid")
+                    verify.assert_not_called()
+                with patch("github_attestation_verifier.verify_archive_attestation",
+                           return_value=(True, "github_attestation_verified")):
+                    with patch("attested_archive_contract.validate_archive",
+                               return_value=(False, "archive_runtime_command_mismatch")):
+                        ok, reason, evidence = self.deploy_authorization.authorize(**args)
+                        self.assertFalse(ok)
+                        self.assertEqual(reason, "archive_runtime_command_mismatch")
+                        self.assertFalse(evidence["archive_contract_verified"])
+                    with patch("attested_archive_contract.validate_archive",
+                               return_value=(True, "archive_contract_verified")):
+                        ok, reason, evidence = self.deploy_authorization.authorize(**args)
+                        self.assertFalse(ok)
+                        self.assertEqual(reason, "verified_inputs_installer_boundary_not_integrated")
+                        self.assertTrue(evidence["archive_contract_verified"])
+                        self.assertFalse(evidence["production_go"])
             import sqlite3
             from contextlib import closing
             with closing(sqlite3.connect(ledger)) as db:
