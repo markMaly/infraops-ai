@@ -392,8 +392,8 @@ def prepare_agent(config, plan, sources, work, lock, *, run):
     (context / "app.py").write_bytes(agent)
     # Service umask 0077 would otherwise leave COPY sources mode 0600 and fail the
     # nobody (65534) smoke-test read. Make build context world-readable explicitly.
-    for name in ("Dockerfile", "requirements.txt", "app.py"):
-        path = context / name
+    for filename in ("Dockerfile", "requirements.txt", "app.py"):
+        path = context / filename
         info = path.lstat()
         if path.is_symlink() or not stat.S_ISREG(info.st_mode):
             raise RuntimeDependencyError("docker_build_context_untrusted")
@@ -468,7 +468,7 @@ def prepare_imported_package_agent(config, sources, *, image_id, run):
     executor = hashlib.sha256(sources["executor_path"]).hexdigest()
     check = (
         "import hashlib, pathlib, os; "
-        "assert os.geteuid() == 10001; "
+        "assert os.geteuid() == 10001 and os.getegid() == 10001; "
         "assert hashlib.sha256(pathlib.Path('/app/runtime/app.py').read_bytes()).hexdigest() == "
         + repr(expected)
         + "; assert hashlib.sha256(pathlib.Path('/app/runtime/executor.py').read_bytes()).hexdigest() == "
