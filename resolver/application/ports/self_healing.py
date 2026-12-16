@@ -10,6 +10,7 @@ from typing import Mapping, Protocol, Sequence
 
 from resolver.domain.contracts.events import InfrastructureEvent
 from resolver.domain.contracts.self_healing import (
+    AdapterDryRunResult,
     CascadePrecheckEvidence,
     HealBudgetState,
     HealObservation,
@@ -97,6 +98,19 @@ class HealAdapterRegistryPort(Protocol):
     def is_supported(self, adapter_id: str | None) -> bool: ...
 
     def production_maps_empty(self) -> bool: ...
+
+
+class HealDeviceAdapterPort(Protocol):
+    """Device recovery adapter — dry-run only until operator GO.
+
+    ``execute`` must always return DEPENDENCY_BLOCKED with physical_writes=false.
+    """
+
+    adapter_id: str
+
+    def dry_run(self, *, signal: HealSignal, plan_id: str | None = None) -> AdapterDryRunResult: ...
+
+    def execute(self, *, signal: HealSignal, plan_id: str | None = None) -> AdapterDryRunResult: ...
 
 
 # --- Test fakes (honest DEPENDENCY_BLOCKED / hermetic) ---
@@ -305,7 +319,16 @@ class StaticHealAdapterRegistry:
     """Fail-closed adapter registry with empty production maps."""
 
     def __init__(self, supported: set[str] | None = None):
-        self._supported = set(supported or {"technitium", "mikrotik", "ubuntu_host", "watchdog"})
+        self._supported = set(
+            supported
+            or {
+                "technitium",
+                "mikrotik",
+                "ubuntu_host",
+                "watchdog",
+                "continuous",
+            }
+        )
 
     def is_supported(self, adapter_id: str | None) -> bool:
         if not adapter_id:
@@ -314,3 +337,109 @@ class StaticHealAdapterRegistry:
 
     def production_maps_empty(self) -> bool:
         return True
+
+
+_ADAPTER_DRY_RUN_ACTIONS: dict[str, tuple[str, ...]] = {
+    "technitium": ("simulate_dns_recover", "verify_dns_probes"),
+    "mikrotik": ("simulate_forward_recover", "verify_link_probes"),
+    "ubuntu_host": ("simulate_unit_recover", "verify_systemd_probes"),
+    "watchdog": ("simulate_watchdog_restart", "verify_control_plane"),
+    "continuous": ("simulate_adapter_tick", "verify_adapter_health"),
+}
+
+
+class BlockedHealDeviceAdapter:
+    """Hermetic device adapter: dry-run OK, execute always DEPENDENCY_BLOCKED.
+
+    Never touches production maps, fencing green, or physical transports.
+    """
+
+    def __init__(self, adapter_id: str):
+        if not str(adapter_id or "").strip():
+            raise ValueError("adapter_id_required")
+        self.adapter_id = str(adapter_id).strip()
+
+    def dry_run(self, *, signal: HealSignal, plan_id: str | None = None) -> AdapterDryRunResult:
+        actions = _ADAPTER_DRY_RUN_ACTIONS.get(
+            self.adapter_id, ("escalate_unsupported_adapter",)
+        )
+        if self.adapter_id not in _ADAPTER_DRY_RUN_ACTIONS:
+            return AdapterDryRunResult(
+                adapter_id=self.adapter_id,
+                mode="dry_run",
+                status="DEPENDENCY_BLOCKED",
+                reason=f"unsupported_adapter:{self.adapter_id}",
+                action_kinds=("escalate_unsupported_adapter",),
+            )
+        return AdapterDryRunResult(
+            adapter_id=self.adapter_id,
+            mode="dry_run",
+            status="IMPLEMENTED",
+            reason=f"dry_run_only:{self.adapter_id}:{plan_id or signal.id}",
+            action_kinds=actions,
+        )
+
+    def execute(self, *, signal: HealSignal, plan_id: str | None = None) -> AdapterDryRunResult:
+        # Physical path stays blocked — operator GO + admission required later.
+        return AdapterDryRunResult(
+            adapter_id=self.adapter_id,
+            mode="execute",
+            status="DEPENDENCY_BLOCKED",
+            reason=(
+                f"physical_execute_blocked:{self.adapter_id}:"
+                f"{plan_id or signal.id}:operator_go_required"
+            ),
+            action_kinds=(),
+        )
+
+
+class HealDeviceAdapterRouter:
+    """Route by adapter_id; fail-closed; production maps always empty."""
+
+    def __init__(
+        self,
+        *,
+        adapters: Mapping[str, HealDeviceAdapterPort] | None = None,
+        registry: HealAdapterRegistryPort | None = None,
+    ):
+        default = {
+            aid: BlockedHealDeviceAdapter(aid) for aid in _ADAPTER_DRY_RUN_ACTIONS
+        }
+        self._adapters = dict(adapters or default)
+        self._registry = registry or StaticHealAdapterRegistry(set(self._adapters))
+
+    def production_maps_empty(self) -> bool:
+        return self._registry.production_maps_empty()
+
+    def dry_run(self, *, signal: HealSignal, plan_id: str | None = None) -> AdapterDryRunResult:
+        if not self._registry.production_maps_empty():
+            return AdapterDryRunResult(
+                adapter_id=str(signal.adapter_id or "unknown"),
+                mode="dry_run",
+                status="DEPENDENCY_BLOCKED",
+                reason="production_adapter_maps_must_remain_empty",
+                action_kinds=("escalate",),
+            )
+        aid = signal.adapter_id
+        if not aid or not self._registry.is_supported(aid) or aid not in self._adapters:
+            return AdapterDryRunResult(
+                adapter_id=str(aid or "unknown"),
+                mode="dry_run",
+                status="DEPENDENCY_BLOCKED",
+                reason=f"unsupported_adapter:{aid or 'missing'}",
+                action_kinds=("escalate_unsupported_adapter",),
+            )
+        return self._adapters[aid].dry_run(signal=signal, plan_id=plan_id)
+
+    def execute(self, *, signal: HealSignal, plan_id: str | None = None) -> AdapterDryRunResult:
+        # Never grant physical — even known adapters stay DEPENDENCY_BLOCKED.
+        aid = str(signal.adapter_id or "unknown")
+        adapter = self._adapters.get(aid)
+        if adapter is None:
+            return AdapterDryRunResult(
+                adapter_id=aid,
+                mode="execute",
+                status="DEPENDENCY_BLOCKED",
+                reason=f"unsupported_adapter_execute:{aid}",
+            )
+        return adapter.execute(signal=signal, plan_id=plan_id)

@@ -78,6 +78,7 @@ from .recovery import (
     ReservationState,
 )
 from .self_healing import (
+    AdapterDryRunResult,
     CascadePrecheckEvidence,
     DryRunHealPlan,
     HealBudgetState,
@@ -91,6 +92,7 @@ from .self_healing import (
 from .self_healing_events import HEAL_EVENT_TYPES
 
 __all__ = [
+    "AdapterDryRunResult",
     "AdmissionDecision",
     "Asset",
     "CapabilityStamp",

@@ -29,11 +29,14 @@ from .security_center import (
     SecurityAuditPort,
 )
 from .self_healing import (
+    BlockedHealDeviceAdapter,
     CascadePrecheckPort,
     FakeHealOutcomeMemoryPort,
     FakeTwinScenarioPort,
     HealAdapterRegistryPort,
     HealBudgetPort,
+    HealDeviceAdapterPort,
+    HealDeviceAdapterRouter,
     HealEventOutboxPort,
     HealOutcomeMemoryPort,
     HealVerificationPort,
@@ -48,6 +51,7 @@ from .smarthome import (
 
 __all__ = [
     "AuthRegressionPort",
+    "BlockedHealDeviceAdapter",
     "CascadePrecheckPort",
     "EmergencyStopPort",
     "ExecutionPort",
@@ -57,6 +61,8 @@ __all__ = [
     "GrafanaProbePort",
     "HealAdapterRegistryPort",
     "HealBudgetPort",
+    "HealDeviceAdapterPort",
+    "HealDeviceAdapterRouter",
     "HealEventOutboxPort",
     "HealOutcomeMemoryPort",
     "HealVerificationPort",

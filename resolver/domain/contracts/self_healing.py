@@ -358,6 +358,50 @@ class TwinScenarioStatus:
             raise ValueError("twin_status_must_not_authorize")
 
 
+@dataclass(frozen=True)
+class AdapterDryRunResult:
+    """Per-device adapter dry-run / blocked-execute outcome (Phase 6).
+
+    Physical execute remains DEPENDENCY_BLOCKED until operator GO + admission.
+    Production maps must stay empty; unsupported adapters escalate.
+    """
+
+    adapter_id: str
+    mode: Literal["dry_run", "execute"]
+    status: SliceStatus
+    reason: str
+    action_kinds: tuple[str, ...] = ()
+    physical_writes: bool = False
+    execution_authorization: bool = False
+    admission_auto_granted: bool = False
+    authority: Authority = "none"
+    production_maps_empty: bool = True
+    schema_version: str = SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "adapter_id", _require_nonempty("adapter_id", self.adapter_id))
+        object.__setattr__(self, "reason", _require_nonempty("reason", self.reason))
+        if self.mode not in ("dry_run", "execute"):
+            raise ValueError("adapter_mode_invalid")
+        if self.status not in (
+            "READY",
+            "IN_PROGRESS",
+            "DEPENDENCY_BLOCKED",
+            "IMPLEMENTED",
+            "VERIFIED",
+            "ACCEPTED",
+        ):
+            raise ValueError("adapter_status_invalid")
+        if self.physical_writes or self.execution_authorization or self.admission_auto_granted:
+            raise ValueError("adapter_result_must_not_authorize")
+        if self.authority != "none":
+            raise ValueError("adapter_authority_must_be_none")
+        if not self.production_maps_empty:
+            raise ValueError("production_maps_must_remain_empty")
+        if self.mode == "execute" and self.status != "DEPENDENCY_BLOCKED":
+            raise ValueError("adapter_execute_must_be_dependency_blocked")
+
+
 def new_heal_observation(**kwargs: Any) -> HealObservation:
     kwargs.setdefault("id", _new_id("hob"))
     return HealObservation(**kwargs)
