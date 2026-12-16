@@ -412,8 +412,18 @@ class Build002BindDigestTests(unittest.TestCase):
         sys.path.insert(0, str(root / "scripts"))
         from release_agent_artifact import generate_release_agent_v2381
 
-        bind_path = root / "docs" / "v2381" / "aud-r4-08-v2381-candidate-bind.json"
+        auth_path = root / "docs" / "v2381" / "aud-r4-08-v2381-candidate-bind.json"
+        tip_locals = sorted(
+            root.glob("docs/v2381/*-tip-local/aud-r4-08-v2381-candidate-bind.json")
+        )
+        bind_path = auth_path
+        for candidate in tip_locals:
+            data = json.loads(candidate.read_text(encoding="utf-8"))
+            if data.get("tip_local_only") is True:
+                bind_path = candidate
+                break
         bind = json.loads(bind_path.read_text(encoding="utf-8"))
+        auth = json.loads(auth_path.read_text(encoding="utf-8"))
         generated = generate_release_agent_v2381()
         self.assertEqual(
             bind["build_inputs"]["app_py_sha256"],
@@ -425,11 +435,30 @@ class Build002BindDigestTests(unittest.TestCase):
             generated["executor_sha256"],
         )
         self.assertEqual(
+            bind["build_inputs"]["release_content_sha256"],
+            generated["release_content_sha256"],
+        )
+        self.assertEqual(
             bind["exact_image_frozen"],
             "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
         )
         self.assertFalse(bind.get("overwrites_f98a2ed9"))
         self.assertFalse(bind.get("production_go"))
+        # Authoritative BUILD-003 PARTIAL bind on main must remain 24a1031c….
+        self.assertTrue(
+            str(auth["build_inputs"]["app_py_sha256"]).startswith("24a1031c"),
+            msg="authoritative release bind must stay BUILD-003 agent 24a1031c…",
+        )
+        if bind_path != auth_path:
+            self.assertTrue(bind.get("tip_local_only") is True)
+            self.assertEqual(
+                bind.get("authoritative_release_bind"),
+                "docs/v2381/aud-r4-08-v2381-candidate-bind.json",
+            )
+            self.assertNotEqual(
+                bind["build_inputs"]["app_py_sha256"],
+                auth["build_inputs"]["app_py_sha256"],
+            )
 
 
 if __name__ == "__main__":

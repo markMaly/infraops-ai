@@ -528,11 +528,23 @@ def _load_bind() -> dict:
     return json.loads(BIND_PATH.read_text(encoding="utf-8"))
 
 
+def _discover_tip_local_v2381_bind() -> Path | None:
+    """First tip-local bind under docs/v2381/*-tip-local/ declaring tip_local_only."""
+    for path in sorted(ROOT.glob("docs/v2381/*-tip-local/aud-r4-08-v2381-candidate-bind.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if data.get("tip_local_only") is True:
+            return path
+    return None
+
+
 def _resolve_v2381_bind_path() -> Path:
     """Prefer tip-local override path when set; otherwise authoritative release bind.
 
-    Feature PRs (e.g. Phase 3) must not rewrite main release-bind digests that
-    BUILD-003 PARTIAL still cites. Override via INFRAOPS_V2381_CANDIDATE_BIND_PATH.
+    Feature PRs must not rewrite main release-bind digests that BUILD-003 PARTIAL
+    still cites. Override via INFRAOPS_V2381_CANDIDATE_BIND_PATH or a tip-local file.
     """
     override = (os.environ.get(V2381_BIND_ENV) or "").strip()
     if override:
@@ -540,6 +552,9 @@ def _resolve_v2381_bind_path() -> Path:
         if not path.is_absolute():
             path = ROOT / path
         return path
+    tip_local = _discover_tip_local_v2381_bind()
+    if tip_local is not None:
+        return tip_local
     return V2381_BIND_PATH
 
 
