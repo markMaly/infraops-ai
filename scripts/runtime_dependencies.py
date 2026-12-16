@@ -277,6 +277,17 @@ class PreparedAgent:
     compose_prefix: tuple[str, ...] = ()
     pids_limit: int = 512
     memory_limit: int = 2147483648
+    runtime_kind: str = "legacy_flattened"
+
+
+def prepared_runtime_command(prepared: PreparedAgent) -> dict:
+    """Explicit startup contract; reject unknown runtime kinds."""
+    if prepared.runtime_kind == "legacy_flattened":
+        return {"command": ["python", "app.py"]}
+    if prepared.runtime_kind == "package_native":
+        return {"entrypoint": ["python"],
+                "command": ["-m", "resolver.bootstrap.agent_main"]}
+    raise RuntimeDependencyError("unsupported_prepared_runtime_kind")
 
 
 def _compose_recipe(config, *, run):
@@ -543,6 +554,7 @@ def configure_runtime(config, prepared, commit, prod_config, agent_env, backup, 
     than rewriting the user's Compose YAML. The override is also used on future
     deployments; it contains no secret material.
     """
+    startup = prepared_runtime_command(prepared)
     if not re.fullmatch(r"[a-f0-9]{40}", commit or ""):
         raise RuntimeDependencyError("runtime_release_invalid")
     if os.geteuid() != 0:
@@ -631,7 +643,7 @@ def configure_runtime(config, prepared, commit, prod_config, agent_env, backup, 
                 "pids_limit": max(prepared.pids_limit, int(spec.get("pids_limit") or 0), 512),
                 "mem_limit": max(prepared.memory_limit, int(spec.get("mem_limit") or 0), 2147483648),
                 "environment": {**base, "INFRAOPS_AGENT_STOP_DATABASE": "/data/history.db"},
-                "command": ["python", "app.py"]}}}
+                **startup}}}
     _forbid_docker_sock(desired["services"][service])
     # SQLite sidecars inherit the secured database's mode. Preserve bounded
     # resources; do not disable seccomp, caps, or the container sandbox.
