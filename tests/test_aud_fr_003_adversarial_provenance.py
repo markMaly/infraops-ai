@@ -101,6 +101,21 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(reason, "ed25519_signature_invalid")
 
+    def test_signed_digest_cannot_be_omitted_or_replaced(self):
+        provenance, acceptance, _, _ = self._sign_pair()
+        for original in (provenance, acceptance):
+            for replacement in (None, "", "0" * 64):
+                with self.subTest(kind=original["kind"], replacement=replacement):
+                    forged = dict(original)
+                    if replacement is None:
+                        forged.pop("content_sha256")
+                    else:
+                        forged["content_sha256"] = replacement
+                    self.assertEqual(
+                        self.trp.verify_ed25519_signature(forged),
+                        (False, "content_sha256_mismatch"),
+                    )
+
     def test_forged_signature_bytes_rejected(self):
         key = self.Ed25519PrivateKey.generate()
         other = self.Ed25519PrivateKey.generate()
