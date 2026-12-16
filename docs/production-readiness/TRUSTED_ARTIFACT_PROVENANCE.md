@@ -1,7 +1,7 @@
 # Trusted artifact provenance (Workstream A)
 
-**PR scope:** separate from [#40](https://github.com/markMaly/infraops-ai/pull/40) (main CI trigger honesty).  
-**Production:** **NO-GO** — `production_go` false; no merge/deploy/Exact/physical without operator GO.  
+**PR scope:** separate draft [#41](https://github.com/markMaly/infraops-ai/pull/41); rebased onto `main` after [#40](https://github.com/markMaly/infraops-ai/pull/40) merge (`18cfec72…`).  
+**Production:** **NO-GO** — `production_go` false; no merge without **new** operator GO; no deploy/Exact/physical.  
 **Branch protection:** **UNKNOWN / not claimed** (see below).
 
 ## Why
