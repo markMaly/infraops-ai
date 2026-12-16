@@ -2074,7 +2074,7 @@ class SqliteEventBus:
             # Renew-then-wait: first periodic renew runs immediately after the
             # initial pre-handler renew so CI scheduling delay cannot expire a
             # short lease during the first wait interval (EDA-010).
-            while True:
+            while not renew_stop.is_set():
                 try:
                     # Always renew consumer claim (EDA-016 replay + dispatch).
                     # EDA-022: DB exceptions → immediate cancel (no protected commits).
@@ -2090,6 +2090,8 @@ class SqliteEventBus:
                         break
                     if cr.get("lease_expires_at") is not None:
                         delivery.extend_deadline(float(cr["lease_expires_at"]))
+                    if renew_stop.is_set():
+                        break
                     if outbox_id is not None and outbox_fence is not None:
                         orr = self.renew_lease(int(outbox_id), int(outbox_fence))
                         if not orr.get("renewed"):
@@ -2166,10 +2168,12 @@ class SqliteEventBus:
         except Exception as exc:
             handler_error = f"{type(exc).__name__}:{exc}"
         finally:
-            self._semaphore.release()
             renew_stop.set()
-            if renew_thread is not None and renew_thread.is_alive():
-                renew_thread.join(timeout=max(0.05, self.lease_seconds / 3.0))
+            try:
+                if renew_thread is not None and renew_thread.is_alive():
+                    renew_thread.join(timeout=max(0.05, self.lease_seconds / 3.0))
+            finally:
+                self._semaphore.release()
 
         if handler_error is not None:
             err = handler_error
