@@ -86,13 +86,19 @@ class GrafanaWebhookGeneratedRuntimeE2E(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         secrets = Path("/run/secrets/openai")
+        required = os.environ.get("INFRAOPS_REQUIRE_GENERATED_RUNTIME_CI") == "1"
+        # Full-suite discover saturates the runner; generated runtime then reaches
+        # dispatching after the historical 90s poll (in-process load: analysis_running
+        # at ~97s). Dedicated job is the gate. Do not SkipTest on that required job.
+        if not required:
+            raise unittest.SkipTest(
+                "generated-runtime webhook E2E is gated to the dedicated CI job"
+            )
         # AUD-RC-02: required CI must not SkipTest when fixtures are missing.
         if not secrets.is_file():
-            if os.environ.get("INFRAOPS_REQUIRE_GENERATED_RUNTIME_CI") == "1":
-                raise AssertionError(
-                    "AUD-RC-02: required CI missing /run/secrets/openai — must not SkipTest"
-                )
-            raise unittest.SkipTest("CI runtime fixture /run/secrets/openai required")
+            raise AssertionError(
+                "AUD-RC-02: required CI missing /run/secrets/openai — must not SkipTest"
+            )
         cls.agent_src, cls.executor_src = _chain_v238_artifacts()
         assert "INFRAOPS_HERMETIC_DNS_ENDPOINT" in cls.agent_src
         assert "canonical_incident_fingerprint" in cls.agent_src
@@ -1128,11 +1134,9 @@ raise SystemExit(1)
         t0, status, _ = self._fire(rt["port"], ident="INC-S3", fingerprint="fp-s3")
         self.assertEqual(status, 202)
         # Stabilize: only kill once persisted into dispatching (recon escalates that set).
-        # Full-suite CI load can exceed 90s before phase lands (dedicated job is faster).
+        # Dedicated job / isolated runtime reaches dispatching in ~10–16s.
         # Track phase trail so failures show progress instead of opaque None.
-        # Evidence: tip 46d0512 tests job failed at 90s while sibling
-        # grafana-webhook-generated-runtime-e2e succeeded on the same SHA.
-        deadline = time.monotonic() + 180
+        deadline = time.monotonic() + 90
         saw = None
         last_phase = None
         phase_trail: list[str] = []

@@ -1997,6 +1997,60 @@ class SqliteEventBus:
             )
             return {"status": "backpressure", "consumer_id": consumer.consumer_id}
 
+        # EDA-010/026: renew immediately after claim+semaphore. Building the
+        # execution context must not sit between claim and first renew.
+        try:
+            claimed_consumer = self.renew_consumer_claim(
+                consumer_id=consumer.consumer_id,
+                event_id=event_id,
+                fencing_token=claim_token,
+            )
+        except Exception as exc:  # noqa: BLE001
+            claimed_consumer = {
+                "renewed": False,
+                "reason": f"renew_exception:{type(exc).__name__}:{exc}",
+            }
+        if not claimed_consumer.get("renewed"):
+            self._semaphore.release()
+            self._release_consumer_claim(
+                consumer_id=consumer.consumer_id,
+                event_id=event_id,
+                fencing_token=claim_token,
+                reason=str(claimed_consumer.get("reason") or "consumer_claim_renew_failed"),
+            )
+            return {
+                "status": "error",
+                "consumer_id": consumer.consumer_id,
+                "event_id": event_id,
+                "error": str(claimed_consumer.get("reason") or "consumer_claim_renew_failed"),
+                "physical_writes": False,
+                "cancelled": True,
+            }
+        if outbox_id is not None and outbox_fence is not None:
+            try:
+                claimed_outbox = self.renew_lease(int(outbox_id), int(outbox_fence))
+            except Exception as exc:  # noqa: BLE001
+                claimed_outbox = {
+                    "renewed": False,
+                    "reason": f"renew_exception:{type(exc).__name__}:{exc}",
+                }
+            if not claimed_outbox.get("renewed"):
+                self._semaphore.release()
+                self._release_consumer_claim(
+                    consumer_id=consumer.consumer_id,
+                    event_id=event_id,
+                    fencing_token=claim_token,
+                    reason=str(claimed_outbox.get("reason") or "outbox_renew_failed"),
+                )
+                return {
+                    "status": "error",
+                    "consumer_id": consumer.consumer_id,
+                    "event_id": event_id,
+                    "error": str(claimed_outbox.get("reason") or "outbox_renew_failed"),
+                    "physical_writes": False,
+                    "cancelled": True,
+                }
+
         # EDA-010/016/017 redesign: fenced ExecutionContext + continuous claim renew
         # (dispatch outbox AND replay consumer claims). Cancel stops effects via fence.
         fencing_token = claim_token
@@ -2435,6 +2489,29 @@ class SqliteEventBus:
             # Mark claim active before handlers run (EDA-009 retention under shutdown).
             with self._lock:
                 self._active_handler_claims[int(outbox_id)] = token
+            # EDA-010: refresh the outbox lease immediately after claim. Delivery
+            # setup must not be the first renew — scheduler delay can exceed a
+            # short lease and EDA-011 then correctly refuses the expired renew.
+            claimed_renew = self.renew_lease(int(outbox_id), token)
+            if not claimed_renew.get("renewed"):
+                self._complete_outbox(
+                    outbox_id=int(outbox_id),
+                    status="retry",
+                    last_error=str(claimed_renew.get("reason") or "outbox_claim_renew_failed"),
+                    available_at=time.time(),
+                    fencing_token=token,
+                )
+                retried += 1
+                results.append(
+                    {
+                        "status": "error",
+                        "outbox_id": outbox_id,
+                        "error": str(claimed_renew.get("reason") or "outbox_claim_renew_failed"),
+                    }
+                )
+                with self._lock:
+                    self._active_handler_claims.pop(int(outbox_id), None)
+                continue
 
             any_unavailable = False
             any_error = False
