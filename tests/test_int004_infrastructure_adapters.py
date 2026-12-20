@@ -85,6 +85,29 @@ class HonestyClassTests(unittest.TestCase):
         self.assertEqual(out["honesty_class"], "unavailable")
         self.assertNotEqual(out["honesty_class"], "observed")
 
+    def test_f_honesty_1b_live_adapter_false_not_observed(self):
+        out = annotate_honesty(
+            {
+                "status": "ok",
+                "live_adapter": False,
+                "devices": [{"id": "x"}],
+                "provenance": "bound",
+            }
+        )
+        self.assertNotEqual(out["honesty_class"], "observed")
+        self.assertEqual(out["honesty_class"], "unavailable")
+
+    def test_f_honesty_5c_untrusted_provenance_not_observed(self):
+        out = annotate_honesty(
+            {
+                "status": "ok",
+                "parsed": {"identity": "x"},
+                "provenance": "opener",
+            }
+        )
+        self.assertNotEqual(out["honesty_class"], "observed")
+        self.assertEqual(out["honesty_class"], "inferred")
+
 
 class InventoryAuditTests(unittest.TestCase):
     def test_mandate_adapters_enrolled(self):
@@ -263,6 +286,49 @@ class LokiGrafanaCollectorTests(unittest.TestCase):
         self.assertEqual(out["status"], "Degraded")
         self.assertNotEqual(out["honesty_class"], "observed")
         self.assertFalse(out["loki_up"])
+
+    def test_f_honesty_4b_omitted_loki_not_ok(self):
+        out = run_real_adapter_collection(
+            "grafana_prometheus",
+            {
+                "probes": {
+                    "prometheus_up": True,
+                    "grafana_up": True,
+                    "freshness_ok": True,
+                },
+                "now": 4.0,
+            },
+        )
+        self.assertNotEqual(out["status"], "ok")
+        self.assertNotEqual(out["honesty_class"], "observed")
+        self.assertIsNone(out.get("loki_up"))
+
+    def test_f_honesty_5b_unused_opener_fake_direct_not_observed(self):
+        calls = {"n": 0}
+
+        class BoomOpener:
+            def open(self, *args, **kwargs):
+                calls["n"] += 1
+                raise AssertionError("opener must not run when probes are injected")
+
+        out = run_real_adapter_collection(
+            "grafana_prometheus",
+            {
+                "probes": {
+                    "prometheus_up": True,
+                    "grafana_up": True,
+                    "loki_up": True,
+                    "direct": {"prometheus": {"status": "healthy"}},
+                    "freshness_ok": True,
+                },
+                "opener": BoomOpener(),
+                "now": 4.0,
+            },
+        )
+        self.assertEqual(calls["n"], 0)
+        self.assertEqual(out.get("provenance"), "injected")
+        self.assertNotEqual(out["honesty_class"], "observed")
+        self.assertEqual(out["honesty_class"], "inferred")
 
 
 class ReusedCollectorHonestyTests(unittest.TestCase):

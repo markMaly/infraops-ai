@@ -383,7 +383,8 @@ class Phase30Audits(unittest.TestCase):
 
     def test_real_collection_dispatch(self):
         out = run_real_adapter_collection("grafana_prometheus", {"probes": {"prometheus_up": True, "grafana_up": True}})
-        self.assertEqual(out["status"], "ok")
+        self.assertNotEqual(out["status"], "ok")
+        self.assertNotEqual(out["honesty_class"], "observed")
         self.assertEqual(run_real_adapter_collection("homebridge", {})["status"], "Not configured")
 
 

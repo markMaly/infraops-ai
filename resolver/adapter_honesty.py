@@ -23,6 +23,16 @@ INJECTED_PROVENANCE: frozenset[str] = frozenset(
     }
 )
 
+# Observed is allowed only for collector-owned live provenance. Caller-supplied
+# strings such as "opener" are untrusted (F-HONESTY-5c).
+TRUSTED_LIVE_PROVENANCE: frozenset[str] = frozenset(
+    {
+        "bound",
+        "database",
+        "runner",
+    }
+)
+
 _UNAVAILABLE_STATUSES = frozenset(
     {
         "Not configured",
@@ -71,23 +81,32 @@ _EVIDENCE_KEYS = (
 def _is_observe_stub(payload: Mapping[str, Any]) -> bool:
     if payload.get("adapter_status") == "observe_stub":
         return True
-    if payload.get("live_adapter") is False and payload.get("adapter_status") in (
-        "observe_stub",
-        None,
-        "",
-    ):
-        # live_adapter False alone is not enough unless stub-shaped
-        return payload.get("adapter_status") == "observe_stub"
+    # F-HONESTY-1b: live_adapter=False alone must not stamp observed.
+    if payload.get("live_adapter") is False:
+        return True
     return False
+
+
+def _provenance_value(payload: Mapping[str, Any]) -> str | None:
+    for key in ("provenance", "_provenance", "evidence_provenance"):
+        value = payload.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
 
 
 def _injected_provenance(payload: Mapping[str, Any]) -> bool:
     if payload.get("injected") is True:
         return True
-    for key in ("provenance", "_provenance", "evidence_provenance"):
-        value = payload.get(key)
-        if isinstance(value, str) and value in INJECTED_PROVENANCE:
-            return True
+    value = _provenance_value(payload)
+    if value is None:
+        # Missing provenance is not live observed evidence.
+        return True
+    if value in INJECTED_PROVENANCE:
+        return True
+    if value not in TRUSTED_LIVE_PROVENANCE:
+        # Unknown / caller-claimed strings (e.g. "opener") are untrusted.
+        return True
     return False
 
 

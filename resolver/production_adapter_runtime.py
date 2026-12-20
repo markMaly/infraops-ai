@@ -773,12 +773,14 @@ def collect_grafana_prometheus(
 ) -> dict:
     stamp = time.time() if now is None else float(now)
     probes = dict(probes) if isinstance(probes, dict) else {}
+    opener_ran = False
     if not probes and opener is not None:
         from .monitoring_direct_health import monitoring_direct_health
 
         prom = monitoring_direct_health("prometheus", opener=opener, clock=lambda: stamp)
         graf = monitoring_direct_health("grafana", opener=opener, clock=lambda: stamp)
         loki = monitoring_direct_health("loki", opener=opener, clock=lambda: stamp)
+        opener_ran = True
         probes = {
             "prometheus_up": prom.get("status") == "healthy",
             "grafana_up": graf.get("status") == "healthy",
@@ -797,16 +799,17 @@ def collect_grafana_prometheus(
     prom_up = probes.get("prometheus_up")
     graf_up = probes.get("grafana_up")
     loki_up = probes.get("loki_up")
-    # Combined stack is never ok/observed when Loki is explicitly down (F-HONESTY-4).
+    # Combined stack is never ok unless Loki is explicitly up (F-HONESTY-4/4b).
     if loki_up is False:
         status = "Degraded"
-    elif prom_up is True and graf_up is not False and loki_up is not False:
+    elif prom_up is True and graf_up is True and loki_up is True:
         status = "ok"
     elif prom_up is False or graf_up is False:
         status = "Degraded"
     else:
         status = "Unknown"
-    provenance = "opener" if opener is not None and isinstance(probes.get("direct"), dict) and probes.get("direct") else "injected"
+    # F-HONESTY-5b: provenance follows whether the opener actually ran.
+    provenance = "bound" if opener_ran else "injected"
     return {
         "adapter_id": "grafana_prometheus",
         "collector": "application_health/monitoring_direct_health",
@@ -858,7 +861,7 @@ def collect_loki(*, opener=None, probe: dict | None = None, now: float | None = 
         "loki_up": healthy,
         "probe": result,
         "status": "ok" if healthy else ("Degraded" if result.get("status") == "unhealthy" else "Unknown"),
-        "provenance": "opener",
+        "provenance": "bound",
         "authority": "none",
         "automatic_write": False,
         "observed": stamp,
@@ -1212,6 +1215,10 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
     stamp = time.time() if now is None else float(now)
 
     def _ctx_provenance() -> str | None:
+        injected = any(
+            ctx.get(key) not in (None, {}, [])
+            for key in ("observation", "observations", "probes", "host_probes")
+        ) or (isinstance(ctx.get("probe"), dict) and bool(ctx.get("probe")))
         live = any(
             callable(ctx.get(key))
             for key in (
@@ -1226,14 +1233,11 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
                 "auth_probe",
             )
         ) or callable(ctx.get("probe")) or bool(ctx.get("database")) or bool(ctx.get("session"))
-        injected = any(
-            ctx.get(key) not in (None, {}, [])
-            for key in ("observation", "observations", "probes", "host_probes")
-        ) or (isinstance(ctx.get("probe"), dict) and bool(ctx.get("probe")))
-        if live:
-            return "bound"
+        # Injected payloads win over an unused live hook (F-HONESTY-5b).
         if injected:
             return "injected"
+        if live:
+            return "bound"
         return None
 
     def _finish(payload: dict) -> dict:
