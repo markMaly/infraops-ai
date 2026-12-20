@@ -736,6 +736,64 @@ class Phase4AiMemoryStoreTests(unittest.TestCase):
             "unavailable",
         )
 
+    def test_incomplete_twin_returns_unavailable_not_attribute_error(self):
+        from resolver.application.use_cases.twin_predictive_adapters import (
+            TwinPredictiveAdapter,
+            assert_no_fabricated_twin_forecast,
+            wire_twin_predictive_adapter,
+        )
+
+        class _IncompleteTwin:
+            """Missing registry/graph APIs — must not leak AttributeError."""
+
+        adapter = wire_twin_predictive_adapter(twin=_IncompleteTwin(), store=self.store)
+        for surface in (
+            "topology_cascade_forecast",
+            "live_twin_recurrence_prediction",
+            "capacity_impact_via_twin_graph",
+            "cross_site_blast_radius_forecast",
+            "historical_incident_correlation",
+        ):
+            row = adapter.invoke(
+                surface,
+                now=50.0,
+                target="mikrotik_ccr2004",
+                fingerprint="fp-int001",
+                asset_id="nuc_disk",
+                metric="used_pct",
+                key="inc_int_1",
+            )
+            self.assertEqual(row.status, "unavailable")
+            self.assertIsNone(row.forecast)
+            assert_no_fabricated_twin_forecast(row)
+
+        # Direct helper path used to leak AttributeError on incomplete registry.
+        self.assertEqual(adapter._resolve_asset_id("anything"), "anything")
+
+
+class Phase4ArchitectureDynamicImportTests(unittest.TestCase):
+    def test_concatenated_missing_twin_dynamic_import_fails_gate(self):
+        import ast
+        from resolver.architecture.dependency_graph import const_str, dynamic_import_target
+
+        tree = ast.parse('importlib.import_module("resolver.domain.twin." + "blast_radius")')
+        call = tree.body[0].value
+        self.assertEqual(
+            dynamic_import_target(call), "resolver.domain.twin.blast_radius"
+        )
+        self.assertEqual(const_str(call.args[0]), "resolver.domain.twin.blast_radius")
+
+        import scripts.architecture_boundaries as boundaries
+        from resolver.architecture import dependency_graph as dg
+
+        # Reconstructing a missing Twin module must be treated as missing_module.
+        self.assertNotIn(
+            "resolver.domain.twin.blast_radius",
+            dg.discover_modules(Path(__file__).resolve().parents[1]),
+        )
+        # Gate stays OK on this tree because #30 no longer hides Twin loads.
+        self.assertEqual(boundaries.main(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

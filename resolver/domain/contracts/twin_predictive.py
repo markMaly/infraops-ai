@@ -10,9 +10,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Literal, Mapping, Sequence
 
-# Local aliases so Phase 4 #30 does not AST-import missing #31 twin modules
-# (architecture_boundaries missing_module). Integration fold #31→#39 supplies
-# resolver.domain.contracts.twin; keep these Literals identical.
+# #30 cannot import resolver.domain.contracts.twin until pair-fold with #31.
+# These Literals must stay identical to Twin contracts; fold restores:
+#   from resolver.domain.contracts.twin import TwinAuthority, TwinConfidence
 TwinAuthority = Literal["none"]
 TwinConfidence = Literal["observed", "inferred", "stale", "unknown"]
 

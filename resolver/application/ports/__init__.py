@@ -2,13 +2,11 @@
 
 Union policy (P2-COMPAT / Phase 4 / Phase 3):
 - Always export recovery (P2) + memory (P4) ports.
-- Twin ports (Phase 3 PR #31) are exported only when ``ports.twin`` is present.
-  Until #31 lands on main this remains DEPENDENCY_BLOCKED — no fabricated twin APIs.
-  Twin is loaded via importlib so static architecture scanning does not require the module.
+- Twin ports (Phase 3 PR #31) are exported only when ``ports.twin`` is present
+  on the same tree. #30 alone does not import or hide a missing Twin module.
+  Pair-fold with #31 supplies ``resolver.application.ports.twin``.
 """
 from __future__ import annotations
-
-import importlib
 
 from .memory import (
     BehaviorBaselinePort,
@@ -59,23 +57,3 @@ __all__ = [
     "TwinPredictiveMemoryPort",
     "VerificationPort",
 ]
-
-# Optional Phase 3 twin ports — present on PR #31 tip, absent on main today.
-try:
-    _twin = importlib.import_module("resolver.application.ports.twin")
-except ImportError:
-    _twin = None
-else:
-    TwinAdapterProbePort = _twin.TwinAdapterProbePort
-    TwinDiscoveryPort = _twin.TwinDiscoveryPort
-    TwinEventSourcePort = _twin.TwinEventSourcePort
-    TwinStateStorePort = _twin.TwinStateStorePort
-    TwinTopologyPort = _twin.TwinTopologyPort
-    __all__ = [
-        *__all__,
-        "TwinAdapterProbePort",
-        "TwinDiscoveryPort",
-        "TwinEventSourcePort",
-        "TwinStateStorePort",
-        "TwinTopologyPort",
-    ]

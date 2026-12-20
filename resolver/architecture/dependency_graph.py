@@ -22,6 +22,8 @@ class DependencyGraph:
     missing_targets: list[str] = field(default_factory=list)
     wildcard_imports: list[str] = field(default_factory=list)
     dynamic_imports: list[str] = field(default_factory=list)
+    # Statically reconstructed importlib/__import__ targets: "source:target"
+    dynamic_targets: list[str] = field(default_factory=list)
     parse_errors: list[str] = field(default_factory=list)
 
     def adjacency(self) -> dict[str, set[str]]:
@@ -52,6 +54,31 @@ def discover_modules(root: Path, *, package_prefixes: tuple[str, ...] = ("resolv
                 continue
             modules[module_name_for_path(root, path)] = path
     return modules
+
+
+def const_str(node: ast.AST | None) -> str | None:
+    """Reconstruct a string constant, including ``"a" + "b"`` concatenations."""
+    if node is None:
+        return None
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = const_str(node.left)
+        right = const_str(node.right)
+        if left is not None and right is not None:
+            return left + right
+    return None
+
+
+def dynamic_import_target(node: ast.Call) -> str | None:
+    """Return reconstructed module path for importlib.import_module / __import__."""
+    func = node.func
+    is_import_module = (
+        isinstance(func, ast.Name) and func.id in {"import_module", "__import__"}
+    ) or (isinstance(func, ast.Attribute) and func.attr == "import_module")
+    if not is_import_module or not node.args:
+        return None
+    return const_str(node.args[0])
 
 
 def _resolve_relative(module: str, level: int, target: str | None, path: Path, root: Path) -> str:
@@ -109,9 +136,21 @@ def build_dependency_graph(root: Path) -> DependencyGraph:
                 "import_module",
             }:
                 graph.dynamic_imports.append(f"{mod}:{node.lineno}")
+                target = dynamic_import_target(node)
+                if target:
+                    graph.dynamic_targets.append(f"{mod}:{target}")
+                    if target.startswith("resolver.") and target not in known:
+                        if not any(k == target or k.startswith(target + ".") for k in known):
+                            graph.missing_targets.append(f"{mod}:{target}")
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 if node.func.attr == "import_module":
                     graph.dynamic_imports.append(f"{mod}:{node.lineno}")
+                    target = dynamic_import_target(node)
+                    if target:
+                        graph.dynamic_targets.append(f"{mod}:{target}")
+                        if target.startswith("resolver.") and target not in known:
+                            if not any(k == target or k.startswith(target + ".") for k in known):
+                                graph.missing_targets.append(f"{mod}:{target}")
     return graph
 
 

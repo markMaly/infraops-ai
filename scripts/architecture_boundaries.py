@@ -28,6 +28,18 @@ def check_dependency_graph() -> list[str]:
     errors.extend(f"parse:{e}" for e in graph.parse_errors)
     errors.extend(f"missing_module:{e}" for e in graph.missing_targets)
 
+    # Fail closed on statically reconstructed dynamic imports of missing resolver modules
+    # (including concatenated strings). Variable/unresolved legacy flatten sites stay recorded
+    # in graph.dynamic_imports but are not treated as a Twin-tree substitute.
+    known = set(graph.modules)
+    for item in graph.dynamic_targets:
+        source, _, target = item.partition(":")
+        if not target.startswith("resolver."):
+            continue
+        if target in known or any(k == target or k.startswith(target + ".") for k in known):
+            continue
+        errors.append(f"dynamic_missing_module:{source}:{target}")
+
     for item in graph.wildcard_imports:
         if item not in TEMPORARY_WILDCARD_EXCEPTIONS:
             errors.append(f"wildcard_import:{item}")

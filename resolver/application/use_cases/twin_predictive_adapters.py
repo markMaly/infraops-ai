@@ -24,14 +24,9 @@ from resolver.domain.contracts.twin_predictive import (
     available_result,
     unavailable_result,
 )
-# Blast radius is Twin-owned (#31). Use importlib so AST dependency scanning does
-# not flag missing_module on Phase 4 #30 alone (twin domain lands via #39 fold).
-# Integration fold keeps #31 eager body + Memory wire_twin_predictive_adapter.
-def _blast_ops():
-    import importlib
-
-    mod = importlib.import_module("resolver.domain.twin." + "blast_radius")
-    return mod.compute_blast_radius, mod.serialize_blast
+# Blast radius is Twin-owned (#31). #30 must not import or dynamically load
+# missing Twin modules. Pair-fold restores #31 eager blast imports.
+# Until then, blast is used only when the injected Twin object exposes it.
 
 
 # Backward-compatible aliases for Phase 4 refusal callers.
@@ -159,9 +154,17 @@ class TwinPredictiveAdapter:
                 now=now,
                 raise_on_block=raise_on_block,
             )
+        if not self._twin_contract_ok():
+            return self._blocked(
+                surface, UNAVAILABLE_TWIN, now=now, raise_on_block=raise_on_block
+            )
         resolved = self._resolve_asset_id(token)
-        graph = self.twin.graph()
-        registry = self.twin.registry
+        graph = self._twin_graph()
+        registry = self._twin_registry()
+        if graph is None or registry is None:
+            return self._blocked(
+                surface, UNAVAILABLE_TWIN, now=now, raise_on_block=raise_on_block
+            )
         if resolved not in graph.nodes and registry.get(resolved) is None:
             return self._blocked(
                 surface,
@@ -169,15 +172,15 @@ class TwinPredictiveAdapter:
                 now=now,
                 raise_on_block=raise_on_block,
             )
-        try:
-            compute_blast_radius, serialize_blast = _blast_ops()
-        except ImportError:
+        blast_ops = self._blast_ops()
+        if blast_ops is None:
             return self._blocked(
                 surface,
                 UNAVAILABLE_TWIN,
                 now=now,
                 raise_on_block=raise_on_block,
             )
+        compute_blast_radius, serialize_blast = blast_ops
         blast = compute_blast_radius(
             graph,
             registry,
@@ -231,6 +234,8 @@ class TwinPredictiveAdapter:
             return self._blocked(surface, UNAVAILABLE_MEMORY, now=now, raise_on_block=raise_on_block)
         if self.twin is None:
             return self._blocked(surface, UNAVAILABLE_TWIN, now=now, raise_on_block=raise_on_block)
+        if not self._twin_contract_ok():
+            return self._blocked(surface, UNAVAILABLE_TWIN, now=now, raise_on_block=raise_on_block)
 
         fp = str(fingerprint or _kwargs.get("fingerprint") or "").strip()
         if not fp:
@@ -264,17 +269,28 @@ class TwinPredictiveAdapter:
             for row in rows:
                 summary = str(_attr_get(row, "summary", default="") or "")
                 for token in summary.replace(",", " ").split():
-                    if self._resolve_asset_id(token) != token or self.twin.registry.get(token):
+                    registry = self._twin_registry()
+                    enrolled = False
+                    if registry is not None:
+                        try:
+                            enrolled = registry.get(token) is not None
+                        except (AttributeError, TypeError):
+                            enrolled = False
+                    if self._resolve_asset_id(token) != token or enrolled:
                         origins.append(token)
             origins = list(dict.fromkeys(origins))
 
         impact = None
         twin_conf = None
         if origins:
-            impact = self.twin.incident_impact_analysis(
-                f"recur:{fp}", origins[:8], scope="service"
-            )
-            twin_conf = impact.get("confidence")
+            analyze = getattr(self.twin, "incident_impact_analysis", None)
+            if callable(analyze):
+                try:
+                    impact = analyze(f"recur:{fp}", origins[:8], scope="service")
+                    twin_conf = impact.get("confidence") if isinstance(impact, Mapping) else None
+                except (AttributeError, TypeError):
+                    impact = None
+                    twin_conf = None
 
         median = _attr_get(recurrence, "median_interval_seconds")
         # Evidence-backed recurrence score from occurrence count only (no invented probability curve).
@@ -315,6 +331,8 @@ class TwinPredictiveAdapter:
         surface = "capacity_impact_via_twin_graph"
         if self.twin is None:
             return self._blocked(surface, UNAVAILABLE_TWIN, now=now, raise_on_block=raise_on_block)
+        if not self._twin_contract_ok():
+            return self._blocked(surface, UNAVAILABLE_TWIN, now=now, raise_on_block=raise_on_block)
         if self.memory is None:
             return self._blocked(surface, UNAVAILABLE_MEMORY, now=now, raise_on_block=raise_on_block)
 
@@ -352,9 +370,7 @@ class TwinPredictiveAdapter:
                 evidence_ids=evidence,
             )
 
-        try:
-            compute_blast_radius, serialize_blast = _blast_ops()
-        except ImportError:
+        if not self._twin_contract_ok():
             return self._blocked(
                 surface,
                 UNAVAILABLE_TWIN,
@@ -362,9 +378,19 @@ class TwinPredictiveAdapter:
                 raise_on_block=raise_on_block,
                 evidence_ids=evidence,
             )
+        blast_ops = self._blast_ops()
+        if blast_ops is None:
+            return self._blocked(
+                surface,
+                UNAVAILABLE_TWIN,
+                now=now,
+                raise_on_block=raise_on_block,
+                evidence_ids=evidence,
+            )
+        compute_blast_radius, serialize_blast = blast_ops
         blast = compute_blast_radius(
-            self.twin.graph(),
-            self.twin.registry,
+            self._twin_graph(),
+            self._twin_registry(),
             target_asset_id=resolved,
             scope="service",
             critical_names=getattr(self.twin, "critical_devices", None),
@@ -423,6 +449,8 @@ class TwinPredictiveAdapter:
         surface = "cross_site_blast_radius_forecast"
         if self.twin is None:
             return self._blocked(surface, UNAVAILABLE_TWIN, now=now, raise_on_block=raise_on_block)
+        if not self._twin_contract_ok():
+            return self._blocked(surface, UNAVAILABLE_TWIN, now=now, raise_on_block=raise_on_block)
         token = str(target or _kwargs.get("target_asset_id") or "").strip()
         if not token:
             return self._blocked(
@@ -431,12 +459,29 @@ class TwinPredictiveAdapter:
                 now=now,
                 raise_on_block=raise_on_block,
             )
+        if not self._twin_contract_ok():
+            return self._blocked(
+                surface, UNAVAILABLE_TWIN, now=now, raise_on_block=raise_on_block
+            )
         resolved = self._resolve_asset_id(token)
+        registry = self._twin_registry()
+        if registry is None or not callable(getattr(registry, "assets", None)):
+            return self._blocked(
+                surface, UNAVAILABLE_TWIN, now=now, raise_on_block=raise_on_block
+            )
         site_map: dict[str, str] = {}
-        for state in self.twin.registry.assets():
+        try:
+            states = registry.assets()
+        except (AttributeError, TypeError):
+            return self._blocked(
+                surface, UNAVAILABLE_TWIN, now=now, raise_on_block=raise_on_block
+            )
+        for state in states:
             site = _site_of(state)
-            if site:
-                site_map[state.asset.id] = site
+            asset = getattr(state, "asset", None)
+            asset_id = getattr(asset, "id", None) if asset is not None else None
+            if site and asset_id:
+                site_map[str(asset_id)] = site
         if len(set(site_map.values())) < 2:
             return self._blocked(
                 surface,
@@ -454,9 +499,9 @@ class TwinPredictiveAdapter:
                 raise_on_block=raise_on_block,
                 evidence_ids=(f"twin:{resolved}",),
             )
-        try:
-            compute_blast_radius, serialize_blast = _blast_ops()
-        except ImportError:
+        blast_ops = self._blast_ops()
+        graph = self._twin_graph()
+        if blast_ops is None or graph is None or registry is None:
             return self._blocked(
                 surface,
                 UNAVAILABLE_TWIN,
@@ -464,9 +509,10 @@ class TwinPredictiveAdapter:
                 raise_on_block=raise_on_block,
                 evidence_ids=(f"twin:{resolved}",),
             )
+        compute_blast_radius, serialize_blast = blast_ops
         blast = compute_blast_radius(
-            self.twin.graph(),
-            self.twin.registry,
+            graph,
+            registry,
             target_asset_id=resolved,
             scope=scope,
             critical_names=getattr(self.twin, "critical_devices", None),
@@ -525,6 +571,8 @@ class TwinPredictiveAdapter:
             return self._blocked(surface, UNAVAILABLE_MEMORY, now=now, raise_on_block=raise_on_block)
         if self.twin is None:
             return self._blocked(surface, UNAVAILABLE_TWIN, now=now, raise_on_block=raise_on_block)
+        if not self._twin_contract_ok():
+            return self._blocked(surface, UNAVAILABLE_TWIN, now=now, raise_on_block=raise_on_block)
 
         token = str(key or _kwargs.get("key") or _kwargs.get("asset_id") or "").strip()
         if not token:
@@ -552,8 +600,19 @@ class TwinPredictiveAdapter:
             # Twin overlap: at least one side resolves in the twin registry/graph.
             left_id = self._resolve_asset_id(left)
             right_id = self._resolve_asset_id(right)
-            left_enrolled = left_id in self.twin.graph().nodes or self.twin.registry.get(left_id)
-            right_enrolled = right_id in self.twin.graph().nodes or self.twin.registry.get(right_id)
+            graph = self._twin_graph()
+            registry = self._twin_registry()
+            if graph is None or registry is None:
+                return self._blocked(
+                    surface, UNAVAILABLE_TWIN, now=now, raise_on_block=raise_on_block
+                )
+            try:
+                left_enrolled = left_id in graph.nodes or registry.get(left_id) is not None
+                right_enrolled = right_id in graph.nodes or registry.get(right_id) is not None
+            except (AttributeError, TypeError):
+                return self._blocked(
+                    surface, UNAVAILABLE_TWIN, now=now, raise_on_block=raise_on_block
+                )
             if not (left_enrolled or right_enrolled):
                 continue
             conf = _attr_get(fact, "confidence")
@@ -590,21 +649,30 @@ class TwinPredictiveAdapter:
             conf = min(0.8, 0.35 + 0.1 * min(sum(int(u["support_count"]) for u in usable), 4))
 
         blast = None
-        if self.twin.registry.get(resolved) or resolved in self.twin.graph().nodes:
+        graph = self._twin_graph()
+        registry = self._twin_registry()
+        blast_ops = self._blast_ops()
+        enrolled = False
+        if graph is not None and registry is not None:
             try:
-                compute_blast_radius, serialize_blast = _blast_ops()
+                enrolled = bool(registry.get(resolved) or resolved in graph.nodes)
+            except (AttributeError, TypeError):
+                enrolled = False
+        if enrolled and blast_ops is not None and graph is not None and registry is not None:
+            compute_blast_radius, serialize_blast = blast_ops
+            try:
                 blast = dict(
                     serialize_blast(
                         compute_blast_radius(
-                            self.twin.graph(),
-                            self.twin.registry,
+                            graph,
+                            registry,
                             target_asset_id=resolved,
                             scope="service",
                             critical_names=getattr(self.twin, "critical_devices", None),
                         )
                     )
                 )
-            except ImportError:
+            except (AttributeError, TypeError):
                 blast = None
 
         forecast = {
@@ -678,15 +746,56 @@ class TwinPredictiveAdapter:
             "observed_at": stamp,
         }
 
-    def _resolve_asset_id(self, token: str) -> str:
+    def _twin_registry(self):
         if self.twin is None:
+            return None
+        registry = getattr(self.twin, "registry", None)
+        if registry is None:
+            return None
+        for name in ("get", "get_by_name", "get_by_adapter"):
+            if not callable(getattr(registry, name, None)):
+                return None
+        return registry
+
+    def _twin_graph(self):
+        if self.twin is None or not callable(getattr(self.twin, "graph", None)):
+            return None
+        try:
+            graph = self.twin.graph()
+        except (AttributeError, TypeError):
+            return None
+        if graph is None or not hasattr(graph, "nodes"):
+            return None
+        return graph
+
+    def _twin_contract_ok(self) -> bool:
+        return self._twin_registry() is not None and self._twin_graph() is not None
+
+    def _blast_ops(self):
+        twin = self.twin
+        if twin is None:
+            return None
+        compute = getattr(twin, "compute_blast_radius", None)
+        serialize = getattr(twin, "serialize_blast", None)
+        if callable(compute) and callable(serialize):
+            return compute, serialize
+        return None
+
+    def _resolve_asset_id(self, token: str) -> str:
+        registry = self._twin_registry()
+        if registry is None:
             return token
-        state = (
-            self.twin.registry.get(token)
-            or self.twin.registry.get_by_name(token)
-            or self.twin.registry.get_by_adapter(token)
-        )
-        return state.asset.id if state else token
+        try:
+            state = (
+                registry.get(token)
+                or registry.get_by_name(token)
+                or registry.get_by_adapter(token)
+            )
+        except (AttributeError, TypeError):
+            return token
+        asset = getattr(state, "asset", None) if state is not None else None
+        asset_id = getattr(asset, "id", None) if asset is not None else None
+        return str(asset_id) if asset_id else token
 
     def _blocked(
         self,
