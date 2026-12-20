@@ -54,6 +54,36 @@ class HonestyClassTests(unittest.TestCase):
         out = annotate_honesty({"status": "Not configured", "authority": "elevated"})
         self.assertEqual(out["honesty_class"], "unavailable")
         self.assertEqual(out["authority"], "none")
+        self.assertFalse(out["automatic_write"])
+        self.assertFalse(out["physical_writes"])
+        self.assertFalse(out["production_go"])
+
+    def test_f_honesty_2_force_clears_write_flags(self):
+        out = annotate_honesty(
+            {
+                "status": "ok",
+                "parsed": {"identity": "x"},
+                "automatic_write": True,
+                "physical_writes": True,
+                "authority": "elevated",
+            }
+        )
+        self.assertEqual(out["authority"], "none")
+        self.assertFalse(out["automatic_write"])
+        self.assertFalse(out["physical_writes"])
+        self.assertFalse(out["production_go"])
+
+    def test_f_honesty_1_observe_stub_not_observed(self):
+        out = annotate_honesty(
+            {
+                "status": "ok",
+                "adapter_status": "observe_stub",
+                "live_adapter": False,
+                "devices": [{"id": "x"}],
+            }
+        )
+        self.assertEqual(out["honesty_class"], "unavailable")
+        self.assertNotEqual(out["honesty_class"], "observed")
 
 
 class InventoryAuditTests(unittest.TestCase):
@@ -97,7 +127,10 @@ class UbuntuNucCollectorTests(unittest.TestCase):
             "ubuntu_nuc",
             {"observation": obs, "enrollment": enrollment, "now": 1_700_000_000.0},
         )
-        self.assertEqual(stamped["honesty_class"], "observed")
+        # Fixture observation is injected — never live observed (F-HONESTY-5).
+        self.assertEqual(stamped["status"], "ok")
+        self.assertEqual(stamped["honesty_class"], "inferred")
+        self.assertEqual(stamped.get("provenance"), "injected")
         self.assertIsNot(stamped.get("collector"), "raspberry_pi_fleet")
 
     def test_missing_independent_probes_unavailable(self):
@@ -111,6 +144,34 @@ class UbuntuNucCollectorTests(unittest.TestCase):
         )
         self.assertEqual(out["honesty_class"], "unavailable")
         self.assertEqual(out["reason"], "missing_independent_probes")
+
+    def test_f_honesty_3_host_probes_only_not_observed(self):
+        out = run_real_adapter_collection(
+            "ubuntu_nuc",
+            {
+                "host_probes": {
+                    "links": "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536\n",
+                    "routes": "default via 192.168.7.1 dev eth0\n",
+                    "dns_ok": True,
+                    "internet_ok": True,
+                    "management_ok": True,
+                },
+                "now": 8.0,
+            },
+        )
+        self.assertNotEqual(out["honesty_class"], "observed")
+        self.assertEqual(out["reason"], "host_probes_without_independent_control_plane")
+        self.assertIsNone(out.get("control_plane"))
+
+    def test_f_func_2_invalid_host_probes_fail_closed(self):
+        out = run_real_adapter_collection(
+            "ubuntu_nuc",
+            {"host_probes": {"links": ["not", "a", "string"]}, "now": 9.0},
+        )
+        self.assertEqual(out["honesty_class"], "unavailable")
+        self.assertEqual(out["reason"], "invalid_host_probes")
+        self.assertFalse(out["automatic_write"])
+        self.assertFalse(out["physical_writes"])
 
 
 class DockerCollectorTests(unittest.TestCase):
@@ -171,7 +232,9 @@ class LokiGrafanaCollectorTests(unittest.TestCase):
         self.assertEqual(out["status"], "ok")
         self.assertTrue(out["loki_up"])
         stamped = run_real_adapter_collection("loki", {"probe": {"status": "healthy"}, "now": 3.0})
-        self.assertEqual(stamped["honesty_class"], "observed")
+        self.assertEqual(stamped["status"], "ok")
+        self.assertEqual(stamped["honesty_class"], "inferred")
+        self.assertEqual(stamped.get("provenance"), "injected")
 
     def test_grafana_prometheus_fixture(self):
         probes = _load("monitoring_probes.json")
@@ -179,8 +242,27 @@ class LokiGrafanaCollectorTests(unittest.TestCase):
             "grafana_prometheus", {"probes": probes, "now": 4.0}
         )
         self.assertEqual(out["status"], "ok")
-        self.assertEqual(out["honesty_class"], "observed")
+        self.assertEqual(out["honesty_class"], "inferred")
         self.assertTrue(out["loki_up"])
+        self.assertFalse(out["automatic_write"])
+        self.assertFalse(out["physical_writes"])
+
+    def test_f_honesty_4_loki_down_not_ok(self):
+        out = run_real_adapter_collection(
+            "grafana_prometheus",
+            {
+                "probes": {
+                    "prometheus_up": True,
+                    "grafana_up": True,
+                    "loki_up": False,
+                    "freshness_ok": True,
+                },
+                "now": 4.0,
+            },
+        )
+        self.assertEqual(out["status"], "Degraded")
+        self.assertNotEqual(out["honesty_class"], "observed")
+        self.assertFalse(out["loki_up"])
 
 
 class ReusedCollectorHonestyTests(unittest.TestCase):
@@ -202,6 +284,9 @@ class ReusedCollectorHonestyTests(unittest.TestCase):
         )
         self.assertEqual(out["status"], "ok")
         self.assertEqual(out["honesty_class"], "observed")
+        self.assertEqual(out.get("provenance"), "bound")
+        self.assertFalse(out["automatic_write"])
+        self.assertFalse(out["physical_writes"])
 
     def test_wan_families_require_enrollment(self):
         for family in ("starlink", "teltonika"):
@@ -238,7 +323,8 @@ class ReusedCollectorHonestyTests(unittest.TestCase):
             },
         )
         self.assertEqual(out["status"], "ok")
-        self.assertEqual(out["honesty_class"], "observed")
+        self.assertEqual(out["honesty_class"], "inferred")
+        self.assertEqual(out.get("provenance"), "injected")
 
 
 class HermeticFakeIsolationTests(unittest.TestCase):
@@ -283,6 +369,13 @@ class StagingSqliteNucTests(unittest.TestCase):
             )
             self.assertEqual(out["status"], "stale")
             self.assertEqual(out["honesty_class"], "stale")
+
+            fresh = run_real_adapter_collection(
+                "ubuntu_nuc", {"database": db, "now": 100.0 + 30.0}
+            )
+            self.assertEqual(fresh["status"], "ok")
+            self.assertEqual(fresh["honesty_class"], "observed")
+            self.assertEqual(fresh.get("provenance"), "database")
 
 
 if __name__ == "__main__":

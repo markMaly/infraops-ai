@@ -13,6 +13,16 @@ HONESTY_CLASSES: frozenset[str] = frozenset(
     {"unavailable", "stale", "inferred", "observed"}
 )
 
+INJECTED_PROVENANCE: frozenset[str] = frozenset(
+    {
+        "injected",
+        "fixture",
+        "caller",
+        "synthetic_test_inject",
+        "observation_inject",
+    }
+)
+
 _UNAVAILABLE_STATUSES = frozenset(
     {
         "Not configured",
@@ -37,6 +47,49 @@ _INFERRED_STATUSES = frozenset(
     }
 )
 
+_EVIDENCE_KEYS = (
+    "parsed",
+    "paths",
+    "devices",
+    "containers",
+    "units",
+    "snapshot",
+    "observation",
+    "probes",
+    "diagnosis",
+    "control_plane",
+    "host_network",
+    "prometheus_up",
+    "grafana_up",
+    "loki_up",
+    "machine_identifier",
+    "independent_probes_present",
+    "probe",
+)
+
+
+def _is_observe_stub(payload: Mapping[str, Any]) -> bool:
+    if payload.get("adapter_status") == "observe_stub":
+        return True
+    if payload.get("live_adapter") is False and payload.get("adapter_status") in (
+        "observe_stub",
+        None,
+        "",
+    ):
+        # live_adapter False alone is not enough unless stub-shaped
+        return payload.get("adapter_status") == "observe_stub"
+    return False
+
+
+def _injected_provenance(payload: Mapping[str, Any]) -> bool:
+    if payload.get("injected") is True:
+        return True
+    for key in ("provenance", "_provenance", "evidence_provenance"):
+        value = payload.get(key)
+        if isinstance(value, str) and value in INJECTED_PROVENANCE:
+            return True
+    return False
+
 
 def classify_honesty(
     *,
@@ -47,6 +100,8 @@ def classify_honesty(
     now: float | None = None,
     evidence_present: bool | None = None,
     max_age_seconds: float = 1200.0,
+    observe_stub: bool = False,
+    injected: bool = False,
 ) -> HonestyClass:
     """Classify collector output without fabricating observed success."""
     status_s = status if isinstance(status, str) else ""
@@ -54,7 +109,8 @@ def classify_honesty(
     freshness_s = freshness if isinstance(freshness, str) else ""
 
     if (
-        status_s in _UNAVAILABLE_STATUSES
+        observe_stub
+        or status_s in _UNAVAILABLE_STATUSES
         or reason_s
         in (
             "live_collector_not_configured",
@@ -63,6 +119,8 @@ def classify_honesty(
             "routeros_transport_required",
             "wan_database_or_enrollment_missing",
             "missing_independent_probes",
+            "invalid_host_probes",
+            "host_probes_without_independent_control_plane",
         )
         or evidence_present is False
     ):
@@ -82,6 +140,9 @@ def classify_honesty(
             return "stale"
 
     if status_s in _OBSERVED_STATUSES and evidence_present is not False:
+        # Injected / fixture payloads may look healthy but are not live observed.
+        if injected:
+            return "inferred"
         return "observed"
 
     if status_s in _INFERRED_STATUSES:
@@ -94,48 +155,47 @@ def classify_honesty(
 
 
 def annotate_honesty(payload: Mapping[str, Any] | None, *, now: float | None = None) -> dict:
-    """Return a copy of payload stamped with honesty_class + authority=none."""
+    """Stamp honesty_class and force-clear write authority flags."""
     out = dict(payload or {})
     status = out.get("status")
     observed_at = out.get("observed")
     if type(observed_at) not in (int, float):
         observed_at = out.get("sample_time")
-    evidence_keys = (
-        "parsed",
-        "paths",
-        "devices",
-        "containers",
-        "units",
-        "snapshot",
-        "observation",
-        "probes",
-        "diagnosis",
-        "control_plane",
-        "host_network",
-        "prometheus_up",
-        "grafana_up",
-        "loki_up",
-        "machine_identifier",
-        "independent_probes_present",
-    )
-    evidence_present = any(
-        out.get(key) not in (None, [], {}, False) for key in evidence_keys
-    )
-    if out.get("live_adapter") is False and out.get("adapter_status") == "observe_stub":
+
+    observe_stub = _is_observe_stub(out)
+    evidence_present = any(out.get(key) not in (None, [], {}, False) for key in _EVIDENCE_KEYS)
+    if observe_stub:
         evidence_present = False
+
+    # Preserve explicit False so classify_honesty can refuse observed.
+    evidence_arg: bool | None
+    if evidence_present:
+        evidence_arg = True
+    elif observe_stub or out.get("live_adapter") is False:
+        evidence_arg = False
+    else:
+        evidence_arg = None
+
     honesty = classify_honesty(
         status=status,
         reason=out.get("reason"),
         freshness=out.get("freshness"),
         observed_at=observed_at,
         now=now,
-        evidence_present=evidence_present if evidence_present else None,
+        evidence_present=evidence_arg,
+        observe_stub=observe_stub,
+        injected=_injected_provenance(out),
     )
-    # Explicit status unavailable always wins even if residual keys exist.
-    if status in _UNAVAILABLE_STATUSES and status != "warning":
+    # Explicit unavailable statuses always win even if residual keys exist.
+    if status in _UNAVAILABLE_STATUSES:
         honesty = "unavailable"
+    if observe_stub:
+        honesty = "unavailable"
+
     out["honesty_class"] = honesty
     out["authority"] = "none"
-    out.setdefault("automatic_write", False)
-    out.setdefault("physical_writes", False)
+    # F-HONESTY-2: never leave pre-set write flags True on RO annotation.
+    out["automatic_write"] = False
+    out["physical_writes"] = False
+    out["production_go"] = False
     return out

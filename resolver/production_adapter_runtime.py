@@ -797,12 +797,16 @@ def collect_grafana_prometheus(
     prom_up = probes.get("prometheus_up")
     graf_up = probes.get("grafana_up")
     loki_up = probes.get("loki_up")
-    if prom_up is True and graf_up is not False:
+    # Combined stack is never ok/observed when Loki is explicitly down (F-HONESTY-4).
+    if loki_up is False:
+        status = "Degraded"
+    elif prom_up is True and graf_up is not False and loki_up is not False:
         status = "ok"
     elif prom_up is False or graf_up is False:
         status = "Degraded"
     else:
         status = "Unknown"
+    provenance = "opener" if opener is not None and isinstance(probes.get("direct"), dict) and probes.get("direct") else "injected"
     return {
         "adapter_id": "grafana_prometheus",
         "collector": "application_health/monitoring_direct_health",
@@ -813,6 +817,7 @@ def collect_grafana_prometheus(
         "freshness_ok": probes.get("freshness_ok"),
         "direct": probes.get("direct") if isinstance(probes.get("direct"), dict) else {},
         "status": status,
+        "provenance": provenance,
         "authority": "none",
         "automatic_write": False,
         "observed": stamp,
@@ -830,6 +835,7 @@ def collect_loki(*, opener=None, probe: dict | None = None, now: float | None = 
             "loki_up": healthy,
             "probe": probe,
             "status": "ok" if healthy else "Degraded",
+            "provenance": "injected",
             "authority": "none",
             "automatic_write": False,
             "observed": stamp,
@@ -852,6 +858,7 @@ def collect_loki(*, opener=None, probe: dict | None = None, now: float | None = 
         "loki_up": healthy,
         "probe": result,
         "status": "ok" if healthy else ("Degraded" if result.get("status") == "unhealthy" else "Unknown"),
+        "provenance": "opener",
         "authority": "none",
         "automatic_write": False,
         "observed": stamp,
@@ -873,14 +880,29 @@ def collect_ubuntu_nuc(
 
     host_network = None
     if isinstance(host_probes, dict) and host_probes:
-        host_network = network_observation(
-            links=host_probes.get("links"),
-            routes=host_probes.get("routes"),
-            dns_ok=host_probes.get("dns_ok"),
-            internet_ok=host_probes.get("internet_ok"),
-            management_ok=host_probes.get("management_ok"),
-            observed=stamp,
-        )
+        try:
+            host_network = network_observation(
+                links=host_probes.get("links"),
+                routes=host_probes.get("routes"),
+                dns_ok=host_probes.get("dns_ok"),
+                internet_ok=host_probes.get("internet_ok"),
+                management_ok=host_probes.get("management_ok"),
+                observed=stamp,
+            )
+        except (ValueError, TypeError, KeyError) as exc:
+            return {
+                "adapter_id": "ubuntu_nuc",
+                "collector": "nuc_control_plane+ubuntu_host_adapter",
+                "status": "Not configured",
+                "reason": "invalid_host_probes",
+                "detail": type(exc).__name__,
+                "not_raspberry_pi": True,
+                "capability": capability_contract(),
+                "provenance": "injected",
+                "authority": "none",
+                "automatic_write": False,
+                "observed": stamp,
+            }
 
     control_plane = None
     if isinstance(observation, dict) and observation:
@@ -962,10 +984,25 @@ def collect_ubuntu_nuc(
                 "observed": stamp,
             }
     elif host_network is not None and control_plane is None:
-        status = "ok" if host_network.get("routing_health") is True else "Unknown"
+        # Host network inventory alone is not independent control-plane evidence.
+        return {
+            "adapter_id": "ubuntu_nuc",
+            "collector": "nuc_control_plane+ubuntu_host_adapter",
+            "control_plane": None,
+            "host_network": host_network,
+            "not_raspberry_pi": True,
+            "capability": capability_contract(),
+            "status": "Unknown",
+            "reason": "host_probes_without_independent_control_plane",
+            "provenance": "injected",
+            "authority": "none",
+            "automatic_write": False,
+            "observed": stamp,
+        }
     else:
         status = "Unknown"
 
+    provenance = "database" if database and not (isinstance(observation, dict) and observation) else "injected"
     return {
         "adapter_id": "ubuntu_nuc",
         "collector": "nuc_control_plane+ubuntu_host_adapter",
@@ -974,6 +1011,7 @@ def collect_ubuntu_nuc(
         "not_raspberry_pi": True,
         "capability": capability_contract(),
         "status": status,
+        "provenance": provenance,
         "authority": "none",
         "automatic_write": False,
         "observed": stamp,
@@ -1081,6 +1119,7 @@ def collect_docker(
         status = "Degraded"
     else:
         status = "Unknown"
+    provenance = "injected" if isinstance(observations, list) and observations else "runner"
     return {
         "adapter_id": "docker",
         "collector": "observe_docker_container",
@@ -1088,6 +1127,7 @@ def collect_docker(
         "running_count": running,
         "enrollment_count": len(bindings),
         "status": status,
+        "provenance": provenance,
         "authority": "none",
         "automatic_write": False,
         "observed": stamp,
@@ -1151,12 +1191,14 @@ def collect_systemd(
         status = "Degraded"
     else:
         status = "Unknown"
+    provenance = "injected" if isinstance(observations, list) and observations else "runner"
     return {
         "adapter_id": "systemd",
         "collector": "production_device_adapters.systemd_probe",
         "units": rows,
         "active_count": active,
         "status": status,
+        "provenance": provenance,
         "authority": "none",
         "automatic_write": False,
         "observed": stamp,
@@ -1169,8 +1211,56 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
     now = ctx.get("now")
     stamp = time.time() if now is None else float(now)
 
+    def _ctx_provenance() -> str | None:
+        live = any(
+            callable(ctx.get(key))
+            for key in (
+                "transport",
+                "runner",
+                "docker_runner",
+                "systemd_runner",
+                "opener",
+                "reader",
+                "http_get",
+                "management_reader",
+                "auth_probe",
+            )
+        ) or callable(ctx.get("probe")) or bool(ctx.get("database")) or bool(ctx.get("session"))
+        injected = any(
+            ctx.get(key) not in (None, {}, [])
+            for key in ("observation", "observations", "probes", "host_probes")
+        ) or (isinstance(ctx.get("probe"), dict) and bool(ctx.get("probe")))
+        if live:
+            return "bound"
+        if injected:
+            return "injected"
+        return None
+
     def _finish(payload: dict) -> dict:
-        return annotate_honesty(payload, now=stamp)
+        out = dict(payload or {})
+        if "provenance" not in out:
+            inferred = _ctx_provenance()
+            if inferred:
+                out["provenance"] = inferred
+        return annotate_honesty(out, now=stamp)
+
+    def _safe(fn):
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001 — fail closed, never crash dispatch
+            return _finish(
+                {
+                    "adapter_id": adapter_id,
+                    "status": "unavailable",
+                    "reason": "collector_exception",
+                    "detail": type(exc).__name__,
+                    "authority": "none",
+                    "automatic_write": False,
+                    "physical_writes": False,
+                    "production_go": False,
+                    "observed": stamp,
+                }
+            )
 
     if adapter_id == "ccr2004" or adapter_id == "mikrotik":
         return _finish(collect_ccr2004(transport=ctx.get("transport"), enrollment=ctx.get("enrollment"), now=now))
@@ -1212,13 +1302,15 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
     if adapter_id == "plex":
         return _finish(collect_plex(observation=ctx.get("observation"), qnap_ok=ctx.get("qnap_ok"), now=now))
     if adapter_id in ("ubuntu_nuc", "ubuntu", "nuc"):
-        return _finish(
-            collect_ubuntu_nuc(
-                database=ctx.get("database"),
-                observation=ctx.get("observation"),
-                enrollment=ctx.get("enrollment"),
-                host_probes=ctx.get("host_probes"),
-                now=now,
+        return _safe(
+            lambda: _finish(
+                collect_ubuntu_nuc(
+                    database=ctx.get("database"),
+                    observation=ctx.get("observation"),
+                    enrollment=ctx.get("enrollment"),
+                    host_probes=ctx.get("host_probes"),
+                    now=now,
+                )
             )
         )
     if adapter_id == "raspberry_pi":
