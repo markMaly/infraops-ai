@@ -218,9 +218,13 @@ class DisasterRecoveryService:
         evidence_ids: Sequence[str] | None = None,
         now: float | None = None,
         _fail_after_state: bool | None = None,
+        _staging_proven: bool = False,
     ) -> RestoreRehearsalReport:
         if mode not in ("report_only", "stage_private"):
             raise ValueError("rehearsal_mode_invalid")
+        # Honesty: stage_private requires proven private I/O (run_isolated_restore_rehearsal).
+        if mode == "stage_private" and not _staging_proven:
+            raise ValueError("stage_private_requires_isolated_rehearsal")
         if report_body.get("production_authorized") is True:
             blocked = self._event(
                 type="restore_rehearsal.prod_restore_blocked",
@@ -250,7 +254,7 @@ class DisasterRecoveryService:
             artifact_id=artifact_id,
             mode=mode,  # type: ignore[arg-type]
             report_sha256=sha256_hex(raw),
-            staged_privately=(mode == "stage_private"),
+            staged_privately=bool(mode == "stage_private" and _staging_proven),
             production_paths_touched=False,
             services_started=False,
             observed_at=time.time() if now is None else float(now),
@@ -344,6 +348,7 @@ class DisasterRecoveryService:
                 evidence_ids=evidence_ids,
                 now=now,
                 _fail_after_state=_fail_after_state,
+                _staging_proven=True,
             )
             return IsolatedRehearsalResult(
                 report=report,
@@ -673,6 +678,8 @@ def disaster_recovery_feature_honesty() -> Mapping[str, str]:
         "eda_event_envelopes_backup_restore_site": "ACCEPTED",
         "transactional_dr_outbox": "IMPLEMENTED",
         "isolated_restore_rehearsal": "IMPLEMENTED",
+        "dr_outbox_drain_fencing": "IMPLEMENTED",
+        "event_bus_composition": "UNWIRED",
         "twin_site_loss_sim_library": "DEPENDENCY_BLOCKED",
         "rehearsal_outcome_memory_retrieve": "DEPENDENCY_BLOCKED",
         "post_restore_heal_verify_hooks": "DEPENDENCY_BLOCKED",

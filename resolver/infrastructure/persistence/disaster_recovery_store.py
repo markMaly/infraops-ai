@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+import uuid
 from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
@@ -92,12 +93,17 @@ CREATE TABLE IF NOT EXISTS jarvis_dr_outbox (
     subject TEXT NOT NULL,
     body TEXT NOT NULL,
     created_at REAL NOT NULL,
-    status TEXT NOT NULL CHECK(status IN ('pending','published','failed')),
-    schema_version TEXT NOT NULL
+    status TEXT NOT NULL CHECK(status IN ('pending','processing','published','failed')),
+    schema_version TEXT NOT NULL,
+    claimed_by TEXT,
+    lease_expires_at REAL,
+    fencing_token INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_jarvis_dr_outbox_drain
     ON jarvis_dr_outbox(status, outbox_id);
 """
+
+_DEFAULT_LEASE_SECONDS = 30.0
 
 
 def _encode(record: Any) -> str:
@@ -161,18 +167,95 @@ def _decode_event(payload: str) -> InfrastructureEvent | None:
 class SqliteDisasterRecoveryStore:
     """Durable Phase 7 DR/HA store with transactional outbox. Advisory-only."""
 
-    def __init__(self, database: str | Path):
+    def __init__(
+        self,
+        database: str | Path,
+        *,
+        worker_id: str | None = None,
+        lease_seconds: float = _DEFAULT_LEASE_SECONDS,
+    ):
         self.database = str(database)
+        self.worker_id = str(worker_id or f"dr-worker-{uuid.uuid4().hex}")
+        self.lease_seconds = float(lease_seconds) if lease_seconds > 0 else _DEFAULT_LEASE_SECONDS
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.database)
+        conn = sqlite3.connect(self.database, timeout=30)
         conn.row_factory = sqlite3.Row
         return conn
 
     def ensure_schema(self) -> None:
         with closing(self._connect()) as db:
             db.executescript(_SCHEMA_SQL)
-            db.commit()
+            # Migrate tips created before claim/lease / processing status.
+            # SQLite cannot ALTER CHECK constraints — rebuild when needed.
+            master = db.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='jarvis_dr_outbox'"
+            ).fetchone()
+            table_sql = str(master[0] or "") if master else ""
+            cols = {
+                row[1] for row in db.execute("PRAGMA table_info(jarvis_dr_outbox)").fetchall()
+            }
+            needs_rebuild = bool(table_sql) and (
+                "'processing'" not in table_sql
+                or "claimed_by" not in cols
+                or "lease_expires_at" not in cols
+                or "fencing_token" not in cols
+            )
+            if needs_rebuild:
+                claimed_expr = "claimed_by" if "claimed_by" in cols else "NULL"
+                lease_expr = "lease_expires_at" if "lease_expires_at" in cols else "NULL"
+                fence_expr = "fencing_token" if "fencing_token" in cols else "0"
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    db.execute("DROP TABLE IF EXISTS jarvis_dr_outbox_v2")
+                    db.execute(
+                        """
+                        CREATE TABLE jarvis_dr_outbox_v2 (
+                            outbox_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            event_id TEXT NOT NULL UNIQUE,
+                            event_type TEXT NOT NULL,
+                            subject TEXT NOT NULL,
+                            body TEXT NOT NULL,
+                            created_at REAL NOT NULL,
+                            status TEXT NOT NULL
+                                CHECK(status IN ('pending','processing','published','failed')),
+                            schema_version TEXT NOT NULL,
+                            claimed_by TEXT,
+                            lease_expires_at REAL,
+                            fencing_token INTEGER NOT NULL DEFAULT 0
+                        )
+                        """
+                    )
+                    db.execute(
+                        f"""
+                        INSERT INTO jarvis_dr_outbox_v2 (
+                            outbox_id, event_id, event_type, subject, body, created_at,
+                            status, schema_version, claimed_by, lease_expires_at, fencing_token
+                        )
+                        SELECT
+                            outbox_id, event_id, event_type, subject, body, created_at,
+                            CASE
+                                WHEN status IN ('pending','processing','published','failed')
+                                    THEN status
+                                ELSE 'pending'
+                            END,
+                            schema_version,
+                            {claimed_expr}, {lease_expr}, {fence_expr}
+                        FROM jarvis_dr_outbox
+                        """
+                    )
+                    db.execute("DROP TABLE jarvis_dr_outbox")
+                    db.execute("ALTER TABLE jarvis_dr_outbox_v2 RENAME TO jarvis_dr_outbox")
+                    db.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_jarvis_dr_outbox_drain "
+                        "ON jarvis_dr_outbox(status, outbox_id)"
+                    )
+                    db.execute("COMMIT")
+                except Exception:
+                    db.execute("ROLLBACK")
+                    raise
+            else:
+                db.commit()
 
     def _insert_outbox_rows(
         self, db: sqlite3.Connection, events: Sequence[InfrastructureEvent]
@@ -460,8 +543,10 @@ class SqliteDisasterRecoveryStore:
         return tuple(events)
 
     def list_pending_outbox(self, *, limit: int = 100) -> Sequence[InfrastructureEvent]:
+        """Read-only view of claimable pending rows (does not claim)."""
         limit = max(1, min(int(limit), 500))
         self.ensure_schema()
+        self.recover_expired_leases()
         with closing(self._connect()) as db:
             rows = db.execute(
                 """
@@ -487,7 +572,135 @@ class SqliteDisasterRecoveryStore:
             ).fetchall()
         return {str(row["status"]): int(row["n"]) for row in rows}
 
+    def recover_expired_leases(self, *, now: float | None = None) -> int:
+        """Requeue processing rows whose lease expired (crash mid-drain)."""
+        stamp = time.time() if now is None else float(now)
+        self.ensure_schema()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                cur = db.execute(
+                    """
+                    UPDATE jarvis_dr_outbox
+                    SET status='pending', claimed_by=NULL, lease_expires_at=NULL
+                    WHERE status='processing'
+                      AND (lease_expires_at IS NULL OR lease_expires_at < ?)
+                    """,
+                    (stamp,),
+                )
+                db.execute("COMMIT")
+                return int(cur.rowcount or 0)
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+
+    def _claim_pending_batch(
+        self, *, max_batch: int, now: float | None = None
+    ) -> list[tuple[int, str, int, str]]:
+        """Claim pending rows → processing with lease + fencing token.
+
+        Returns list of (outbox_id, event_id, fencing_token, body).
+        """
+        limit = max(1, min(int(max_batch), 500))
+        stamp = time.time() if now is None else float(now)
+        lease_until = stamp + self.lease_seconds
+        self.ensure_schema()
+        claimed: list[tuple[int, str, int, str]] = []
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                # Recover expired leases inside the same write lock as the claim
+                # so a second drain cannot list the same pending rows.
+                db.execute(
+                    """
+                    UPDATE jarvis_dr_outbox
+                    SET status='pending', claimed_by=NULL, lease_expires_at=NULL
+                    WHERE status='processing'
+                      AND (lease_expires_at IS NULL OR lease_expires_at < ?)
+                    """,
+                    (stamp,),
+                )
+                rows = db.execute(
+                    """
+                    SELECT outbox_id, event_id, body, fencing_token
+                    FROM jarvis_dr_outbox
+                    WHERE status='pending'
+                    ORDER BY outbox_id ASC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+                for row in rows:
+                    outbox_id = int(row["outbox_id"])
+                    next_token = int(row["fencing_token"] or 0) + 1
+                    db.execute(
+                        """
+                        UPDATE jarvis_dr_outbox
+                        SET status='processing',
+                            claimed_by=?,
+                            lease_expires_at=?,
+                            fencing_token=?
+                        WHERE outbox_id=? AND status='pending'
+                        """,
+                        (self.worker_id, lease_until, next_token, outbox_id),
+                    )
+                    if db.execute("SELECT changes()").fetchone()[0]:
+                        claimed.append(
+                            (
+                                outbox_id,
+                                str(row["event_id"]),
+                                next_token,
+                                str(row["body"]),
+                            )
+                        )
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+        return claimed
+
+    def _complete_claimed(
+        self,
+        *,
+        outbox_id: int,
+        fencing_token: int,
+        status: str,
+    ) -> bool:
+        """Fenced complete: only the claiming worker/token may finalize."""
+        if status not in ("published", "failed", "pending"):
+            raise ValueError("outbox_complete_status_invalid")
+        self.ensure_schema()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                if status == "pending":
+                    cur = db.execute(
+                        """
+                        UPDATE jarvis_dr_outbox
+                        SET status='pending', claimed_by=NULL, lease_expires_at=NULL
+                        WHERE outbox_id=? AND status='processing'
+                          AND claimed_by=? AND fencing_token=?
+                        """,
+                        (outbox_id, self.worker_id, int(fencing_token)),
+                    )
+                else:
+                    cur = db.execute(
+                        """
+                        UPDATE jarvis_dr_outbox
+                        SET status=?, claimed_by=NULL, lease_expires_at=NULL
+                        WHERE outbox_id=? AND status='processing'
+                          AND claimed_by=? AND fencing_token=?
+                        """,
+                        (status, outbox_id, self.worker_id, int(fencing_token)),
+                    )
+                db.execute("COMMIT")
+                return int(cur.rowcount or 0) == 1
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+
     def mark_outbox_published(self, event_ids: Sequence[str]) -> int:
+        """Legacy helper — prefer fenced ``_complete_claimed`` during drain."""
         if not event_ids:
             return 0
         self.ensure_schema()
@@ -498,8 +711,8 @@ class SqliteDisasterRecoveryStore:
                 cur = db.execute(
                     """
                     UPDATE jarvis_dr_outbox
-                    SET status='published'
-                    WHERE event_id=? AND status='pending'
+                    SET status='published', claimed_by=NULL, lease_expires_at=NULL
+                    WHERE event_id=? AND status IN ('pending','processing')
                     """,
                     (str(event_id),),
                 )
@@ -507,27 +720,77 @@ class SqliteDisasterRecoveryStore:
             db.execute("COMMIT")
         return updated
 
-    def publish_pending_to_bus(self, bus: Any, *, max_batch: int = 100) -> Mapping[str, Any]:
-        """Drain local outbox onto the sole EDA EventBusPort (at-least-once)."""
-        pending = self.list_pending_outbox(limit=max_batch)
+    def publish_pending_to_bus(
+        self,
+        bus: Any,
+        *,
+        max_batch: int = 100,
+        _fail_after_publish_before_mark: bool = False,
+    ) -> Mapping[str, Any]:
+        """Claim → publish → fenced mark per row (no concurrent double-publish).
+
+        Mid-batch bus failures mark that row ``failed`` (or leave others
+        unclaimed). Successfully published rows are marked ``published``
+        immediately so a crash cannot leave them sticky ``pending``.
+
+        ``bus`` must be an injected ``EventBusPort`` (or test double). This
+        island does **not** fabricate EventBus composition / wiring.
+        """
+        if bus is None:
+            raise ValueError("event_bus_required_unwired_island")
+        claimed = self._claim_pending_batch(max_batch=max_batch)
         published = 0
         failed = 0
-        ids: list[str] = []
-        for event in pending:
-            result = bus.publish(event)
+        marked = 0
+        decode_failed = 0
+        for outbox_id, event_id, fence, body in claimed:
+            event = _decode_event(body)
+            if event is None:
+                if self._complete_claimed(
+                    outbox_id=outbox_id, fencing_token=fence, status="failed"
+                ):
+                    decode_failed += 1
+                    failed += 1
+                    marked += 1
+                continue
+            try:
+                result = bus.publish(event)
+            except Exception:
+                if self._complete_claimed(
+                    outbox_id=outbox_id, fencing_token=fence, status="failed"
+                ):
+                    failed += 1
+                    marked += 1
+                continue
+            if _fail_after_publish_before_mark:
+                # Test hook: simulate crash after bus accepted, before mark.
+                raise RuntimeError("injected_crash_after_publish_before_mark")
             if isinstance(result, Mapping) and result.get("ok") is True:
-                published += 1
-                ids.append(str(event.get("event_id")))
+                if self._complete_claimed(
+                    outbox_id=outbox_id, fencing_token=fence, status="published"
+                ):
+                    published += 1
+                    marked += 1
+                else:
+                    # Lost fence — another worker completed; do not re-publish.
+                    failed += 1
             else:
-                failed += 1
-        marked = self.mark_outbox_published(ids)
+                if self._complete_claimed(
+                    outbox_id=outbox_id, fencing_token=fence, status="failed"
+                ):
+                    failed += 1
+                    marked += 1
         return {
-            "ok": failed == 0,
-            "attempted": len(pending),
+            "ok": failed == 0 and decode_failed == 0,
+            "attempted": len(claimed),
             "published": published,
             "failed": failed,
+            "decode_failed": decode_failed,
             "marked": marked,
+            "worker_id": self.worker_id,
+            "fenced": True,
             "second_bus": False,
+            "event_bus_composition": "UNWIRED",
         }
 
     # --- legacy single-table writers (still atomic per row; prefer *_with_outbox)
