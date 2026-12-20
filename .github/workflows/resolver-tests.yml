@@ -695,7 +695,27 @@ jobs:
             --acceptance docs/v2381/evidence/independent-acceptance-evidence.json \
             --expect-source-sha "${SOURCE}" \
             --expect-git-tree-sha "${TREE}" \
-            --require-ci-identity
+            --require-ci-identity \
+            --ci-integrity
+          # Trusted verify binds the pin-file signer. Empty pins stay fail-closed.
+          set +e
+          PYTHONPATH=tests:. python3 -B scripts/trusted_release_provenance.py verify \
+            --provenance docs/v2381/evidence/trusted-release-provenance.json \
+            --acceptance docs/v2381/evidence/independent-acceptance-evidence.json \
+            --expect-source-sha "${SOURCE}" \
+            --expect-git-tree-sha "${TREE}" \
+            --require-ci-identity \
+            > /tmp/trusted-signer-verify.json
+          trusted=$?
+          set -e
+          test "${trusted}" -ne 0
+          python3 - <<'PY'
+          import json
+          d=json.load(open("/tmp/trusted-signer-verify.json"))
+          assert d["ok"] is False
+          assert d["reason"]=="pinned_trust_roots_unprovisioned", d
+          print("trusted_signer_fail_closed", d["reason"])
+          PY
           # Fail-closed deploy authorization must DENY without operator GO.
           set +e
           PYTHONPATH=tests:. python3 -B scripts/deploy_authorization.py check \
@@ -971,7 +991,30 @@ jobs:
             --expect-source-sha "${SOURCE_SHA}" \
             --expect-git-tree-sha "${TREE}" \
             --require-ci-identity \
-            --require-complete-gates
+            --require-complete-gates \
+            --ci-integrity
+          set +e
+          PYTHONPATH=tests:. python3 -B scripts/trusted_release_provenance.py verify \
+            --provenance docs/v2381/evidence/trusted-release-provenance.json \
+            --acceptance docs/v2381/evidence/independent-acceptance-evidence.json \
+            --expect-source-sha "${SOURCE_SHA}" \
+            --expect-git-tree-sha "${TREE}" \
+            --require-ci-identity \
+            --require-complete-gates \
+            > /tmp/trusted-signer-verify.json
+          trusted=$?
+          set -e
+          test "${trusted}" -ne 0
+          python3 - <<'PY'
+          import json
+          d=json.load(open("/tmp/trusted-signer-verify.json"))
+          p=json.load(open("docs/v2381/evidence/trusted-release-provenance.json"))
+          assert d["ok"] is False
+          assert d["reason"]=="pinned_trust_roots_unprovisioned", d
+          assert isinstance(p.get("remount_provenance"), dict)
+          assert p["remount_provenance"].get("signature_ed25519")
+          print("trusted_signer_fail_closed", d["reason"])
+          PY
           set +e
           PYTHONPATH=tests:. python3 -B scripts/deploy_authorization.py check \
             --provenance docs/v2381/evidence/trusted-release-provenance.json \
@@ -985,6 +1028,8 @@ jobs:
           p=json.load(open("docs/v2381/evidence/trusted-release-provenance.json"))
           d=json.load(open("docs/v2381/evidence/deploy-authorization.json"))
           assert p["gates"]["trusted_ci_security"]=="PASS"
+          assert isinstance(p.get("remount_provenance"), dict)
+          assert p["remount_provenance"].get("signature_ed25519")
           assert d["authorized"] is False
           assert d["fail_closed"] is True
           print("finalize_complete_gates_ok", p["source_sha"][:12])

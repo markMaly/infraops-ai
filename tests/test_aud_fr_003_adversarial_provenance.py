@@ -299,6 +299,94 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(reason, "workflow_name_untrusted")
 
+    def test_copied_run_id_resigned_by_arbitrary_key_rejected(self):
+        """A-41-03a: live-looking run_id + source_sha is not enough; signer must be pinned."""
+        key = self.Ed25519PrivateKey.generate()
+        body = self._provenance_body()
+        doc = self.trp.sign_document(body, key, key_source="attacker")
+        ok, reason = self.trp.verify_document(doc, require_ci_identity=True)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "pinned_trust_roots_unprovisioned")
+        # CI integrity may still check signature + stubbed Actions identity.
+        ok_ci, reason_ci = self.trp.verify_document(
+            doc, require_ci_identity=True, require_trusted_signer=False
+        )
+        self.assertTrue(ok_ci, reason_ci)
+        pins = {
+            "provenance": {doc["public_key_ed25519"]},
+            "acceptance": set(),
+            "operator": set(),
+        }
+        ok_pinned, reason_pinned = self.trp.verify_document(
+            doc, require_ci_identity=True, pinned_trust_roots=pins
+        )
+        self.assertTrue(ok_pinned, reason_pinned)
+        other = self.trp.sign_document(body, self.Ed25519PrivateKey.generate(), key_source="attacker")
+        ok_other, reason_other = self.trp.verify_document(
+            other, require_ci_identity=True, pinned_trust_roots=pins
+        )
+        self.assertFalse(ok_other)
+        self.assertEqual(reason_other, "unauthorized_signing_key")
+
+    def test_empty_pin_file_stays_fail_closed(self):
+        roots = self.trp.load_pinned_trust_roots()
+        self.assertEqual(roots.get("provenance"), set())
+        self.assertEqual(roots.get("acceptance"), set())
+        self.assertEqual(roots.get("operator"), set())
+
+    def _complete_matrix(self):
+        return {
+            "security_suite": True,
+            "unique_required_ci": True,
+            "prod_equivalent_accept": True,
+            "extended": True,
+            "collected_after_suite": True,
+            "incomplete_is_not_pass": True,
+        }
+
+    def test_attach_ci_matrix_verifies_original_remount_signature(self):
+        """A-41-11: finalize must not re-sign a remount whose signature does not verify."""
+        key = self.Ed25519PrivateKey.generate()
+        body = self._provenance_body()
+        body["gates"] = dict(body["gates"])
+        body["gates"]["trusted_ci_security"] = "PENDING"
+        remount = self.trp.sign_document(body, key, key_source="ephemeral_ci")
+        tampered = dict(remount)
+        tampered["image_id"] = "sha256:" + ("99" * 32)
+        with self.assertRaises(ValueError) as ctx:
+            self.trp.attach_ci_matrix(
+                tampered,
+                self._complete_matrix(),
+                self.Ed25519PrivateKey.generate(),
+                key_source="ephemeral_ci",
+            )
+        self.assertTrue(str(ctx.exception).startswith("original_remount_signature_invalid:"), ctx.exception)
+
+        out = self.trp.attach_ci_matrix(
+            remount,
+            self._complete_matrix(),
+            self.Ed25519PrivateKey.generate(),
+            key_source="ephemeral_ci",
+        )
+        self.assertEqual(out["remount_provenance"]["signature_ed25519"], remount["signature_ed25519"])
+        self.assertEqual(out["remount_provenance"]["public_key_ed25519"], remount["public_key_ed25519"])
+        ok, reason = self.trp.verify_document(
+            out,
+            require_ci_identity=True,
+            require_complete_gates=True,
+            require_trusted_signer=False,
+        )
+        self.assertTrue(ok, reason)
+        stripped = {k: v for k, v in out.items() if k != "remount_provenance"}
+        stripped = self.trp.sign_document(
+            {k: v for k, v in stripped.items() if k not in self.trp._SIG_DROP},
+            self.Ed25519PrivateKey.generate(),
+            key_source="attacker",
+        )
+        ok_strip, reason_strip = self.trp.verify_document(stripped, require_ci_identity=False)
+        self.assertFalse(ok_strip)
+        self.assertEqual(reason_strip, "remount_signature_required")
+
     def test_missing_workflow_run_id_blocks_deploy(self):
         key = self.Ed25519PrivateKey.generate()
         accept_key = self.Ed25519PrivateKey.generate()

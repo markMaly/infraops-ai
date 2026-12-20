@@ -85,6 +85,10 @@ def authorize(
         expect_image_id=expect_image_id,
         require_ci_identity=True,
         require_complete_gates=True,
+        # Pin-file signer policy is applied below on the production path.
+        # Empty pins stay fail-closed there; this keeps CI integrity separate.
+        require_trusted_signer=False,
+        pinned_trust_roots=pinned_trust_roots,
     )
     evidence["provenance_ok"] = ok_p
     evidence["provenance_reason"] = reason_p

@@ -518,6 +518,31 @@ def cross_artifact_digest_consistency(
     )
 
 
+def verify_remount_envelope(doc: dict[str, Any]) -> tuple[bool, str]:
+    """Require the original remount signature when a post-suite matrix is attached."""
+    matrix = doc.get("ci_matrix") if isinstance(doc.get("ci_matrix"), dict) else None
+    if not matrix:
+        return True, "ok"
+    remount = doc.get("remount_provenance")
+    if not isinstance(remount, dict):
+        return False, "remount_signature_required"
+    if remount.get("remount_provenance") is not None:
+        return False, "remount_provenance_nested"
+    ok, reason = verify_ed25519_signature(remount)
+    if not ok:
+        return False, f"remount_signature_invalid:{reason}"
+    for field in ("source_sha", "git_tree_sha", "image_id"):
+        if remount.get(field) != doc.get(field):
+            return False, f"remount_{field}_mismatch"
+    remount_identity = remount.get("workflow_identity") if isinstance(remount.get("workflow_identity"), dict) else {}
+    outer_identity = doc.get("workflow_identity") if isinstance(doc.get("workflow_identity"), dict) else {}
+    if remount_identity.get("run_id") != outer_identity.get("run_id"):
+        return False, "remount_run_id_mismatch"
+    if remount.get("kind") != KIND:
+        return False, "remount_kind_mismatch"
+    return True, "ok"
+
+
 def verify_document(
     doc: dict[str, Any],
     *,
@@ -526,6 +551,8 @@ def verify_document(
     expect_image_id: str | None = None,
     require_ci_identity: bool = False,
     require_complete_gates: bool = False,
+    require_trusted_signer: bool | None = None,
+    pinned_trust_roots: dict[str, Any] | None = None,
 ) -> tuple[bool, str]:
     if doc.get("kind") != KIND:
         return False, "kind_mismatch"
@@ -540,6 +567,10 @@ def verify_document(
     if not ok:
         return False, reason
 
+    ok, reason = verify_remount_envelope(doc)
+    if not ok:
+        return False, reason
+
     source = str(doc.get("source_sha") or "")
     identity = doc.get("workflow_identity") if isinstance(doc.get("workflow_identity"), dict) else {}
     ok, reason = verify_workflow_identity(
@@ -549,6 +580,15 @@ def verify_document(
     )
     if not ok:
         return False, reason
+
+    # Actions reproof binds the public CI run, not the Ed25519 signer.
+    # require_ci_identity therefore also requires the pin-policy signer.
+    if require_trusted_signer is None:
+        require_trusted_signer = require_ci_identity
+    if require_trusted_signer:
+        ok, reason = verify_ci_signer_policy(doc, pinned=pinned_trust_roots)
+        if not ok:
+            return False, reason
 
     if not _HEX40.fullmatch(source):
         return False, "source_sha_invalid"
@@ -724,6 +764,39 @@ def resolve_production_trust_roots(
             return None, "trust_roots_not_independently_pinned"
         return set(ambient), "ok"
     return pinned_keys, "ok"
+
+
+def verify_ci_signer_policy(
+    doc: dict[str, Any],
+    *,
+    pinned: dict[str, Any] | None = None,
+) -> tuple[bool, str]:
+    """Bind Actions-identity verification to the signer the pin policy allows.
+
+    Empty pin lists fail closed. Ambient env keys cannot invent roots and
+    cannot authorize a signer the pin file does not list.
+    """
+    try:
+        roots = pinned if pinned is not None else load_pinned_trust_roots()
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        reason = str(exc) if str(exc).startswith("pinned_") else "pinned_trust_roots_unreadable"
+        return False, reason
+    pinned_keys = set(roots.get("provenance") or [])
+    if not pinned_keys:
+        return False, "pinned_trust_roots_unprovisioned"
+    pub = str(doc.get("public_key_ed25519") or "")
+    if not pub:
+        return False, "signer_public_key_missing"
+    if pub not in pinned_keys:
+        return False, "unauthorized_signing_key"
+    remount = doc.get("remount_provenance")
+    if isinstance(remount, dict):
+        remount_pub = str(remount.get("public_key_ed25519") or "")
+        if not remount_pub:
+            return False, "signer_public_key_missing"
+        if remount_pub not in pinned_keys:
+            return False, "unauthorized_signing_key"
+    return True, "ok"
 
 
 def verify_signer_trust_root(
@@ -1049,6 +1122,8 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     ok_p, reason_p = verify_document(
         provenance,
         require_ci_identity=require_ci,
+        # Assemble is CI integrity. Trusted verify binds the pin-file signer.
+        require_trusted_signer=False,
         expect_source_sha=args.source_sha,
         expect_git_tree_sha=args.git_tree_sha,
     )
@@ -1078,6 +1153,42 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     return 0 if ok_p and ok_a else 1
 
 
+def verify_original_remount_provenance(
+    doc: dict[str, Any],
+    *,
+    expect_source_sha: str | None = None,
+    expect_git_tree_sha: str | None = None,
+) -> tuple[bool, str]:
+    """Refuse finalize/attach unless the original remount signature verifies."""
+    if not isinstance(doc, dict):
+        return False, "original_remount_missing"
+    ok, reason = verify_ed25519_signature(doc)
+    if not ok:
+        return False, f"original_remount_signature_invalid:{reason}"
+    # Re-attach of an already-finalized document must keep the remount envelope.
+    if isinstance(doc.get("ci_matrix"), dict):
+        ok, reason = verify_remount_envelope(doc)
+        if not ok:
+            return False, f"original_remount_verify_failed:{reason}"
+        original = doc.get("remount_provenance")
+        if not isinstance(original, dict):
+            return False, "original_remount_missing"
+        ok, reason = verify_ed25519_signature(original)
+        if not ok:
+            return False, f"original_remount_signature_invalid:{reason}"
+    ok, reason = verify_document(
+        doc,
+        require_ci_identity=True,
+        require_complete_gates=False,
+        require_trusted_signer=False,
+        expect_source_sha=expect_source_sha,
+        expect_git_tree_sha=expect_git_tree_sha,
+    )
+    if not ok:
+        return False, f"original_remount_verify_failed:{reason}"
+    return True, "ok"
+
+
 def attach_ci_matrix(
     doc: dict[str, Any],
     matrix: dict[str, Any],
@@ -1085,8 +1196,20 @@ def attach_ci_matrix(
     *,
     key_source: str,
 ) -> dict[str, Any]:
-    """Re-sign provenance with a post-suite CI matrix. Incomplete ≠ PASS."""
+    """Re-sign provenance with a post-suite CI matrix. Incomplete ≠ PASS.
+
+    The original remount signature is verified first and preserved in
+    ``remount_provenance`` so finalize cannot launder a tampered remount.
+    """
+    ok, reason = verify_original_remount_provenance(doc)
+    if not ok:
+        raise ValueError(reason)
+    original = doc.get("remount_provenance") if isinstance(doc.get("ci_matrix"), dict) else doc
+    if not isinstance(original, dict):
+        raise ValueError("original_remount_missing")
     body = {k: v for k, v in doc.items() if k not in _SIG_DROP}
+    body.pop("remount_provenance", None)
+    body["remount_provenance"] = original
     body["ci_matrix"] = matrix
     trusted_ci = all(
         matrix.get(k) is True
@@ -1105,14 +1228,27 @@ def cmd_attach_matrix(args: argparse.Namespace) -> int:
     if matrix.get("collected_after_suite") is not True:
         print(json.dumps({"ok": False, "reason": "ci_matrix_not_collected_after_suite"}))
         return 1
+    ok, reason = verify_original_remount_provenance(
+        doc,
+        expect_source_sha=args.expect_source_sha,
+        expect_git_tree_sha=args.expect_git_tree_sha,
+    )
+    if not ok:
+        print(json.dumps({"ok": False, "reason": reason}, indent=2))
+        return 1
     key, key_source = load_or_generate_signing_key(pem_path=args.signing_key)
-    out = attach_ci_matrix(doc, matrix, key, key_source=key_source)
+    try:
+        out = attach_ci_matrix(doc, matrix, key, key_source=key_source)
+    except ValueError as exc:
+        print(json.dumps({"ok": False, "reason": str(exc)}, indent=2))
+        return 1
     dest = Path(args.out or args.provenance)
     dest.write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
     ok, reason = verify_document(
         out,
         require_ci_identity=True,
         require_complete_gates=True,
+        require_trusted_signer=False,
         expect_source_sha=args.expect_source_sha,
         expect_git_tree_sha=args.expect_git_tree_sha,
     )
@@ -1122,10 +1258,13 @@ def cmd_attach_matrix(args: argparse.Namespace) -> int:
 
 def cmd_verify(args: argparse.Namespace) -> int:
     doc = json.loads(Path(args.provenance).read_text(encoding="utf-8"))
+    require_ci = bool(args.require_ci_identity)
+    require_trusted = require_ci and not bool(args.ci_integrity)
     ok, reason = verify_document(
         doc,
-        require_ci_identity=bool(args.require_ci_identity),
+        require_ci_identity=require_ci,
         require_complete_gates=bool(args.require_complete_gates),
+        require_trusted_signer=require_trusted,
         expect_source_sha=args.expect_source_sha,
         expect_git_tree_sha=args.expect_git_tree_sha,
         expect_image_id=args.expect_image_id,
@@ -1189,6 +1328,15 @@ def main(argv: list[str] | None = None) -> int:
     p_v.add_argument("--expect-image-id")
     p_v.add_argument("--require-ci-identity", action="store_true")
     p_v.add_argument("--require-complete-gates", action="store_true")
+    p_v.add_argument(
+        "--ci-integrity",
+        action="store_true",
+        help=(
+            "CI artifact integrity: signature + Actions reproof. "
+            "Does not bind the pin-file signer. Empty pins still fail-closed "
+            "on trusted --require-ci-identity verify."
+        ),
+    )
     p_v.set_defaults(func=cmd_verify)
 
     p_s = sub.add_parser("verify-sbom", help="Validate CycloneDX SBOM structure + digest")

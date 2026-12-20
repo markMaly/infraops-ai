@@ -16,7 +16,8 @@ BUILD-003 v1 (`build003_release_evidence_v1`) uses `sha256-content-addressed` â€
 | Cryptographic trust roots | In-repo pin file `docs/v2381/provenance-trust-roots.json`; env allowlists cannot invent roots |
 | Signer identity | `public_key_ed25519` + `key_source`; ephemeral blocked for production deploy |
 | Provenance verification | `verify` subcommand; rejects unkeyed algorithm |
-| GitHub workflow identity | Assemble binds OIDC+Actions; **verify re-proves** Actions API (signed `independent_binding` alone is insufficient) |
+| GitHub workflow identity | Assemble binds OIDC+Actions; **verify re-proves** Actions API (signed `independent_binding` alone is insufficient) and binds the Ed25519 signer to `docs/v2381/provenance-trust-roots.json`. Empty pin lists fail closed. CI artifact integrity uses `--ci-integrity` and is not production trust. |
+| Remount signature before finalize | `attach-ci-matrix` verifies the original remount Ed25519 signature before re-signing and preserves it as `remount_provenance` |
 | Exact source SHA + git tree | `source_sha` + `git_tree_sha` (`git rev-parse HEAD^{tree}`) |
 | Immutable container digest | `sha256:<64 hex>`; Exact collision + stale Ids rejected |
 | Trusted CI/security results | Remount leaves gate PENDING; `trusted-release-finalize` re-collects after the suite and verify requires complete gates |
