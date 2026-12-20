@@ -534,7 +534,7 @@ class UiHonestySurfaceTests(unittest.TestCase):
         self.assertTrue(path.is_file())
         text = path.read_text(encoding="utf-8")
         self.assertIn("premium_ux_http_dispatch", text)
-        self.assertIn("premium_ux_default_operations_factory", text)
+        self.assertIn("default_operations_factory", text)
         self.assertIn("production_go", text)
         self.assertIn("final_acceptance", text)
         self.assertIn("administrator_authorization_required", text)
@@ -560,7 +560,7 @@ class UiHonestySurfaceTests(unittest.TestCase):
             self.assertIn("premium_ux_http_dispatch", out)
             self.assertIn("/api/premium-ux", out)
             self.assertIn("operations_factory", out)
-            self.assertIn("premium_ux_default_operations_factory", out)
+            self.assertIn("default_operations_factory", out)
 
     def test_generated_v2381_agent_wires_premium_ux_routes(self):
         import sys
@@ -570,7 +570,11 @@ class UiHonestySurfaceTests(unittest.TestCase):
 
         agent = generate_release_agent_v2381()["agent"].decode("utf-8")
         self.assertIn("def premium_ux_http_dispatch(", agent)
-        self.assertIn("premium_ux_default_operations_factory", agent)
+        self.assertIn("def default_operations_factory(", agent)
+        self.assertNotIn("from resolver.presentation.api.premium_ux import", agent)
+        self.assertNotIn('\nSCHEMA_VERSION = "jarvis-premium-ux-v1"', agent)
+        self.assertIn("PREMIUM_UX_SCHEMA_VERSION", agent)
+        self.assertIn("PremiumUxAuthorityKind", agent)
         self.assertIn("/api/premium-ux", agent)
         self.assertIn("administrator_authorization_required", agent)
         # Cookie session OR Bearer — WAN/recovery must not stay Bearer-only.

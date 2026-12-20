@@ -106,6 +106,9 @@ def patch_source(source: str) -> str:
     source = _embed_premium_ux_modules(source)
     source = _align_cookie_session_reads(source)
 
+    # Flattened generated agents already define dispatch at module level.
+    # Importing the same name collides with the def; mutable fallbacks collide too.
+    flattened = "def premium_ux_http_dispatch(" in source
     import_block = (
         "try:\n"
         "    from resolver.presentation.api.premium_ux import (\n"
@@ -118,7 +121,7 @@ def patch_source(source: str) -> str:
         "    premium_ux_default_pack_factory=globals().get('premium_ux_default_pack_factory')\n"
         "    premium_ux_default_operations_factory=globals().get('premium_ux_default_operations_factory')\n"
     )
-    if "premium_ux_default_pack_factory" not in source:
+    if (not flattened) and "premium_ux_default_pack_factory" not in source:
         marker = "import os\n"
         if marker in source:
             source = once(source, marker, marker + import_block)
@@ -141,10 +144,13 @@ def patch_source(source: str) -> str:
                     length=int(self.headers.get('Content-Length') or 0)
                     raw=self.rfile.read(max(0,min(length,1_000_000))) if length else b'{}'
                     body=json.loads(raw.decode() or '{}')
-                factory=premium_ux_default_pack_factory() if 'premium_ux_default_pack_factory' in globals() and callable(premium_ux_default_pack_factory) else None
-                ops_factory=premium_ux_default_operations_factory() if 'premium_ux_default_operations_factory' in globals() and callable(premium_ux_default_operations_factory) else None
+                _pack_factory=globals().get('premium_ux_default_pack_factory') or globals().get('default_pack_factory')
+                _ops_factory=globals().get('premium_ux_default_operations_factory') or globals().get('default_operations_factory')
+                factory=_pack_factory() if callable(_pack_factory) else None
+                ops_factory=_ops_factory() if callable(_ops_factory) else None
+                _dispatch=globals().get('premium_ux_http_dispatch')
                 # Operations compose is sensitive — dispatch itself 403s when authorized=False.
-                status,payload=premium_ux_http_dispatch(_pux_path,method=self.command,body=body,pack_factory=factory,operations_factory=ops_factory,authorized=authorized) if callable(globals().get('premium_ux_http_dispatch') or premium_ux_http_dispatch) else (503,{'ok':False,'error':'premium_ux_dispatch_unavailable','error_id':'premium_ux_dispatch_unavailable','authority':'none','physical_writes':False,'production_go':False,'final_acceptance':False})
+                status,payload=_dispatch(_pux_path,method=self.command,body=body,pack_factory=factory,operations_factory=ops_factory,authorized=authorized) if callable(_dispatch) else (503,{'ok':False,'error':'premium_ux_dispatch_unavailable','error_id':'premium_ux_dispatch_unavailable','authority':'none','physical_writes':False,'production_go':False,'final_acceptance':False})
                 if isinstance(payload,dict):
                     payload['production_go']=False
                     payload['final_acceptance']=False
