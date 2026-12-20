@@ -11,7 +11,7 @@ class EventStoreHealOutbox:
 
     def __init__(self, *, event_store: Any, event_bus: Any | None = None):
         self._store = event_store
-        self._bus = event_bus
+        self.bus = event_bus
         self._events: list[InfrastructureEvent] = []
 
     def append(self, event: InfrastructureEvent) -> None:
@@ -28,13 +28,17 @@ class EventStoreHealOutbox:
             payload["payload"] = clean
         appended = self._store.append(payload)
         published: Mapping[str, Any] | None = None
-        if self._bus is not None:
-            published = self._bus.publish(payload)
+        if self.bus is not None:
+            published = self.bus.publish(payload)
         record = dict(payload)
         record["_append"] = appended
         if published is not None:
             record["_publish"] = published
         self._events.append(record)  # type: ignore[arg-type]
+
+    def remember(self, event: InfrastructureEvent) -> None:
+        """Record an event that was already appended atomically with a stage write."""
+        self._events.append(event)
 
     def list_events(self) -> Sequence[InfrastructureEvent]:
         return tuple(self._events)

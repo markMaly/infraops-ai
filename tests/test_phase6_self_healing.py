@@ -6,10 +6,10 @@ from __future__ import annotations
 
 import unittest
 
-from resolver.application.ports.self_healing import (
+from resolver.application.adapters.self_healing import (
+    AttestedHealVerificationPort,
     BlockedHealDeviceAdapter,
     HealDeviceAdapterRouter,
-    ProbeHealVerificationPort,
     StaticHealAdapterRegistry,
 )
 from resolver.application.use_cases.self_healing_detection import HealDetectionService
@@ -27,6 +27,7 @@ from resolver.domain.contracts.self_healing import (
 )
 from tests.helpers.phase6_self_healing_fakes import (
     FakeHealOutcomeMemoryPort,
+    FakeIndependentProbePort,
     FakeTwinScenarioPort,
     InMemoryHealBudgetPort,
     InMemoryHealEventOutbox,
@@ -243,10 +244,13 @@ class Phase6PlannerTests(unittest.TestCase):
                 adapters=StaticHealAdapterRegistry(),
                 budgets=InMemoryHealBudgetPort(budget_per_hour=5, cooldown_seconds=0.0),
             ),
-            verification=ProbeHealVerificationPort(),
+            verification=AttestedHealVerificationPort(),
             outbox=outbox or InMemoryHealEventOutbox(),
             twin=FakeTwinScenarioPort(),
             memory=FakeHealOutcomeMemoryPort(),
+            independent_observer=FakeIndependentProbePort(
+                {"dns_resolve": "ok", "dns_peer": "healthy", "process_active": "ok"}
+            ),
         )
 
     def test_dry_run_happy_path_emits_events_and_blocks_physical(self):
@@ -334,8 +338,9 @@ class Phase6PlannerTests(unittest.TestCase):
         result = planner.plan_from_signal(
             signal,
             expected_probes=["process_active"],
-            observed_probes={},  # missing probes
+            observed_probes={"process_active": "ok"},  # caller claim must not verify
             http_status_ok=True,
+            independent_observer=FakeIndependentProbePort({}),  # observer saw nothing
         )
         self.assertIsNotNone(result.plan)
         self.assertFalse(result.verify.verified)
@@ -363,7 +368,7 @@ class Phase6PlannerTests(unittest.TestCase):
         planner = SelfHealDryRunPlanner(
             cascade=StaticCascadePrecheckPort(),
             policy=gate,
-            verification=ProbeHealVerificationPort(),
+            verification=AttestedHealVerificationPort(),
             outbox=InMemoryHealEventOutbox(),
         )
         signal = new_heal_signal(
@@ -447,6 +452,35 @@ class Phase6BlockedAdapterTests(unittest.TestCase):
         exe = adapter.execute(signal=signal, plan_id="p1")
         self.assertEqual(exe.status, "DEPENDENCY_BLOCKED")
         self.assertTrue(exe.production_maps_empty)
+
+    def test_caller_probe_map_cannot_verify_without_observer(self):
+        verifier = AttestedHealVerificationPort()
+        result = verifier.verify(
+            plan_id="plan_1",
+            expected_probes=["dns_resolve"],
+            observed_probes={"dns_resolve": "ok"},
+            http_status_ok=True,
+            independent_observer=None,
+        )
+        self.assertFalse(result.verified)
+        self.assertFalse(result.independent_evidence)
+        self.assertIn(
+            result.reason,
+            {"http_200_is_not_verification", "caller_probes_are_not_independent_evidence"},
+        )
+
+    def test_attested_observer_can_verify(self):
+        verifier = AttestedHealVerificationPort()
+        result = verifier.verify(
+            plan_id="plan_1",
+            expected_probes=["dns_resolve"],
+            observed_probes={},  # caller empty
+            http_status_ok=True,
+            independent_observer=FakeIndependentProbePort({"dns_resolve": "ok"}),
+            subject="dns-1",
+        )
+        self.assertTrue(result.verified)
+        self.assertTrue(result.independent_evidence)
 
 
 if __name__ == "__main__":

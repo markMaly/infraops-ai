@@ -6,6 +6,7 @@ rollback (when required) → verified outcome memory.
 
 Connects Twin + Memory + Policy + durable EDA when ports are present.
 Never fabricates successful repairs or twin simulation evidence.
+Caller probe maps are not independent evidence.
 Physical writes always false.
 """
 from __future__ import annotations
@@ -14,18 +15,22 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
-from resolver.application.ports.self_healing import (
-    CascadePrecheckPort,
+from resolver.application.adapters.self_healing import (
+    AttestedHealVerificationPort,
     CascadeProtectionHealAdapter,
     HealDeviceAdapterRouter,
+    UnavailableHealOutcomeMemoryPort,
+    UnavailableTwinScenarioPort,
+)
+from resolver.application.ports.self_healing import (
+    CascadePrecheckPort,
+    HealDeviceRouterPort,
     HealEventOutboxPort,
+    HealIndependentProbePort,
     HealOutcomeMemoryPort,
     HealSandboxStorePort,
     HealVerificationPort,
-    ProbeHealVerificationPort,
     TwinScenarioPort,
-    UnavailableHealOutcomeMemoryPort,
-    UnavailableTwinScenarioPort,
 )
 from resolver.application.use_cases.self_healing_detection import HealDetectionService
 from resolver.application.use_cases.self_healing_policy import SelfHealPolicyGate
@@ -62,6 +67,7 @@ class SandboxLifecycleResult:
     execution_authorization: bool = False
     fabricated: bool = False
     authority: str = "none"
+    terminal_status: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -80,6 +86,7 @@ class SandboxLifecycleResult:
             "execution_authorization": False,
             "fabricated": False,
             "authority": "none",
+            "terminal_status": self.terminal_status,
             "lifecycle": list(SANDBOX_LIFECYCLE_STAGES),
         }
 
@@ -96,8 +103,10 @@ class SelfHealSandboxLifecycle:
         twin: TwinScenarioPort | None = None,
         memory: HealOutcomeMemoryPort | None = None,
         verification: HealVerificationPort | None = None,
+        independent_observer: HealIndependentProbePort | None = None,
         outbox: HealEventOutboxPort | None = None,
-        adapters: HealDeviceAdapterRouter | None = None,
+        event_store: Any | None = None,
+        adapters: HealDeviceRouterPort | None = None,
         detector: HealDetectionService | None = None,
     ):
         self._store = store
@@ -105,26 +114,45 @@ class SelfHealSandboxLifecycle:
         self._cascade = cascade or CascadeProtectionHealAdapter()
         self._twin = twin or UnavailableTwinScenarioPort()
         self._memory = memory or UnavailableHealOutcomeMemoryPort()
-        self._verification = verification or ProbeHealVerificationPort()
+        self._verification = verification or AttestedHealVerificationPort()
+        self._observer = independent_observer
         self._outbox = outbox
+        self._event_store = event_store
         self._adapters = adapters or HealDeviceAdapterRouter()
         self._detector = detector or HealDetectionService()
 
-    def _emit(self, event: Mapping[str, Any], emitted: list[str]) -> None:
-        emitted.append(str(event.get("type") or "unknown"))
-        if self._outbox is not None:
-            self._outbox.append(event)  # type: ignore[arg-type]
-
-    def _advance(
+    def _persist_stage(
         self,
         run_id: str,
         stage: str,
         status: str,
         detail: Mapping[str, object] | None,
         completed: list[str],
+        event: Mapping[str, Any] | None = None,
     ) -> None:
-        self._store.advance_stage(run_id=run_id, stage=stage, status=status, detail=detail)
+        self._store.advance_stage(
+            run_id=run_id,
+            stage=stage,
+            status=status,
+            detail=detail,
+            event=event,
+            event_store=self._event_store if event is not None else None,
+        )
         completed.append(stage)
+
+    def _emit_after(self, event: Mapping[str, Any], emitted: list[str]) -> None:
+        emitted.append(str(event.get("type") or "unknown"))
+        # Durable append happens atomically with stage when event_store is shared.
+        # Outbox is an in-process collector / bus publish after the durable txn.
+        if self._outbox is not None and self._event_store is None:
+            self._outbox.append(event)  # type: ignore[arg-type]
+        elif self._outbox is not None and self._event_store is not None:
+            remember = getattr(self._outbox, "remember", None)
+            if callable(remember):
+                remember(event)  # type: ignore[arg-type]
+            bus = getattr(self._outbox, "bus", None)
+            if bus is not None:
+                bus.publish(event)
 
     def _deps_from_twin(self, *, target: str) -> Mapping[str, object]:
         """Optional TwinTopologyPort soft-connect — honest unavailable when missing."""
@@ -138,7 +166,6 @@ class SelfHealSandboxLifecycle:
                 "reason": "twin_topology_module_absent",
                 "fabricated": False,
             }
-        # Port type only — no concrete topology without injection.
         _ = twin_mod
         return {
             "status": "unavailable",
@@ -165,6 +192,11 @@ class SelfHealSandboxLifecycle:
         run_id = f"hsand_{uuid.uuid4().hex}"
         corr = observation.id
         self._store.begin_run(run_id=run_id, subject=observation.subject, correlation_id=corr)
+        self._store.save_sandbox_state(
+            run_id=run_id,
+            phase="pre",
+            state={"applied": False, "health": observation.status, "subject": observation.subject},
+        )
         completed: list[str] = []
         emitted: list[str] = []
         twin_status = "unavailable"
@@ -172,13 +204,32 @@ class SelfHealSandboxLifecycle:
         memory_persisted = False
         verified = False
         rolled_back = False
+        terminal_status: str | None = None
 
         def _halt(stage: str, reason: str, *, escalate: bool = False) -> SandboxLifecycleResult:
-            self._advance(run_id, stage, "halted" if not escalate else "blocked", {"reason": reason}, completed)
-            builder = heal_escalated_event if escalate else heal_halted_event
-            self._emit(
-                builder(subject=observation.subject, reason=reason, signal_id=None),
-                emitted,
+            event = (
+                heal_escalated_event(subject=observation.subject, reason=reason, signal_id=None)
+                if escalate
+                else heal_halted_event(subject=observation.subject, reason=reason, signal_id=None)
+            )
+            self._persist_stage(
+                run_id,
+                stage,
+                "halted" if not escalate else "blocked",
+                {"reason": reason},
+                completed,
+                event=event,
+            )
+            self._emit_after(event, emitted)
+            self._store.record_outcome(
+                run_id=run_id,
+                verified=False,
+                rolled_back=False,
+                memory_persisted=False,
+                memory_status=memory_status,
+                reason=reason,
+                evidence={"halted_stage": stage},
+                terminal_status="halted" if not escalate else "blocked",
             )
             return SandboxLifecycleResult(
                 run_id=run_id,
@@ -192,26 +243,26 @@ class SelfHealSandboxLifecycle:
                 memory_status=memory_status,
                 memory_persisted=False,
                 events_emitted=tuple(emitted),
+                terminal_status="halted" if not escalate else "blocked",
             )
 
         # 1) Detection
         signal = self._detector.detect(observation)
-        self._emit(
-            heal_detected_event(
-                subject=signal.subject,
-                signal_id=signal.id,
-                kind=signal.kind,
-                observed_at=signal.observed_at,
-            ),
-            emitted,
+        detect_event = heal_detected_event(
+            subject=signal.subject,
+            signal_id=signal.id,
+            kind=signal.kind,
+            observed_at=signal.observed_at,
         )
-        self._advance(
+        self._persist_stage(
             run_id,
             "detection",
             "ok" if signal.disposition == "detect" else signal.disposition,
             {"signal_id": signal.id, "kind": signal.kind, "disposition": signal.disposition},
             completed,
+            event=detect_event,
         )
+        self._emit_after(detect_event, emitted)
         if signal.disposition in {"halt", "escalate"}:
             return _halt("detection", signal.reason or signal.disposition, escalate=signal.disposition == "escalate")
 
@@ -222,22 +273,21 @@ class SelfHealSandboxLifecycle:
             confidence=0.5 if signal.evidence_class in {"observed", "hermetic"} else 0.2,
             evidence_ids=(signal.observation_id,) if signal.observation_id else (),
         )
-        self._emit(
-            heal_diagnosed_event(
-                subject=signal.subject,
-                diagnosis_id=diagnosis.id,
-                signal_id=signal.id,
-                hypothesis=diagnosis.hypothesis,
-            ),
-            emitted,
+        diag_event = heal_diagnosed_event(
+            subject=signal.subject,
+            diagnosis_id=diagnosis.id,
+            signal_id=signal.id,
+            hypothesis=diagnosis.hypothesis,
         )
-        self._advance(
+        self._persist_stage(
             run_id,
             "rca",
             "ok",
             {"diagnosis_id": diagnosis.id, "hypothesis": diagnosis.hypothesis, "fabricated": False},
             completed,
+            event=diag_event,
         )
+        self._emit_after(diag_event, emitted)
 
         # 3) Dependency analysis (cascade + optional twin topology)
         cascade = self._cascade.precheck(
@@ -247,7 +297,7 @@ class SelfHealSandboxLifecycle:
             unified_stop_active=bool(unified_stop_active),
         )
         twin_deps = self._deps_from_twin(target=signal.subject)
-        self._advance(
+        self._persist_stage(
             run_id,
             "dependency_analysis",
             "ok" if cascade.completed and cascade.allowed else "blocked",
@@ -270,24 +320,23 @@ class SelfHealSandboxLifecycle:
         adapter_dry = self._adapters.dry_run(signal=signal, plan_id=None)
         actions = adapter_dry.action_kinds or ("simulate_service_recover",)
         plan_id = f"hplan_{uuid.uuid4().hex}"
-        self._emit(
-            recovery_plan_proposed_event(
-                subject=signal.subject,
-                plan_id=plan_id,
-                signal_id=signal.id,
-                objective=f"sandbox restore {signal.subject}",
-                cascade_completed=True,
-                payload={"action_kinds": list(actions), "dry_run": True},
-            ),
-            emitted,
+        plan_event = recovery_plan_proposed_event(
+            subject=signal.subject,
+            plan_id=plan_id,
+            signal_id=signal.id,
+            objective=f"sandbox restore {signal.subject}",
+            cascade_completed=True,
+            payload={"action_kinds": list(actions), "dry_run": True},
         )
-        self._advance(
+        self._persist_stage(
             run_id,
             "recovery_plan",
             "ok",
             {"plan_id": plan_id, "action_kinds": list(actions), "adapter_status": adapter_dry.status},
             completed,
+            event=plan_event,
         )
+        self._emit_after(plan_event, emitted)
 
         # 5) Simulation (twin) — never fabricate evidence
         twin = self._twin.run_cascade_scenario(
@@ -297,7 +346,7 @@ class SelfHealSandboxLifecycle:
         )
         twin_status = twin.status
         sim_ok = twin.status in {"IMPLEMENTED", "VERIFIED", "ACCEPTED"}
-        self._advance(
+        self._persist_stage(
             run_id,
             "simulation",
             "ok" if sim_ok else "unavailable",
@@ -322,7 +371,7 @@ class SelfHealSandboxLifecycle:
             shadow=shadow,
             physical_writes_requested=False,
         )
-        self._advance(
+        self._persist_stage(
             run_id,
             "policy_admission",
             "ok" if verdict.allow else "blocked",
@@ -337,19 +386,27 @@ class SelfHealSandboxLifecycle:
         if not verdict.allow:
             return _halt("policy_admission", verdict.halt_reason, escalate=verdict.escalate)
 
-        # 7) Sandbox execution (simulated only — physical execute stays blocked)
+        # 7) Sandbox execution (simulated apply of durable sandbox state)
         adapter_exec = self._adapters.execute(signal=signal, plan_id=plan_id)
         attempt_id = f"hatt_{plan_id}"
-        self._emit(
-            recovery_attempt_simulated_event(
-                subject=signal.subject,
-                attempt_id=attempt_id,
-                plan_id=plan_id,
-                status="simulated",
-            ),
-            emitted,
+        self._store.save_sandbox_state(
+            run_id=run_id,
+            phase="applied",
+            state={
+                "applied": True,
+                "simulated": True,
+                "attempt_id": attempt_id,
+                "health": "sandbox_applied",
+                "subject": signal.subject,
+            },
         )
-        self._advance(
+        attempt_event = recovery_attempt_simulated_event(
+            subject=signal.subject,
+            attempt_id=attempt_id,
+            plan_id=plan_id,
+            status="simulated",
+        )
+        self._persist_stage(
             run_id,
             "sandbox_execution",
             "ok",
@@ -361,33 +418,32 @@ class SelfHealSandboxLifecycle:
                 "fabricated": False,
             },
             completed,
+            event=attempt_event,
         )
+        self._emit_after(attempt_event, emitted)
         if adapter_exec.status != "DEPENDENCY_BLOCKED":
-            # Contract violation — fail closed rather than claim physical success.
             return _halt("sandbox_execution", "adapter_execute_must_remain_blocked")
 
-        # 8) Independent verification
+        # 8) Independent verification — caller maps are claims only
         probes = list(expected_probes or ())
-        observed = dict(observed_probes or {})
         verify = self._verification.verify(
             plan_id=plan_id,
             expected_probes=probes,
-            observed_probes=observed,
+            observed_probes=observed_probes,
             http_status_ok=http_status_ok,
             emergency_stop=bool(emergency_stop),
+            independent_observer=self._observer,
+            subject=signal.subject,
         )
         verified = bool(verify.verified)
-        self._emit(
-            recovery_verify_result_event(
-                subject=signal.subject,
-                verify_id=verify.id,
-                plan_id=plan_id,
-                verified=verified,
-                reason=verify.reason,
-            ),
-            emitted,
+        verify_event = recovery_verify_result_event(
+            subject=signal.subject,
+            verify_id=verify.id,
+            plan_id=plan_id,
+            verified=verified,
+            reason=verify.reason,
         )
-        self._advance(
+        self._persist_stage(
             run_id,
             "independent_verification",
             "ok" if verified else "failed",
@@ -397,29 +453,34 @@ class SelfHealSandboxLifecycle:
                 "reason": verify.reason,
                 "http_status_ok": http_status_ok,
                 "independent_evidence": verify.independent_evidence,
+                "caller_probes_ignored": True,
                 "fabricated": False,
             },
             completed,
+            event=verify_event,
         )
+        self._emit_after(verify_event, emitted)
 
-        # 9) Rollback when verification failed
+        # 9) Rollback when verification failed — restore sandbox state if applied
         if not verified:
-            rolled_back = True
-            self._advance(
+            restore = self._store.restore_sandbox_state(run_id=run_id)
+            rolled_back = bool(restore.get("rolled_back"))
+            self._persist_stage(
                 run_id,
                 "rollback",
-                "ok",
+                "ok" if rolled_back else "skipped",
                 {
-                    "rolled_back": True,
-                    "reason": "verification_failed",
-                    "simulated_rollback": True,
-                    "physical_writes": False,
+                    "rolled_back": rolled_back,
+                    "reason": restore.get("reason"),
+                    "sandbox_state_restored": bool(restore.get("sandbox_state_restored")),
+                    "physical_rollback": False,
+                    "adapter_undo": False,
                     "fabricated": False,
                 },
                 completed,
             )
         else:
-            self._advance(
+            self._persist_stage(
                 run_id,
                 "rollback",
                 "skipped",
@@ -441,15 +502,20 @@ class SelfHealSandboxLifecycle:
         }
         if mem.get("fabricated") is True:
             return _halt("verified_outcome_memory", "fabricated_memory_forbidden")
+        terminal_status = "completed" if verified else ("rolled_back" if rolled_back else "failed")
         if require_memory_persist and not memory_persisted:
-            self._advance(
+            self._persist_stage(
                 run_id,
                 "verified_outcome_memory",
                 "unavailable",
-                {"memory": dict(mem), "fabricated": False},
+                {
+                    "memory": dict(mem),
+                    "fabricated": False,
+                    "verified": verified,
+                    "rolled_back": rolled_back,
+                },
                 completed,
             )
-            # Still record durable sandbox outcome honestly.
             self._store.record_outcome(
                 run_id=run_id,
                 verified=verified,
@@ -458,14 +524,20 @@ class SelfHealSandboxLifecycle:
                 memory_status=memory_status,
                 reason="memory_unavailable",
                 evidence={"verify_id": verify.id, "plan_id": plan_id},
+                terminal_status="failed" if not verified else "completed",
             )
             return _halt("verified_outcome_memory", f"memory_unavailable:{memory_status}")
 
-        self._advance(
+        self._persist_stage(
             run_id,
             "verified_outcome_memory",
             "ok" if memory_persisted else "unavailable",
-            {"memory": dict(mem), "fabricated": False},
+            {
+                "memory": dict(mem),
+                "fabricated": False,
+                "verified": verified,
+                "rolled_back": rolled_back,
+            },
             completed,
         )
         self._store.record_outcome(
@@ -476,6 +548,7 @@ class SelfHealSandboxLifecycle:
             memory_status=memory_status,
             reason=verify.reason,
             evidence={"verify_id": verify.id, "plan_id": plan_id, "signal_id": signal.id},
+            terminal_status=terminal_status,
         )
 
         return SandboxLifecycleResult(
@@ -490,4 +563,5 @@ class SelfHealSandboxLifecycle:
             memory_status=memory_status,
             memory_persisted=memory_persisted,
             events_emitted=tuple(emitted),
+            terminal_status=terminal_status,
         )

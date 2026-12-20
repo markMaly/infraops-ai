@@ -8,15 +8,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
+from resolver.application.adapters.self_healing import (
+    HealDeviceAdapterRouter,
+    UnavailableHealOutcomeMemoryPort,
+    UnavailableTwinScenarioPort,
+)
 from resolver.application.ports.self_healing import (
     CascadePrecheckPort,
-    HealDeviceAdapterRouter,
     HealEventOutboxPort,
+    HealIndependentProbePort,
     HealOutcomeMemoryPort,
     HealVerificationPort,
     TwinScenarioPort,
-    UnavailableHealOutcomeMemoryPort,
-    UnavailableTwinScenarioPort,
 )
 from resolver.domain.contracts.self_healing import AdapterDryRunResult
 from resolver.application.use_cases.self_healing_detection import HealDetectionService
@@ -117,6 +120,7 @@ class SelfHealDryRunPlanner:
         memory: HealOutcomeMemoryPort | None = None,
         detector: HealDetectionService | None = None,
         adapters: HealDeviceAdapterRouter | None = None,
+        independent_observer: HealIndependentProbePort | None = None,
     ):
         self._cascade = cascade
         self._policy = policy
@@ -126,6 +130,7 @@ class SelfHealDryRunPlanner:
         self._memory = memory or UnavailableHealOutcomeMemoryPort()
         self._detector = detector or HealDetectionService()
         self._adapters = adapters or HealDeviceAdapterRouter()
+        self._observer = independent_observer
 
     def _emit(self, event: Mapping[str, Any], emitted: list[str]) -> None:
         emitted.append(str(event.get("type") or "unknown"))
@@ -144,6 +149,7 @@ class SelfHealDryRunPlanner:
         observed_probes: Mapping[str, object] | None = None,
         http_status_ok: bool | None = None,
         run_simulated_attempt: bool = True,
+        independent_observer: HealIndependentProbePort | None = None,
     ) -> SelfHealDryRunResult:
         signal = self._detector.detect(observation)
         return self.plan_from_signal(
@@ -156,6 +162,7 @@ class SelfHealDryRunPlanner:
             observed_probes=observed_probes,
             http_status_ok=http_status_ok,
             run_simulated_attempt=run_simulated_attempt,
+            independent_observer=independent_observer,
         )
 
     def plan_from_signal(
@@ -170,6 +177,7 @@ class SelfHealDryRunPlanner:
         observed_probes: Mapping[str, object] | None = None,
         http_status_ok: bool | None = None,
         run_simulated_attempt: bool = True,
+        independent_observer: HealIndependentProbePort | None = None,
     ) -> SelfHealDryRunResult:
         emitted: list[str] = []
         self._emit(
@@ -402,6 +410,8 @@ class SelfHealDryRunPlanner:
                 observed_probes=observed,
                 http_status_ok=http_status_ok,
                 emergency_stop=bool(emergency_stop),
+                independent_observer=independent_observer or self._observer,
+                subject=signal.subject,
             )
             self._emit(
                 recovery_verify_result_event(

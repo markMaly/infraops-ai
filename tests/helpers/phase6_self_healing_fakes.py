@@ -104,6 +104,33 @@ class InMemoryHealBudgetPort:
         return self.budget_for(subject, now=now_ts)
 
 
+class FakeIndependentProbePort:
+    """Hermetic second-source observer. Not a caller probe map."""
+
+    def __init__(self, observed: Mapping[str, object] | None = None, *, source: str = "hermetic_observer"):
+        self._observed = dict(observed or {})
+        self._source = source
+        self.calls = 0
+
+    def observe(
+        self,
+        *,
+        plan_id: str,
+        subject: str,
+        expected_probes: Sequence[str],
+    ) -> Mapping[str, object]:
+        self.calls += 1
+        return {
+            "attested": True,
+            "source": self._source,
+            "observed": dict(self._observed),
+            "plan_id": plan_id,
+            "subject": subject,
+            "expected_probes": list(expected_probes),
+            "fabricated": False,
+        }
+
+
 class StaticCascadePrecheckPort:
     """Deterministic cascade precheck for hermetic planner tests."""
 

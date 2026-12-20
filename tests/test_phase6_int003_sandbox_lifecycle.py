@@ -8,12 +8,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from resolver.application.adapters.self_healing_eda import EventStoreHealOutbox
-from resolver.application.ports.self_healing import (
-    ProbeHealVerificationPort,
+from resolver.application.adapters.self_healing import (
+    AttestedHealVerificationPort,
     StaticHealAdapterRegistry,
     UnavailableTwinScenarioPort,
 )
+from resolver.application.adapters.self_healing_eda import EventStoreHealOutbox
 from resolver.application.use_cases.self_healing_policy import SelfHealPolicyGate
 from resolver.application.use_cases.self_healing_sandbox_lifecycle import (
     SelfHealSandboxLifecycle,
@@ -27,7 +27,10 @@ from resolver.infrastructure.adapters.self_healing_memory import SqliteHealOutco
 from resolver.infrastructure.persistence.event_store import SqliteEventStore
 from resolver.infrastructure.persistence.self_heal_sandbox_store import SqliteSelfHealSandboxStore
 from resolver.infrastructure.persistence.sqlite_event_bus import SqliteEventBus
-from tests.helpers.phase6_self_healing_fakes import StaticCascadePrecheckPort
+from tests.helpers.phase6_self_healing_fakes import (
+    FakeIndependentProbePort,
+    StaticCascadePrecheckPort,
+)
 
 
 def _policy_ctx() -> BusPolicyContext:
@@ -63,14 +66,19 @@ class Int003SandboxLifecycleTests(unittest.TestCase):
         )
         self.outbox = EventStoreHealOutbox(event_store=self.event_store, event_bus=self.bus)
         self.memory = SqliteHealOutcomeMemoryPort(self.db)
+        self.observer = FakeIndependentProbePort(
+            {"dns_resolve": "ok", "dns_peer": "healthy", "process_active": "ok"}
+        )
         self.lifecycle = SelfHealSandboxLifecycle(
             store=self.store,
             policy=SelfHealPolicyGate(adapters=StaticHealAdapterRegistry()),
             cascade=StaticCascadePrecheckPort(),
             twin=UnavailableTwinScenarioPort(),
             memory=self.memory,
-            verification=ProbeHealVerificationPort(),
+            verification=AttestedHealVerificationPort(),
+            independent_observer=self.observer,
             outbox=self.outbox,
+            event_store=self.event_store,
         )
 
     def tearDown(self):
@@ -97,52 +105,102 @@ class Int003SandboxLifecycleTests(unittest.TestCase):
         self.assertTrue(result.memory_persisted)
         self.assertEqual(result.memory_status, "IMPLEMENTED")
         self.assertEqual(result.twin_status, "DEPENDENCY_BLOCKED")
+        self.assertEqual(result.terminal_status, "completed")
         self.assertFalse(result.physical_writes)
         self.assertFalse(result.fabricated)
-        # All lifecycle stages recorded
+        self.assertGreaterEqual(self.observer.calls, 1)
         for stage in SANDBOX_LIFECYCLE_STAGES:
             self.assertIn(stage, result.stages)
         run = self.store.get_run(result.run_id)
         self.assertIsNotNone(run)
+        self.assertEqual(run["status"], "completed")
         self.assertFalse(run["physical_writes"])
         self.assertFalse(run["fabricated"])
         stages = self.store.list_stages(result.run_id)
-        self.assertEqual(len(stages), len(SANDBOX_LIFECYCLE_STAGES))
+        self.assertGreaterEqual(len(stages), len(SANDBOX_LIFECYCLE_STAGES))
         outcome = self.store.get_outcome(result.run_id)
         self.assertTrue(outcome["verified"])
         self.assertTrue(outcome["memory_persisted"])
         self.assertGreaterEqual(self.memory.count(), 1)
-        # Durable EDA events appended
         self.assertIn("recovery.plan.proposed", result.events_emitted)
         self.assertIn("recovery.verify.result", result.events_emitted)
-        self.assertGreaterEqual(len(self.outbox.list_events()), 4)
         stored = self.event_store.list_since(sequence=0, limit=100)
         types = {e.get("type") for e in stored}
         self.assertIn("recovery.heal.detected", types)
         self.assertIn("recovery.attempt.simulated", types)
 
-    def test_failed_verify_triggers_rollback_without_fabricating_success(self):
+    def test_caller_probes_without_observer_cannot_verify(self):
+        lifecycle = SelfHealSandboxLifecycle(
+            store=self.store,
+            policy=SelfHealPolicyGate(adapters=StaticHealAdapterRegistry()),
+            cascade=StaticCascadePrecheckPort(),
+            twin=UnavailableTwinScenarioPort(),
+            memory=self.memory,
+            verification=AttestedHealVerificationPort(),
+            independent_observer=None,
+            outbox=self.outbox,
+            event_store=self.event_store,
+        )
+        obs = new_heal_observation(
+            subject="dns-claim",
+            source="dns_health",
+            status="failed",
+            adapter_id="technitium",
+        )
+        result = lifecycle.run(
+            obs,
+            expected_probes=["dns_resolve"],
+            observed_probes={"dns_resolve": "ok"},
+            http_status_ok=True,
+        )
+        self.assertFalse(result.verified)
+        self.assertFalse(result.ok)
+        self.assertTrue(result.rolled_back)
+
+    def test_failed_verify_restores_sandbox_state_without_fabricating_success(self):
+        observer = FakeIndependentProbePort({})  # second source saw failure
+        lifecycle = SelfHealSandboxLifecycle(
+            store=self.store,
+            policy=SelfHealPolicyGate(adapters=StaticHealAdapterRegistry()),
+            cascade=StaticCascadePrecheckPort(),
+            twin=UnavailableTwinScenarioPort(),
+            memory=self.memory,
+            verification=AttestedHealVerificationPort(),
+            independent_observer=observer,
+            outbox=self.outbox,
+            event_store=self.event_store,
+        )
         obs = new_heal_observation(
             subject="svc-1",
             source="health",
             status="failed",
             adapter_id="ubuntu_host",
         )
-        result = self.lifecycle.run(
+        result = lifecycle.run(
             obs,
             expected_probes=["process_active"],
-            observed_probes={},
+            observed_probes={"process_active": "ok"},  # caller claim ignored
             http_status_ok=True,
             require_memory_persist=False,
         )
         self.assertFalse(result.ok)
         self.assertFalse(result.verified)
         self.assertTrue(result.rolled_back)
+        self.assertEqual(result.terminal_status, "rolled_back")
         self.assertFalse(result.fabricated)
         self.assertIn("rollback", result.stages)
         outcome = self.store.get_outcome(result.run_id)
         self.assertTrue(outcome["rolled_back"])
         self.assertFalse(outcome["verified"])
+        run = self.store.get_run(result.run_id)
+        self.assertEqual(run["status"], "rolled_back")
+        state = self.store.get_sandbox_state(result.run_id)
+        self.assertTrue(state["restored"])
+        self.assertFalse(state["applied"])
+        self.assertEqual(state["current"].get("health"), "failed")
+        rollback_stage = [s for s in self.store.list_stages(result.run_id) if s["stage"] == "rollback"][0]
+        self.assertTrue(rollback_stage["detail"].get("sandbox_state_restored"))
+        self.assertFalse(rollback_stage["detail"].get("simulated_rollback"))
 
     def test_require_twin_halts_honestly_when_unavailable(self):
         obs = new_heal_observation(
@@ -178,6 +236,46 @@ class Int003SandboxLifecycleTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn(result.halted_stage, {"policy_admission", "detection", "dependency_analysis"})
         self.assertFalse(result.physical_writes)
+
+    def test_crash_orphan_reconcile_quarantines_running_run(self):
+        self.store.begin_run(run_id="hsand_orphan", subject="svc-crash", correlation_id="c1")
+        self.store.save_sandbox_state(
+            run_id="hsand_orphan",
+            phase="pre",
+            state={"applied": False, "health": "failed"},
+        )
+        self.store.save_sandbox_state(
+            run_id="hsand_orphan",
+            phase="applied",
+            state={"applied": True, "health": "sandbox_applied"},
+        )
+        running = self.store.list_running()
+        self.assertTrue(any(r["run_id"] == "hsand_orphan" for r in running))
+        report = self.store.reconcile_orphaned_runs()
+        self.assertEqual(report["reconciled"], 1)
+        run = self.store.get_run("hsand_orphan")
+        self.assertEqual(run["status"], "quarantined")
+        outcome = self.store.get_outcome("hsand_orphan")
+        self.assertFalse(outcome["verified"])
+        self.assertTrue(outcome["rolled_back"])
+        self.assertEqual(self.store.list_running(), ())
+
+    def test_stage_and_event_share_transaction(self):
+        obs = new_heal_observation(
+            subject="dns-atomic",
+            source="dns",
+            status="failed",
+            adapter_id="technitium",
+        )
+        result = self.lifecycle.run(
+            obs,
+            expected_probes=["dns_resolve"],
+            require_memory_persist=False,
+        )
+        stored = self.event_store.list_since(sequence=0, limit=50)
+        self.assertGreaterEqual(len(stored), 1)
+        stages = self.store.list_stages(result.run_id)
+        self.assertTrue(any(s["stage"] == "detection" for s in stages))
 
 
 if __name__ == "__main__":
