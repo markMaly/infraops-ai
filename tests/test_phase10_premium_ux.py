@@ -29,6 +29,7 @@ from resolver.application.use_cases.premium_ux_acceptance import (
     load_repo_catalog_authority,
     premium_ux_acceptance_pack,
     production_go_nogo_decision,
+    resolve_premium_ux_repo_root,
 )
 from resolver.application.use_cases.premium_ux_operations import (
     build_operational_screens,
@@ -579,6 +580,21 @@ class UiHonestySurfaceTests(unittest.TestCase):
         rec_idx = agent.index("if self.path=='/recovery-readiness':")
         self.assertIn("application_admin_authorized", agent[wan_idx : wan_idx + 700])
         self.assertIn("application_admin_authorized", agent[rec_idx : rec_idx + 700])
+        # Flattened /app/runtime/app.py must not IndexError on parents[3] at import.
+        self.assertNotIn("_REPO_ROOT = Path(__file__).resolve().parents[3]", agent)
+        self.assertIn("def resolve_premium_ux_repo_root(", agent)
+
+    def test_flattened_runtime_repo_root_does_not_indexerror(self):
+        shallow = Path("/app/runtime/app.py")
+        root = resolve_premium_ux_repo_root(shallow)
+        self.assertEqual(root, Path("/app/runtime"))
+        # Package layout still finds the real repo.
+        packaged = resolve_premium_ux_repo_root(
+            ROOT / "resolver" / "application" / "use_cases" / "premium_ux_acceptance.py"
+        )
+        self.assertEqual(packaged, ROOT)
+        report = load_repo_catalog_authority(ROOT)
+        self.assertTrue(report.identical, report.divergences)
 
 
 if __name__ == "__main__":

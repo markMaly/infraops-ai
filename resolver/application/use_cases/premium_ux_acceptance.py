@@ -28,12 +28,36 @@ from resolver.domain.contracts.premium_ux import (
     refuse_false_accepted,
 )
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
 _DEVICE_CATALOG_RE = re.compile(
     r"const\s+DEVICE_CATALOG\s*=\s*\[(.*?)\];",
     re.DOTALL,
 )
 _DEVICE_ID_RE = re.compile(r"\{id:'([^']+)'")
+
+
+def resolve_premium_ux_repo_root(anchor: Path | None = None) -> Path:
+    """Locate repo / runtime root without assuming package depth.
+
+    Package layout: ``resolver/application/use_cases/<file>`` → parents[3].
+    Flattened generated agent: ``/app/runtime/app.py`` has fewer parents —
+    ``parents[3]`` raises IndexError. Walk parents for ``ui/`` markers; fall
+    back to the anchor directory so import never crashes the container.
+    """
+    here = (anchor or Path(__file__)).resolve()
+    parents = here.parents
+    if len(parents) > 3:
+        candidate = parents[3]
+        if (candidate / "ui" / "index.html").is_file() or (candidate / "resolver").is_dir():
+            return candidate
+    for parent in parents:
+        if (parent / "ui" / "index.html").is_file():
+            return parent
+        if (parent / "resolver").is_dir() and (parent / "ui").is_dir():
+            return parent
+    return here.parent
+
+
+_REPO_ROOT = resolve_premium_ux_repo_root()
 
 
 def extract_device_catalog_ids(source: str) -> tuple[str, ...]:
@@ -73,10 +97,34 @@ def compare_device_catalogs(
 
 
 def load_repo_catalog_authority(repo_root: Path | None = None) -> CatalogAuthorityReport:
-    """Compare ui/index.html vs ui/modules/ux-overhaul.js DEVICE_CATALOG."""
+    """Compare ui/index.html vs ui/modules/ux-overhaul.js DEVICE_CATALOG.
+
+    Missing UI sources fail closed (not identical) — never raise into agent import.
+    Flattened runtime may only have embedded HTML; overhaul is inside the embed.
+    """
     root = repo_root or _REPO_ROOT
-    index = (root / "ui" / "index.html").read_text(encoding="utf-8")
-    overhaul = (root / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="utf-8")
+    index_path = root / "ui" / "index.html"
+    overhaul_path = root / "ui" / "modules" / "ux-overhaul.js"
+    index = ""
+    overhaul = ""
+    if index_path.is_file():
+        index = index_path.read_text(encoding="utf-8")
+    else:
+        embedded = globals().get("HTML")
+        if isinstance(embedded, str):
+            index = embedded
+    if overhaul_path.is_file():
+        overhaul = overhaul_path.read_text(encoding="utf-8")
+    elif index:
+        # Built index embeds ux-overhaul.js; catalog authority uses the same owner.
+        overhaul = index
+    if not index or not overhaul:
+        return CatalogAuthorityReport(
+            index_ids=(),
+            overhaul_ids=(),
+            identical=False,
+            divergences=("ui_sources_unavailable",),
+        )
     return compare_device_catalogs(index, overhaul)
 
 
