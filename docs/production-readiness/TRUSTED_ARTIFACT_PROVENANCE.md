@@ -16,11 +16,11 @@ BUILD-003 v1 (`build003_release_evidence_v1`) uses `sha256-content-addressed` �
 | Cryptographic trust roots | In-repo pin file `docs/v2381/provenance-trust-roots.json`; env allowlists cannot invent roots |
 | Signer identity | `public_key_ed25519` + `key_source`; ephemeral blocked for production deploy |
 | Provenance verification | `verify` subcommand; rejects unkeyed algorithm |
-| GitHub workflow identity | OIDC JWT (JWKS) + Actions API bind; self-asserted `GITHUB_*` alone rejected |
+| GitHub workflow identity | Assemble binds OIDC+Actions; **verify re-proves** Actions API (signed `independent_binding` alone is insufficient) |
 | Exact source SHA + git tree | `source_sha` + `git_tree_sha` (`git rev-parse HEAD^{tree}`) |
 | Immutable container digest | `sha256:<64 hex>`; Exact collision + stale Ids rejected |
-| Trusted CI/security results | remount collects Checks API matrix via `--ci-matrix`; incomplete ≠ PASS |
-| Real SBOM validation | CycloneDX structure; Trivy vuln JSON ≠ SBOM |
+| Trusted CI/security results | Remount leaves gate PENDING; `trusted-release-finalize` re-collects after the suite and verify requires complete gates |
+| Real SBOM validation | Remount-image CycloneDX only; Exact frozen in-repo SBOM is never a fallback |
 | Cross-artifact digest consistency | remount / tested / E2E / archive agreement |
 | Independent acceptance evidence | separate Ed25519 key + `independent_acceptance_evidence_v1` |
 | Fail-closed deploy authorization | `scripts/deploy_authorization.py` default DENY; ledger single-use consume; replay rejected without relying on `--prior-authorization` |

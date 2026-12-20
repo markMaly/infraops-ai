@@ -21,6 +21,7 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         sys.path.insert(0, str(ROOT / "scripts"))
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from unittest.mock import patch
 
         import deploy_authorization as deploy_authorization  # type: ignore
         import trusted_release_provenance as trp  # type: ignore
@@ -28,6 +29,15 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
         cls.trp = trp
         cls.deploy_authorization = deploy_authorization
         cls.Ed25519PrivateKey = Ed25519PrivateKey
+        cls._api_patch = patch(
+            "github_oidc_identity.verify_actions_run",
+            return_value=(True, "ok", {"id": "42", "name": "Resolver tests"}),
+        )
+        cls._api_patch.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._api_patch.stop()
 
     def _provenance_body(self, **overrides):
         doc = {
@@ -49,7 +59,11 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
                 "independent_binding": "github_oidc+actions_api",
                 "oidc_issuer": "https://token.actions.githubusercontent.com",
             },
-            "sbom": {"validated": True, "sha256": "d" * 64},
+            "sbom": {
+                "validated": True,
+                "sha256": "d" * 64,
+                "image_id": "sha256:" + ("11" * 32),
+            },
             "cross_artifact": {"consistent": True, "image_id": "sha256:" + ("11" * 32)},
             "gates": {
                 "remount_image": "PASS",
@@ -201,6 +215,18 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
         self.assertIn("image_id_mismatch", reason)
 
     # --- incorrect workflow identity ---
+
+    def test_stamped_binding_without_actions_reproof_rejected(self):
+        from unittest.mock import patch
+
+        provenance, _, _, _ = self._sign_pair()
+        with patch(
+            "github_oidc_identity.verify_actions_run",
+            return_value=(False, "github_actions_run_unavailable", {}),
+        ):
+            ok, reason = self.trp.verify_document(provenance, require_ci_identity=True)
+        self.assertFalse(ok)
+        self.assertTrue(reason.startswith("workflow_identity_reproof_failed:"), reason)
 
     def test_self_asserted_workflow_identity_without_independent_binding_rejected(self):
         key = self.Ed25519PrivateKey.generate()

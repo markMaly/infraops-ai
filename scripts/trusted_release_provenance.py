@@ -335,6 +335,19 @@ def verify_workflow_identity(
             "https://token.actions.githubusercontent.com"
         ):
             return False, "workflow_oidc_issuer_missing"
+        if binding == "github_attestation":
+            return False, "workflow_attestation_fields_required"
+        # Signed claim strings are not proof — re-query GitHub Actions.
+        from github_oidc_identity import verify_actions_run
+
+        ok_run, run_reason, _ = verify_actions_run(
+            repository=repo,
+            run_id=run_id,
+            expect_workflow=workflow,
+            expect_sha=str(identity.get("sha") or "") or None,
+        )
+        if not ok_run:
+            return False, f"workflow_identity_reproof_failed:{run_reason}"
     else:
         # Local/unit assemblies may omit CI env; still reject wrong repo if set.
         if repo and repo not in _TRUSTED_REPOSITORIES:
@@ -550,6 +563,13 @@ def verify_document(
         return False, "sbom_not_validated"
     if not _HEX64.fullmatch(str(sbom.get("sha256") or "")):
         return False, "sbom_sha256_invalid"
+    sbom_image = str(sbom.get("image_id") or "")
+    if not sbom_image:
+        return False, "sbom_image_id_missing"
+    if sbom_image != image_id:
+        return False, "sbom_image_id_mismatch"
+    if sbom_image == EXACT_FROZEN:
+        return False, "sbom_is_exact_frozen_not_remount"
 
     cross = doc.get("cross_artifact") if isinstance(doc.get("cross_artifact"), dict) else {}
     if cross.get("consistent") is not True:
@@ -725,19 +745,46 @@ def _gate(ok: bool | None) -> str:
     return "PENDING"
 
 
-def _find_sbom(evidence_dir: Path) -> Path | None:
+def sbom_subject_image_id(path: Path) -> str | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    component = ((data.get("metadata") or {}).get("component") or {}) if isinstance(data, dict) else {}
+    if not isinstance(component, dict):
+        return None
+    for field in ("name", "bom-ref", "version"):
+        value = str(component.get(field) or "")
+        if "sha256:" in value:
+            start = value.find("sha256:")
+            digest = value[start : start + 71]
+            if _DIGEST.fullmatch(digest):
+                return digest
+        if _HEX64.fullmatch(value):
+            return "sha256:" + value
+    return None
+
+
+def _find_sbom(evidence_dir: Path, *, expect_image_id: str | None = None) -> Path | None:
+    """Only evidence-dir SBOMs. Never fall back to Exact frozen in-repo SBOMs."""
     candidates = [
         evidence_dir / "sbom-cyclonedx.json",
+        evidence_dir / "sbom-v2381-remount-image.json",
         evidence_dir / "sbom-production-image.json",
-        evidence_dir / "sbom-requirements.json",
-        ROOT / "docs" / "aud-r2-02-production-image-sbom.json",
-        ROOT / "docs" / "sec-12-cyclonedx-sbom.json",
     ]
     for path in candidates:
-        if path.is_file():
-            ok, _, _ = validate_cyclonedx_sbom(path)
-            if ok:
-                return path
+        if not path.is_file():
+            continue
+        ok, _, _ = validate_cyclonedx_sbom(path)
+        if not ok:
+            continue
+        subject = sbom_subject_image_id(path)
+        if expect_image_id:
+            if subject != expect_image_id:
+                continue
+            if subject == EXACT_FROZEN:
+                continue
+        return path
     return None
 
 
@@ -788,11 +835,17 @@ def assemble_from_evidence_dir(
         agent = str(cross_meta.get("agent_sha256") or agent)
         executor = str(cross_meta.get("executor_sha256") or executor)
 
-    sbom_path = _find_sbom(evidence_dir)
+    sbom_path = _find_sbom(evidence_dir, expect_image_id=image_id or None)
     if sbom_path is None:
-        sbom_ok, sbom_reason, sbom_meta = False, "sbom_missing", {}
+        sbom_ok, sbom_reason, sbom_meta = False, "sbom_missing_or_not_bound_to_remount_image", {}
     else:
         sbom_ok, sbom_reason, sbom_meta = validate_cyclonedx_sbom(sbom_path)
+        subject = sbom_subject_image_id(sbom_path)
+        sbom_meta["image_id"] = subject
+        if image_id and subject != image_id:
+            sbom_ok, sbom_reason = False, "sbom_image_id_mismatch"
+        if subject == EXACT_FROZEN:
+            sbom_ok, sbom_reason = False, "sbom_is_exact_frozen_not_remount"
 
     identity = collect_workflow_identity()
     if require_ci_identity:
@@ -1008,6 +1061,48 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     return 0 if ok_p and ok_a else 1
 
 
+def attach_ci_matrix(
+    doc: dict[str, Any],
+    matrix: dict[str, Any],
+    private_key: Ed25519PrivateKey,
+    *,
+    key_source: str,
+) -> dict[str, Any]:
+    """Re-sign provenance with a post-suite CI matrix. Incomplete ≠ PASS."""
+    body = {k: v for k, v in doc.items() if k not in _SIG_DROP}
+    body["ci_matrix"] = matrix
+    trusted_ci = all(
+        matrix.get(k) is True
+        for k in ("security_suite", "unique_required_ci", "prod_equivalent_accept", "extended")
+    )
+    gates = dict(body.get("gates") or {})
+    gates["trusted_ci_security"] = _gate(True if trusted_ci else False)
+    body["gates"] = gates
+    body["generated_at_utc"] = datetime.now(timezone.utc).isoformat()
+    return sign_document(body, private_key, key_source=key_source)
+
+
+def cmd_attach_matrix(args: argparse.Namespace) -> int:
+    doc = json.loads(Path(args.provenance).read_text(encoding="utf-8"))
+    matrix = json.loads(Path(args.ci_matrix).read_text(encoding="utf-8"))
+    if matrix.get("collected_after_suite") is not True:
+        print(json.dumps({"ok": False, "reason": "ci_matrix_not_collected_after_suite"}))
+        return 1
+    key, key_source = load_or_generate_signing_key(pem_path=args.signing_key)
+    out = attach_ci_matrix(doc, matrix, key, key_source=key_source)
+    dest = Path(args.out or args.provenance)
+    dest.write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+    ok, reason = verify_document(
+        out,
+        require_ci_identity=True,
+        require_complete_gates=True,
+        expect_source_sha=args.expect_source_sha,
+        expect_git_tree_sha=args.expect_git_tree_sha,
+    )
+    print(json.dumps({"ok": ok, "reason": reason, "gates": out.get("gates")}, indent=2))
+    return 0 if ok else 1
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     doc = json.loads(Path(args.provenance).read_text(encoding="utf-8"))
     ok, reason = verify_document(
@@ -1082,6 +1177,18 @@ def main(argv: list[str] | None = None) -> int:
     p_s = sub.add_parser("verify-sbom", help="Validate CycloneDX SBOM structure + digest")
     p_s.add_argument("--sbom", required=True)
     p_s.set_defaults(func=cmd_verify_sbom)
+
+    p_m = sub.add_parser(
+        "attach-ci-matrix",
+        help="Re-sign provenance with a post-suite CI matrix (incomplete ≠ PASS)",
+    )
+    p_m.add_argument("--provenance", required=True)
+    p_m.add_argument("--ci-matrix", required=True)
+    p_m.add_argument("--out")
+    p_m.add_argument("--signing-key")
+    p_m.add_argument("--expect-source-sha")
+    p_m.add_argument("--expect-git-tree-sha")
+    p_m.set_defaults(func=cmd_attach_matrix)
 
     args = parser.parse_args(argv)
     return int(args.func(args))

@@ -63,7 +63,7 @@ def fetch_check_conclusions(sha: str, *, token: str, repository: str = REPOSITOR
     while True:
         url = (
             f"https://api.github.com/repos/{repository}/commits/{sha}/check-runs"
-            f"?per_page=100&page={page}"
+            f"?per_page=100&page={page}&filter=latest"
         )
         data = _http_json(url, token)
         runs = data.get("check_runs") if isinstance(data, dict) else None
@@ -106,17 +106,38 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sha", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY") or REPOSITORY)
+    parser.add_argument(
+        "--wait-for-complete",
+        action="store_true",
+        help="Poll until required checks are terminal success; incomplete stays fail",
+    )
+    parser.add_argument("--timeout-seconds", type=int, default=5400)
+    parser.add_argument("--poll-seconds", type=int, default=30)
     args = parser.parse_args(argv)
     token = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
     if not token:
         print(json.dumps({"ok": False, "reason": "github_actions_token_unavailable"}))
         return 1
-    try:
-        conclusions = fetch_check_conclusions(args.sha, token=token, repository=args.repository)
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
-        print(json.dumps({"ok": False, "reason": "github_checks_unavailable", "error": str(exc)}))
-        return 1
-    matrix = matrix_from_conclusions(conclusions, source_sha=args.sha)
+    deadline = __import__("time").time() + max(1, int(args.timeout_seconds))
+    matrix: dict[str, Any] = {}
+    while True:
+        try:
+            conclusions = fetch_check_conclusions(args.sha, token=token, repository=args.repository)
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
+            print(json.dumps({"ok": False, "reason": "github_checks_unavailable", "error": str(exc)}))
+            return 1
+        matrix = matrix_from_conclusions(conclusions, source_sha=args.sha)
+        complete = all(
+            matrix.get(k) is True
+            for k in ("security_suite", "unique_required_ci", "prod_equivalent_accept", "extended")
+        )
+        if complete or not args.wait_for_complete:
+            break
+        if __import__("time").time() >= deadline:
+            matrix["wait_timed_out"] = True
+            break
+        __import__("time").sleep(max(5, int(args.poll_seconds)))
+    matrix["collected_after_suite"] = bool(args.wait_for_complete)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(matrix, indent=2) + "\n", encoding="utf-8")

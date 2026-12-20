@@ -57,6 +57,28 @@ class AttestedArchiveContractTests(unittest.TestCase):
     def test_wrong_tag(self):
         self.assertEqual(self.check(tags=["latest"]), (False, "archive_tag_invalid"))
 
+    def test_null_repo_tags_rejected(self):
+        config = json.dumps({"config": {
+            "User": "10001:10001",
+            "Cmd": ["-m", "resolver.bootstrap.agent_main"],
+        }}).encode()
+        cfg_digest = hashlib.sha256(config).hexdigest()
+        name = cfg_digest + ".json"
+        entry = {"Config": name, "RepoTags": None, "Layers": []}
+        manifest = json.dumps([entry]).encode()
+        with tarfile.open(self.path, "w:gz") as archive:
+            for filename, payload in ((name, config), ("manifest.json", manifest)):
+                member = tarfile.TarInfo(filename)
+                member.size = len(payload)
+                archive.addfile(member, io.BytesIO(payload))
+        archive_sha = hashlib.sha256(self.path.read_bytes()).hexdigest()
+        self.assertEqual(
+            validate_archive(
+                self.path, expected_sha256=archive_sha, expected_image_id="sha256:" + cfg_digest
+            ),
+            (False, "archive_tag_invalid"),
+        )
+
     def test_wrong_digest(self):
         _, image = self.make_archive()
         self.assertEqual(validate_archive(self.path, expected_sha256="0"*64,

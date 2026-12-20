@@ -52,7 +52,8 @@ def validate_archive(path: Path, *, expected_sha256: str,
                 if not isinstance(manifest, list) or len(manifest) != 1:
                     return False, "archive_single_image_required"
                 entry = manifest[0]
-                if not isinstance(entry, dict) or entry.get("RepoTags") != [ARCHIVE_TAG]:
+                tags = entry.get("RepoTags") if isinstance(entry, dict) else None
+                if not isinstance(tags, list) or ARCHIVE_TAG not in tags:
                     return False, "archive_tag_invalid"
                 config_name = entry.get("Config")
                 if not isinstance(config_name, str) or not re.fullmatch(

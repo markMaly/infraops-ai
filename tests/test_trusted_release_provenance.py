@@ -15,6 +15,7 @@ class TrustedReleaseProvenanceTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         sys.path.insert(0, str(ROOT / "scripts"))
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from unittest.mock import patch
 
         import deploy_authorization as deploy_authorization  # type: ignore
         import trusted_release_provenance as trp  # type: ignore
@@ -22,14 +23,30 @@ class TrustedReleaseProvenanceTests(unittest.TestCase):
         cls.trp = trp
         cls.deploy_authorization = deploy_authorization
         cls.Ed25519PrivateKey = Ed25519PrivateKey
+        cls._api_patch = patch(
+            "github_oidc_identity.verify_actions_run",
+            return_value=(True, "ok", {"id": "42", "name": "Resolver tests"}),
+        )
+        cls._api_patch.start()
 
-    def _minimal_sbom(self, path: Path) -> None:
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._api_patch.stop()
+
+    def _minimal_sbom(self, path: Path, image_id: str = "sha256:" + ("11" * 32)) -> None:
         path.write_text(
             json.dumps(
                 {
                     "bomFormat": "CycloneDX",
                     "specVersion": "1.5",
                     "version": 1,
+                    "metadata": {
+                        "component": {
+                            "type": "container",
+                            "name": image_id,
+                            "bom-ref": image_id,
+                        }
+                    },
                     "components": [
                         {"type": "library", "name": "cryptography", "version": "51.0.1"}
                     ],
@@ -99,7 +116,11 @@ class TrustedReleaseProvenanceTests(unittest.TestCase):
                     "workflow": "Resolver tests",
                     "run_id": "1",
                 },
-                "sbom": {"validated": True, "sha256": "d" * 64},
+                "sbom": {
+                    "validated": True,
+                    "sha256": "d" * 64,
+                    "image_id": "sha256:" + ("11" * 32),
+                },
                 "cross_artifact": {"consistent": True},
                 "gates": {
                     "remount_image": "PASS",
@@ -141,6 +162,13 @@ class TrustedReleaseProvenanceTests(unittest.TestCase):
             ok, reason, _ = self.trp.validate_cyclonedx_sbom(path)
             self.assertFalse(ok)
             self.assertEqual(reason, "sbom_is_trivy_vuln_report_not_cyclonedx")
+
+    def test_exact_frozen_sbom_is_not_used_as_remount_fallback(self):
+        with tempfile.TemporaryDirectory() as td:
+            evidence = Path(td)
+            # No remount SBOM in evidence dir — must not fall back to Exact docs SBOM.
+            found = self.trp._find_sbom(evidence, expect_image_id="sha256:" + ("11" * 32))
+            self.assertIsNone(found)
 
     def test_sbom_accepts_cyclonedx(self):
         with tempfile.TemporaryDirectory() as td:
@@ -244,7 +272,11 @@ class TrustedReleaseProvenanceTests(unittest.TestCase):
                     "independent_binding": "github_oidc+actions_api",
                     "oidc_issuer": "https://token.actions.githubusercontent.com",
                 },
-                "sbom": {"validated": True, "sha256": "d" * 64},
+                "sbom": {
+                    "validated": True,
+                    "sha256": "d" * 64,
+                    "image_id": "sha256:" + ("11" * 32),
+                },
                 "cross_artifact": {"consistent": True},
                 "gates": {
                     "remount_image": "PASS",

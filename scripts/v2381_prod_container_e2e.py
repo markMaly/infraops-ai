@@ -2105,8 +2105,19 @@ print(json.dumps(info))
         raw_tar = evidence_dir / "infraops-ai-2.38.1-remount.docker.tar"
         raw_tar.unlink(missing_ok=True)
         archive_path.unlink(missing_ok=True)
+        # Save by tag so manifest RepoTags is the remount tag, not null.
+        # Saving by bare image Id leaves RepoTags=null and fails archive contract.
+        archive_tag = str(getattr(args, "image_tag", None) or "infraops-ai:2.38.1-remount")
+        tag = subprocess.run(
+            ["docker", "tag", image_id, archive_tag],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if tag.returncode != 0:
+            return _fail("archive_tag_failed", EXEC_CTR, AGENT_CTR)
         save = subprocess.run(
-            ["docker", "save", "-o", str(raw_tar), image_id],
+            ["docker", "save", "-o", str(raw_tar), archive_tag],
             capture_output=True,
             text=True,
             timeout=900,
