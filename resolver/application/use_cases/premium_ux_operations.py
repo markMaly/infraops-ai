@@ -60,9 +60,17 @@ def _classify_payload(payload: Mapping[str, Any] | None) -> tuple[PanelState, st
         return "unavailable", "Invented data refused.", "invented_data_refused"
     claims = payload.get("claims")
     if isinstance(claims, list) and claims:
+        observed_confirmed = any(
+            isinstance(c, dict)
+            and str(c.get("kind") or "") == "confirmed"
+            and str(c.get("source") or "") in ("digital_twin", "observed", "wan_health")
+            for c in claims
+        )
         kinds = {str(c.get("kind") or "") for c in claims if isinstance(c, dict)}
-        if "confirmed" in kinds:
+        if observed_confirmed:
             return "live", "Observed claims present from runtime service.", None
+        if "confirmed" in kinds:
+            return "unknown", "Confirmed claim without observed twin/WAN evidence.", "confirmed_unobserved"
         if kinds & {"hypothesis", "unknown"}:
             return "unknown", "Only hypothesis/unknown claims — not confirmed live.", None
     items = payload.get("active_incidents") or payload.get("forecasts") or payload.get("items")
@@ -70,8 +78,17 @@ def _classify_payload(payload: Mapping[str, Any] | None) -> tuple[PanelState, st
         if items:
             return "live", f"{len(items)} evidence row(s) from runtime service.", None
         return "unknown", "Service reachable; no enrolled evidence rows.", "no_enrolled_evidence"
+    # Hybrid / security: live only on observed health, never on ok/truthy alone.
+    health = payload.get("health") if isinstance(payload.get("health"), dict) else None
+    if health is not None:
+        status = str(health.get("status") or payload.get("status") or "").lower()
+        if status in ("ok", "healthy", "available"):
+            return "live", "Observed security/hybrid health.", None
+        return "unknown", "Hybrid snapshot present; health not observed as ok.", "health_unobserved"
+    if payload.get("selection") and not health:
+        return "unknown", "Hybrid mode advisory only — health unobserved.", "health_unobserved"
     if payload.get("ok") is True or payload.get("api_success") is True:
-        return "live", "Runtime service responded with advisory payload.", None
+        return "unknown", "Service responded without classified live evidence.", "payload_unclassified"
     # Generic non-empty advisory dict.
     if payload:
         return "unknown", "Payload present but not classified as live evidence.", "payload_unclassified"
@@ -170,6 +187,19 @@ def build_operational_screens(
     return rows
 
 
+def _resolve_callable(name: str, module: str):
+    """Prefer flattened generated-agent globals; fall back to package import."""
+    fn = globals().get(name)
+    if callable(fn):
+        return fn
+    try:
+        import importlib
+
+        return getattr(importlib.import_module(module), name)
+    except Exception:
+        return None
+
+
 def default_runtime_providers(
     *,
     database: str | None = None,
@@ -181,9 +211,10 @@ def default_runtime_providers(
     """
 
     def _twin() -> Mapping[str, Any] | None:
-        try:
-            from resolver.application.use_cases.digital_twin_brief import twin_brief
-        except Exception:
+        twin_brief = _resolve_callable(
+            "twin_brief", "resolver.application.use_cases.digital_twin_brief"
+        )
+        if not callable(twin_brief):
             return None
         try:
             return twin_brief(
@@ -195,31 +226,46 @@ def default_runtime_providers(
             return None
 
     def _incidents() -> Mapping[str, Any] | None:
-        try:
-            from resolver.application.use_cases.grafana_incident_center import (
-                incident_center_snapshot,
-            )
-        except Exception:
+        snap = _resolve_callable(
+            "incident_center_snapshot",
+            "resolver.application.use_cases.grafana_incident_center",
+        )
+        if not callable(snap):
             return None
         try:
-            return incident_center_snapshot(None, database=database)
+            return snap(None, database=database)
         except Exception:
             return None
 
     def _predictions() -> Mapping[str, Any] | None:
-        try:
-            from resolver.application.use_cases.capacity_predictions import (
-                capacity_predictions_report,
-            )
-        except Exception:
+        report = _resolve_callable(
+            "capacity_predictions_report",
+            "resolver.application.use_cases.capacity_predictions",
+        )
+        if not callable(report):
             return None
         try:
-            return capacity_predictions_report(database)
+            return report(database)
         except Exception:
             return None
 
     def _simulation() -> Mapping[str, Any] | None:
-        # Simulation lab is environment-gated; honest unavailable without evidence.
+        snap = _resolve_callable(
+            "infrastructure_simulation_snapshot",
+            "resolver.infrastructure_simulation",
+        )
+        if callable(snap) and database:
+            try:
+                payload = snap(database)
+                if isinstance(payload, Mapping):
+                    out = dict(payload)
+                    out.setdefault("authority", "none")
+                    out.setdefault("invented_data", False)
+                    out.setdefault("physical_writes", False)
+                    out.setdefault("automatic_write", False)
+                    return out
+            except Exception:
+                return None
         return {
             "ok": True,
             "status": "unavailable",
@@ -231,31 +277,56 @@ def default_runtime_providers(
         }
 
     def _network() -> Mapping[str, Any] | None:
-        # Without enrolled probe rows, stay unavailable — do not invent WAN health.
+        snap = _resolve_callable("wan_snapshot", "resolver.wan_health")
+        if not callable(snap) or not database:
+            return {
+                "ok": True,
+                "items": [],
+                "evidence_availability": "missing",
+                "authority": "none",
+                "invented_data": False,
+            }
+        try:
+            rows = snap(database)
+        except Exception:
+            return None
+        items = list(rows) if isinstance(rows, list) else []
         return {
             "ok": True,
-            "items": [],
-            "evidence_availability": "missing",
+            "items": items,
+            "evidence_availability": "available" if items else "missing",
             "authority": "none",
             "invented_data": False,
         }
 
     def _backup() -> Mapping[str, Any] | None:
+        snap = _resolve_callable("recovery_snapshot", "resolver.recovery_readiness")
+        if not callable(snap) or not database:
+            return {
+                "ok": True,
+                "items": [],
+                "evidence_availability": "missing",
+                "authority": "none",
+                "invented_data": False,
+                "restore_verified": False,
+            }
+        try:
+            rows = snap(database)
+        except Exception:
+            return None
+        items = list(rows) if isinstance(rows, list) else []
         return {
             "ok": True,
-            "items": [],
-            "evidence_availability": "missing",
+            "items": items,
+            "evidence_availability": "available" if items else "missing",
             "authority": "none",
             "invented_data": False,
             "restore_verified": False,
         }
 
     def _security() -> Mapping[str, Any] | None:
-        try:
-            import importlib
-
-            snap = importlib.import_module("resolver.hybrid_ai_engine").hybrid_ai_engine_snapshot
-        except Exception:
+        snap = _resolve_callable("hybrid_ai_engine_snapshot", "resolver.hybrid_ai_engine")
+        if not callable(snap):
             return {
                 "ok": True,
                 "status": "unavailable",
@@ -269,7 +340,7 @@ def default_runtime_providers(
                 out = dict(payload)
                 out.setdefault("authority", "none")
                 out.setdefault("invented_data", False)
-                out.setdefault("ok", True)
+                # Do not invent ok=True — classifier requires observed health.
                 return out
         except Exception:
             return None

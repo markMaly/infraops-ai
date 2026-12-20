@@ -1,11 +1,61 @@
 """JARVIS 3.0 Phase 10 — Premium UX REST route wiring (read-only honesty).
 
-Applies onto flattened/package runtimes. Never grants production_go or
-Final Acceptance. Physical writes stay disabled.
+Applies onto flattened/package runtimes. Embeds premium UX modules when the
+generated agent has no resolver package. Aligns /wan-health and
+/recovery-readiness with cookie session OR Bearer (fail-closed).
+
+Never grants production_go or Final Acceptance. Physical writes stay disabled.
 """
 from __future__ import annotations
 
+import importlib.util
 import pathlib
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+_PREMIUM_UX_FLATTEN = (
+    "domain/contracts/premium_ux",
+    "application/use_cases/premium_ux_acceptance",
+    "application/use_cases/premium_ux_operations",
+    "presentation/api/premium_ux",
+)
+
+_SESSION_OR_BEARER = (
+    "            if hasattr(self,'application_admin_authorized'):\n"
+    "                if not self.application_admin_authorized():\n"
+    "                    return self.respond(403,json.dumps({'error':'administrator_authorization_required','error_id':'administrator_authorization_required','authority':'none'}))\n"
+    "            else:\n"
+    "                import hmac\n"
+    "                admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')\n"
+    "                if not self.valid() or len(admin)<32 or not hmac.compare_digest(self.headers.get('Authorization','').encode(),('Bearer '+admin).encode()):\n"
+    "                    return self.respond(403,json.dumps({'error':'administrator_authorization_required','error_id':'administrator_authorization_required','authority':'none'}))\n"
+)
+
+_RECOVERY_BEARER = (
+    "        if self.path=='/recovery-readiness':\n"
+    "            import hmac\n"
+    "            admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')\n"
+    "            if not self.valid() or len(admin)<32 or not hmac.compare_digest(self.headers.get('Authorization','').encode(),('Bearer '+admin).encode()): return self.respond(403,'{}')\n"
+    "            return self.respond(200,json.dumps(recovery_snapshot(DB) if os.environ.get('INFRAOPS_RECOVERY_ENABLED')=='1' else []))"
+)
+_RECOVERY_SESSION = (
+    "        if self.path=='/recovery-readiness':\n"
+    + _SESSION_OR_BEARER
+    + "            return self.respond(200,json.dumps(recovery_snapshot(DB) if os.environ.get('INFRAOPS_RECOVERY_ENABLED')=='1' else []))"
+)
+
+_WAN_BEARER = (
+    "        if self.path=='/wan-health':\n"
+    "            import hmac\n"
+    "            admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')\n"
+    "            if not self.valid() or len(admin)<32 or not hmac.compare_digest(self.headers.get('Authorization','').encode(),('Bearer '+admin).encode()): return self.respond(403,'{}')\n"
+    "            return self.respond(200,json.dumps(wan_snapshot(DB) if os.environ.get('INFRAOPS_WAN_HEALTH_ENABLED')=='1' else []))"
+)
+_WAN_SESSION = (
+    "        if self.path=='/wan-health':\n"
+    + _SESSION_OR_BEARER
+    + "            return self.respond(200,json.dumps(wan_snapshot(DB) if os.environ.get('INFRAOPS_WAN_HEALTH_ENABLED')=='1' else []))"
+)
 
 
 def once(source: str, needle: str, insertion: str) -> str:
@@ -16,9 +66,45 @@ def once(source: str, needle: str, insertion: str) -> str:
     return source.replace(needle, insertion + needle, 1)
 
 
-def apply(path: str | pathlib.Path) -> None:
-    target = pathlib.Path(path)
-    source = target.read_text(encoding="utf-8")
+def _flatten_module(block: str) -> str:
+    upgrade_path = ROOT / "upgrades" / "upgrade-infraops-v238.py"
+    spec = importlib.util.spec_from_file_location("upgrade_v238_phase10_flatten", upgrade_path)
+    if spec is None or spec.loader is None:
+        raise SystemExit("phase10_flatten_v238_unavailable")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.flatten_module(block)
+
+
+def _embed_premium_ux_modules(source: str) -> str:
+    if "def premium_ux_http_dispatch(" in source:
+        return source
+    if "class Handler" not in source:
+        return source
+    parts: list[str] = []
+    for rel in _PREMIUM_UX_FLATTEN:
+        path = ROOT / "resolver" / f"{rel}.py"
+        if not path.is_file():
+            raise SystemExit(f"phase10_module_missing:{rel}")
+        parts.append(_flatten_module(path.read_text(encoding="utf-8")))
+    start = source.index("class Handler")
+    return source[:start] + "\n" + "\n".join(parts) + "\n" + source[start:]
+
+
+def _align_cookie_session_reads(source: str) -> str:
+    if _RECOVERY_BEARER in source:
+        source = source.replace(_RECOVERY_BEARER, _RECOVERY_SESSION, 1)
+    if _WAN_BEARER in source:
+        source = source.replace(_WAN_BEARER, _WAN_SESSION, 1)
+    return source
+
+
+def patch_source(source: str) -> str:
+    # Tiny hotfix fixtures have no Handler routes — leave them unchanged.
+    if "class Handler" not in source:
+        return source
+    source = _embed_premium_ux_modules(source)
+    source = _align_cookie_session_reads(source)
 
     import_block = (
         "try:\n"
@@ -32,7 +118,7 @@ def apply(path: str | pathlib.Path) -> None:
         "    premium_ux_default_pack_factory=globals().get('premium_ux_default_pack_factory')\n"
         "    premium_ux_default_operations_factory=globals().get('premium_ux_default_operations_factory')\n"
     )
-    if "premium_ux_http_dispatch" not in source:
+    if "premium_ux_default_pack_factory" not in source:
         marker = "import os\n"
         if marker in source:
             source = once(source, marker, marker + import_block)
@@ -72,14 +158,25 @@ def apply(path: str | pathlib.Path) -> None:
                 return self.respond(503,json.dumps({'ok':False,'error':'premium_ux_unavailable','error_id':'premium_ux_unavailable','authority':'none','physical_writes':False,'production_go':False,'final_acceptance':False}))
 '''
 
-    if "if self.path=='/topology':" in source:
-        source = once(source, "        if self.path=='/topology':", route_block + "        if self.path=='/topology':")
-    elif "if self.path=='/budget':" in source:
-        source = once(source, "        if self.path=='/budget':", route_block + "        if self.path=='/budget':")
-    elif route_block.strip() not in source:
-        raise SystemExit("no suitable insertion point for Phase 10 premium UX routes")
+    if "JARVIS 3.0 Phase 10 — Premium UX honesty" not in source:
+        # Insert at Handler.do_GET — never at first '/topology' (that string lives in UI HTML).
+        marker = "    def do_GET(self):\n"
+        if marker in source:
+            source = source.replace(marker, marker + route_block, 1)
+        elif "def do_GET(self):" in source and "INFRAOPS_INTEGRATION_ADMIN_TOKEN" in source:
+            raise SystemExit("no suitable insertion point for Phase 10 premium UX routes")
 
-    target.write_text(source, encoding="utf-8")
+    return source
+
+
+def apply(path: str | pathlib.Path) -> None:
+    target = pathlib.Path(path)
+    target.write_text(patch_source(target.read_text(encoding="utf-8")), encoding="utf-8")
+
+
+def apply_to_agent_bytes(agent: str | bytes) -> str:
+    text = agent.decode("utf-8") if isinstance(agent, (bytes, bytearray)) else str(agent)
+    return patch_source(text)
 
 
 if __name__ == "__main__":

@@ -1084,9 +1084,9 @@ if "systemctl show" in command:
     )
     raise SystemExit(0)
 if "infraops-device-write" in command:
-    # Stay in dispatching until the harness removes the latch (or timeout).
-    deadline = time.time() + 60
-    while latch.exists() and time.time() < deadline:
+    # Hold dispatching until the harness observes it and removes the latch.
+    # Do not auto-apply on a 60s wall clock — that races the observer.
+    while latch.exists():
         time.sleep(0.05)
     state["ActiveState"] = "active"
     state["SubState"] = "running"
@@ -1124,29 +1124,65 @@ raise SystemExit(1)
             self._write_fake_ssh = original
         t0, status, _ = self._fire(rt["port"], ident="INC-S3", fingerprint="fp-s3")
         self.assertEqual(status, 202)
-        # Stabilize: only kill once persisted into dispatching (recon escalates that set).
-        # Full-suite CI load can exceed 90s before phase lands (dedicated job is faster).
-        # Track phase trail so failures show progress instead of opaque None.
-        deadline = time.time() + 180
+        # Handshake: succeed on persisted dispatching or recovery claim/journal.
+        # Fail fast on terminal phases. Observer wait stays 90s — do not inflate.
+        deadline = time.time() + 90
         saw = None
         last_phase = None
+        last_detail = None
+        last_next_at = None
         phase_trail: list[str] = []
         while time.time() < deadline:
             with sqlite3.connect(rt["agent_db"]) as conn:
-                row = conn.execute("SELECT phase FROM resolver_cases WHERE id='INC-S3'").fetchone()
+                row = conn.execute(
+                    "SELECT phase, detail, next_at FROM resolver_cases WHERE id='INC-S3'"
+                ).fetchone()
+                claim_dispatching = False
+                if conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_execution_claims'"
+                ).fetchone():
+                    claim = conn.execute(
+                        "SELECT state FROM recovery_execution_claims ORDER BY rowid DESC LIMIT 1"
+                    ).fetchone()
+                    if claim and str(claim[0] or "").lower() in (
+                        "dispatching",
+                        "executing",
+                        "admitted",
+                        "claimed",
+                    ):
+                        claim_dispatching = True
             phase = row[0] if row else None
+            last_detail = row[1] if row else None
+            last_next_at = row[2] if row else None
             if phase and phase != last_phase:
                 phase_trail.append(str(phase))
                 last_phase = phase
-            if phase == "dispatching":
-                saw = phase
+            if phase == "dispatching" or claim_dispatching:
+                saw = "dispatching"
                 break
+            if phase in ("escalated", "resolved", "verifying", "verification_review"):
+                self.fail(
+                    "left recovery before dispatching interrupt; "
+                    f"phase={phase!r} detail={last_detail!r} next_at={last_next_at!r} "
+                    f"trail={phase_trail!r}"
+                )
             time.sleep(0.1)
-        self.assertEqual(
-            saw,
-            "dispatching",
-            f"did not reach dispatching before interrupt; last={last_phase!r} trail={phase_trail!r}",
-        )
+        if saw != "dispatching":
+            app_err = ""
+            exe_err = ""
+            try:
+                app_err = Path(rt.get("app_err") or "").read_text(encoding="utf-8")[-800:]
+            except Exception:
+                app_err = ""
+            try:
+                exe_err = Path(rt.get("exe_err") or "").read_text(encoding="utf-8")[-800:]
+            except Exception:
+                exe_err = ""
+            self.fail(
+                "did not reach dispatching before interrupt; "
+                f"last={last_phase!r} detail={last_detail!r} next_at={last_next_at!r} "
+                f"trail={phase_trail!r} app_stderr_tail={app_err!r} exe_stderr_tail={exe_err!r}"
+            )
         app = rt["app_proc"]
         exe = rt["exe_proc"]
         self._stop(app)

@@ -5,14 +5,14 @@
 | **Scope** | Tip-local for Phase 10 draft PR `#37` (`cursor/phase10-premium-ux-8552`) |
 | **Authoritative release bind** | `docs/v2381/aud-r4-08-v2381-candidate-bind.json` on **main** |
 | **BUILD-003 on Phase 2 tip `0e224e19`** | Still binds agent `24a1031c…` (PARTIAL / HOLD) — **authoritative** |
-| **This tip-local agent** | `8be4ccc8…` (Workstream I operational screens + UI sync; prior `49fdbaa7…`) |
+| **This tip-local agent** | `c5b42428…` (Phase 10 routes folded into v2381 generate + cookie WAN/recovery) |
 | **Exact** | Untouched (`f98a2ed9` / `b838674e…`) |
 | **Production** | **NO-GO** |
 | **Merge** | Do **not** merge tip-local digests over main release-bind artifacts |
 
 ## Why tip-local exists
 
-AUD-R4-08 `v2381-hotfix` verifies generated agent/executor/content SHAs against the candidate bind. Phase 10 premium UX + `http_security` twin∪premium union + UI operational screens flatten into `generate_release_agent_v2381()`, so tip regenerate yields `8be4ccc8…` vs BUILD-003 PARTIAL `24a1031c…`.
+AUD-R4-08 `v2381-hotfix` verifies generated agent/executor/content SHAs against the candidate bind. Phase 10 premium UX routes + flattened modules + UI operational screens change `generate_release_agent_v2381()` bytes, so tip regenerate yields `c5b42428…` vs BUILD-003 PARTIAL `24a1031c…`.
 
 Do **not** rewrite Phase 2 release-bind artifacts on this feature PR. Prefer tip-local bind for AUD-R4-08 on this branch only. Do not overwrite other phases' tip-local barrels (`phase3-tip-local`, `phase9-tip-local`).
 
@@ -30,7 +30,7 @@ Staging `prod-equivalent-accept` and `tests` BUILD-002 digest check prefer tip-l
 
 | Digest | Authoritative (main / BUILD-003 PARTIAL @ `0e224e19`) | Tip-local (#37) |
 |--------|------------------------------------------------------|-----------------|
-| `app_py_sha256` / agent | `24a1031c…` | `8be4ccc8…` |
+| `app_py_sha256` / agent | `24a1031c…` | `c5b42428…` |
 | `executor_sha256` | `9664cf65…` | `9664cf65…` (same) |
-| `release_content_sha256` | `aa8ef34e…` | see tip-local JSON (`d5334d51…`) |
+| `release_content_sha256` | `aa8ef34e…` | see tip-local JSON (`2224a014…`) |
 | `tip_sha` | `null` | `null` |

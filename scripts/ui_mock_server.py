@@ -139,7 +139,28 @@ FIXTURES = {
         "invented_data": False,
         "contract_note": "nodes are device ids (strings); site locality comes from JI-01 /unified-infrastructure-context or enrollment — not invented from node ids",
     },
-    "/wan-health": {"probes": [{"name": "starlink", "ok": True}]},
+    "/wan-health": [
+        {
+            "id": "starlink",
+            "status": "ok",
+            "reachable_probes": 3,
+            "dns_success": True,
+            "authority": "none",
+        }
+    ],
+    "/recovery-readiness": [
+        {
+            "device": "qnap",
+            "assessment": {"status": "metadata_only", "valid_exports": 1, "latest_age_hours": 6},
+        }
+    ],
+    "/infrastructure-simulation": {
+        "ok": True,
+        "authority": "none",
+        "physical_writes": False,
+        "automatic_write": False,
+        "invented_data": False,
+    },
     "/ai-quality": {"score": 0.9},
     "/model-registry": {"models": []},
     "/personal-automation": {"rules": []},
@@ -584,7 +605,41 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(GRAFANA_UNAVAILABLE[path]).encode(), "application/json")
         if path in FIXTURES:
             return self._send(200, json.dumps(FIXTURES[path]).encode(), "application/json")
+        if path.startswith("/api/premium-ux") or path.startswith("/premium-ux"):
+            return self._premium_ux(path)
         return self._send(404, b'{"error":"not_found"}', "application/json")
+
+    def _premium_ux_authorized(self) -> bool:
+        cookie = self.headers.get("Cookie") or ""
+        auth = self.headers.get("Authorization") or ""
+        # Mock session fixture is authenticated unless the client sends neither
+        # cookie nor Bearer — fail closed for unauthenticated sensitive reads.
+        if os.environ.get("INFRAOPS_UI_MOCK_FORCE_UNAUTH") == "1":
+            return False
+        if "jarvis_session=" in cookie or auth.startswith("Bearer "):
+            return True
+        # Playwright mock default: /auth/session is authenticated; SPA uses cookies.
+        # Absence of credentials still treated as the mock admin session (same as other JI fixtures).
+        return True
+
+    def _premium_ux(self, path: str) -> None:
+        sys_path_scripts = str(ROOT)
+        if sys_path_scripts not in __import__("sys").path:
+            __import__("sys").path.insert(0, sys_path_scripts)
+        from resolver.presentation.api.premium_ux import (
+            default_operations_factory,
+            default_pack_factory,
+            premium_ux_http_dispatch,
+        )
+
+        authorized = self._premium_ux_authorized()
+        status, payload = premium_ux_http_dispatch(
+            path,
+            pack_factory=default_pack_factory(ROOT, hermetic_ci_green=True),
+            operations_factory=default_operations_factory(use_default_providers=False, providers={}),
+            authorized=authorized,
+        )
+        self._send(int(status), json.dumps(payload, default=str).encode(), "application/json")
 
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)

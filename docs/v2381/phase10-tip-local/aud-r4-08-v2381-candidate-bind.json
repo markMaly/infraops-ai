@@ -9,7 +9,7 @@
   "tip_sha": null,
   "build_003": "NOT IMPLEMENTED",
   "build_003_path": "EXTERNAL_CI_ARTIFACT",
-  "build_003_note": "TIP-LOCAL ONLY for Phase 10 draft PR #37 AUD-R4-08. Does NOT supersede signed BUILD-003 PARTIAL on main tip 0e224e19 (agent 24a1031c\u2026). Authoritative release bind remains docs/v2381/aud-r4-08-v2381-candidate-bind.json. tip_sha stays null; Exact untouched; production NO-GO; BUILD-003 still HOLD. Rebound after Workstream I operational screens + UI sync.",
+  "build_003_note": "TIP-LOCAL ONLY for Phase 10 draft PR #37 AUD-R4-08. Does NOT supersede signed BUILD-003 PARTIAL on main tip 0e224e19 (agent 24a1031c\u2026). Authoritative release bind remains docs/v2381/aud-r4-08-v2381-candidate-bind.json. tip_sha stays null; Exact untouched; production NO-GO. Rebound after Phase 10 route fold into v2381 generate chain + cookie WAN/recovery auth.",
   "external_evidence": {
     "schema": "build003_release_evidence_v1",
     "assembler": "scripts/build003_release_evidence.py",
@@ -52,14 +52,14 @@
     "requirements": "requirements-integrations.lock.txt",
     "requirements_sha256": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72",
     "app_py": "generated_upgrade_chain_v2381",
-    "app_py_sha256": "8be4ccc8c4d34057808b4eb1ea0fb730870ffb8da9fd8508f75002c00e7adbe2",
+    "app_py_sha256": "c5b42428b245eb712e4efde42145a4ca125b51877127239e641e44500dbaca03",
     "executor_sha256": "9664cf656ba7fc5de44649cc6731bdd4af7c6f410601f3bd5501d0fc3d456d7e",
-    "release_content_sha256": "d5334d516441cebc099df88b10753baac10d855479e6a21c73b0eda2942f204a",
+    "release_content_sha256": "2224a014e8f4f3e4ce08628eb2ef00b7ed0aed70f918ffa6630911392737fc45",
     "provenance": {
       "kind": "generated_upgrade_chain",
-      "route": "supported chain \u2192 2.37 \u2192 upgrade-infraops-v238.py \u2192 2.38 \u2192 upgrade-infraops-v2381.py \u2192 2.38.1",
+      "route": "supported chain \u2192 2.37 \u2192 upgrade-infraops-v238.py \u2192 2.38 \u2192 upgrade-infraops-v2381.py \u2192 2.38.1 (Phase 10 premium UX routes folded)",
       "upgrade_script": "upgrades/upgrade-infraops-v2381.py",
-      "upgrade_script_sha256": "111cf4c22043bf525a009e77049c74ede5b28230bea438b6f755d8caef2fdafe",
+      "upgrade_script_sha256": "82e46ac9ca315be5ae0e162905476d9861c6496580627c46325216e1571f8bdd",
       "not_exact_f98a2ed9": true,
       "not_source_app_py": true
     }

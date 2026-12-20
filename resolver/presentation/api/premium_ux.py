@@ -215,11 +215,13 @@ def default_pack_factory(
     """
 
     def _factory() -> Mapping[str, Any]:
-        from resolver.application.use_cases.premium_ux_acceptance import (
-            premium_ux_acceptance_pack,
-        )
+        pack_fn = globals().get("premium_ux_acceptance_pack")
+        if not callable(pack_fn):
+            from resolver.application.use_cases.premium_ux_acceptance import (
+                premium_ux_acceptance_pack as pack_fn,
+            )
 
-        return premium_ux_acceptance_pack(
+        return pack_fn(
             repo_root=repo_root,
             hermetic_ci_green=hermetic_ci_green,
         )
@@ -236,13 +238,18 @@ def default_operations_factory(
     """Factory for auth-gated operational compose pack."""
 
     def _factory() -> Mapping[str, Any]:
-        from resolver.application.use_cases.premium_ux_operations import (
-            premium_ux_operations_pack,
-        )
+        import os
 
-        return premium_ux_operations_pack(
+        pack_fn = globals().get("premium_ux_operations_pack")
+        if not callable(pack_fn):
+            from resolver.application.use_cases.premium_ux_operations import (
+                premium_ux_operations_pack as pack_fn,
+            )
+
+        db = database or os.environ.get("INFRAOPS_AGENT_DATABASE") or None
+        return pack_fn(
             providers=providers,
-            database=database,
+            database=db,
             use_default_providers=use_default_providers,
         )
 

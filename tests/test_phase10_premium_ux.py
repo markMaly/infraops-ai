@@ -273,6 +273,36 @@ class AcceptanceHarnessTests(unittest.TestCase):
 
 
 class OperationalComposeTests(unittest.TestCase):
+    def test_twin_platform_claim_is_not_live_without_observed(self):
+        rows = build_operational_screens(
+            providers={
+                "digital_twin": lambda: {
+                    "ok": True,
+                    "claims": [
+                        {
+                            "kind": "confirmed",
+                            "text": "platform ready",
+                            "source": "platform",
+                        }
+                    ],
+                }
+            }
+        )
+        twin = next(r for r in rows if r.screen_id == "digital_twin")
+        self.assertNotEqual(twin.state, "live")
+
+    def test_security_ok_shortcut_is_not_live(self):
+        rows = build_operational_screens(
+            providers={
+                "security_posture": lambda: {
+                    "ok": True,
+                    "selection": {"mode": "hybrid"},
+                }
+            }
+        )
+        sec = next(r for r in rows if r.screen_id == "security_posture")
+        self.assertNotEqual(sec.state, "live")
+
     def test_screens_cover_mandated_ids(self):
         providers = {
             sid: (lambda sid=sid: {"ok": True, "items": [{"id": sid}], "authority": "none"})
@@ -338,7 +368,13 @@ class PresentationApiTests(unittest.TestCase):
             providers={
                 "digital_twin": lambda: {
                     "ok": True,
-                    "claims": [{"kind": "confirmed", "text": "secret topology"}],
+                    "claims": [
+                        {
+                            "kind": "confirmed",
+                            "text": "secret topology",
+                            "source": "digital_twin",
+                        }
+                    ],
                 }
             },
             use_default_providers=False,
@@ -515,7 +551,7 @@ class UiHonestySurfaceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / "runtime.py"
             target.write_text(
-                "import os\nimport json\nclass H:\n    def do_GET(self):\n        if self.path=='/topology':\n            return None\n",
+                "import os\nimport json\nclass Handler:\n    def do_GET(self):\n        if self.path=='/topology':\n            return None\n",
                 encoding="utf-8",
             )
             mod.apply(target)
@@ -524,6 +560,25 @@ class UiHonestySurfaceTests(unittest.TestCase):
             self.assertIn("/api/premium-ux", out)
             self.assertIn("operations_factory", out)
             self.assertIn("premium_ux_default_operations_factory", out)
+
+    def test_generated_v2381_agent_wires_premium_ux_routes(self):
+        import sys
+
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from release_agent_artifact import generate_release_agent_v2381
+
+        agent = generate_release_agent_v2381()["agent"].decode("utf-8")
+        self.assertIn("def premium_ux_http_dispatch(", agent)
+        self.assertIn("premium_ux_default_operations_factory", agent)
+        self.assertIn("/api/premium-ux", agent)
+        self.assertIn("administrator_authorization_required", agent)
+        # Cookie session OR Bearer — WAN/recovery must not stay Bearer-only.
+        self.assertIn("if self.path=='/wan-health':", agent)
+        self.assertIn("if self.path=='/recovery-readiness':", agent)
+        wan_idx = agent.index("if self.path=='/wan-health':")
+        rec_idx = agent.index("if self.path=='/recovery-readiness':")
+        self.assertIn("application_admin_authorized", agent[wan_idx : wan_idx + 700])
+        self.assertIn("application_admin_authorized", agent[rec_idx : rec_idx + 700])
 
 
 if __name__ == "__main__":

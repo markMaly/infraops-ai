@@ -1620,9 +1620,9 @@ async function premiumUxOperationsPage(root){
   hydrate('/digital-twin-brief','digital_twin',p=>({screen_id:'digital_twin',title:'Digital Twin',state:(p?.claims||[]).some(c=>c.kind==='confirmed')?'live':'unknown',summary:p?.ok===false?(p.error||'twin unavailable'):((p?.claims||[]).length?((p.claims||[]).length+' claim(s)'):'Twin brief reachable; no confirmed claims'),source_path:'/digital-twin-brief',error_id:p?.error||p?.error_id||null,sensitive:true})),
   hydrate('/incident-center','incidents',p=>({screen_id:'incidents',title:'Incidents',state:p?.ok===false?'unavailable':((p?.active_incidents||[]).length?'live':'unknown'),summary:p?.ok===false?(p.error||'incidents unavailable'):('Active '+(p?.active_incidents?.length??'—')+' · trusted='+String(p?.counts_trusted??'unknown')),source_path:'/incident-center',error_id:p?.error||null,sensitive:true})),
   hydrate('/capacity-predictions','predictions',p=>{const rows=Array.isArray(p)?p:(p?.forecasts||[]);return{screen_id:'predictions',title:'Predictions',state:p?.enabled===false?'unknown':(rows.length?'live':'unknown'),summary:p?.enabled===false?'Predictions disabled — none invented':(rows.length?rows.length+' forecast(s)':'No enrolled forecasts'),source_path:'/capacity-predictions',error_id:p?.reason||p?.error_id||null,sensitive:true};}),
-  hydrate('/wan-health','network_health',p=>{const rows=Array.isArray(p)?p:(p?.items||[]);return{screen_id:'network_health',title:'Network health',state:rows.length?'live':'unknown',summary:rows.length?rows.length+' WAN probe row(s)':'No enrolled WAN observations',source_path:'/wan-health',sensitive:true};}),
+  hydrate('/wan-health','network_health',p=>{const rows=Array.isArray(p)?p:(p?.items||p?.probes||[]);return{screen_id:'network_health',title:'Network health',state:rows.length?'live':'unknown',summary:rows.length?rows.length+' WAN probe row(s)':'No enrolled WAN observations',source_path:'/wan-health',sensitive:true};}),
   hydrate('/recovery-readiness','backup_status',p=>{const rows=Array.isArray(p)?p:(p?.items||[]);return{screen_id:'backup_status',title:'Backup status',state:rows.length?'live':'unknown',summary:rows.length?rows.length+' recovery check(s) · restore not verified':'No enrolled recovery checks',source_path:'/recovery-readiness',sensitive:true};}),
-  hydrate('/hybrid-ai','security_posture',p=>({screen_id:'security_posture',title:'Security posture',state:p?'live':'unavailable',summary:p?.selection?.mode?('Hybrid mode '+p.selection.mode):'Hybrid AI snapshot advisory only',source_path:'/hybrid-ai',sensitive:true})),
+  hydrate('/hybrid-ai','security_posture',p=>({screen_id:'security_posture',title:'Security posture',state:(p?.health?.status==='ok'||p?.health?.status==='healthy')?'live':(p?'unknown':'unavailable'),summary:p?.selection?.mode?('Hybrid mode '+p.selection.mode+' · health '+(p?.health?.status||'unobserved')):'Hybrid AI snapshot advisory only',source_path:'/hybrid-ai',sensitive:true})),
   hydrate('/infrastructure-simulation','remediation_simulation',p=>({screen_id:'remediation_simulation',title:'Remediation simulation',state:p&&p.ok!==false?'unknown':'unavailable',summary:'Simulation is never physical acceptance · automatic_write='+String(p?.automatic_write===true),source_path:'/infrastructure-simulation',error_id:p?.error||p?.error_id||null,sensitive:true}))
  ]);
 }
@@ -1874,8 +1874,8 @@ async function networkCommandPage(root){
  const wanCard=card('WAN health (live)','Independent enrolled probe series. No automatic failover or route changes.');
  root.append(wanCard);
  try{
-  const rows=await request('/wan-health');
-  const list=Array.isArray(rows)?rows:(rows?.items||[]);
+   const rows=await request('/wan-health');
+  const list=Array.isArray(rows)?rows:(rows?.items||rows?.probes||[]);
   if(!list.length){
    wanCard.append(statusBadge('unknown','unknown'),emptyState('No enrolled WAN observations — not healthy-empty.'));
   }else{
