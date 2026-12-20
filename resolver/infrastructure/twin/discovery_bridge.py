@@ -29,6 +29,7 @@ class DiscoveryBridge:
                     if isinstance(row, Mapping):
                         payload = dict(row)
                         payload.setdefault("observed", stamp)
+                        payload.setdefault("confidence_class", "unknown")
                         rows.append(payload)
                 if rows:
                     return rows

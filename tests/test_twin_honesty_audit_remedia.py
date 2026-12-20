@@ -22,7 +22,9 @@ from resolver.infrastructure.twin.discovery_bridge import DiscoveryBridge
 
 
 class _EdgeTopology:
-    def __init__(self, edges: list[Mapping[str, Any]], nodes: list[str] | None = None) -> None:
+    def __init__(
+        self, edges: list[Mapping[str, Any]], nodes: list[Any] | None = None
+    ) -> None:
         self._edges = edges
         self._nodes = nodes or ["crs328-core", "ccr2004-edge"]
 
@@ -193,7 +195,7 @@ class TwinHonestyAuditRemediaTests(unittest.TestCase):
         )
         rows = bridge.discover(now=1.0)
         self.assertEqual(len(rows), 1)
-        self.assertNotEqual(rows[0].get("confidence_class"), "observed")
+        self.assertEqual(rows[0].get("confidence_class"), "unknown")
 
         from pathlib import Path
 
@@ -216,6 +218,31 @@ class TwinHonestyAuditRemediaTests(unittest.TestCase):
             self.assertNotEqual(state.confidence, "observed")
             self.assertEqual(state.confidence, "unknown")
             self.assertEqual(state.health, "unknown")
+            self.assertIsNone(state.last_observed_at)
+
+    def test_h6_mapping_observed_requires_fresh_last_seen(self):
+        now = 1_000_000.0
+        platform = DigitalTwinPlatform(
+            topology=_EdgeTopology(
+                [],
+                nodes=[
+                    {"id": "node-fresh", "confidence": "observed", "last_seen": now - 10},
+                    {"id": "node-stale", "confidence": "observed", "last_seen": 1.0},
+                    {"id": "node-missing", "confidence": "observed"},
+                ],
+            )
+        )
+        platform.ingest_topology(now=now)
+        fresh = platform.registry.get_by_name("node-fresh")
+        stale = platform.registry.get_by_name("node-stale")
+        missing = platform.registry.get_by_name("node-missing")
+        assert fresh and stale and missing
+        self.assertEqual(fresh.confidence, "observed")
+        self.assertEqual(fresh.last_observed_at, now - 10)
+        self.assertNotEqual(stale.confidence, "observed")
+        self.assertIn(stale.confidence, ("stale", "unknown"))
+        self.assertEqual(missing.confidence, "unknown")
+        self.assertIsNone(missing.last_observed_at)
 
     def test_ih04b_upsert_refuses_healthy_unknown(self):
         reg = UnifiedAssetRegistry()

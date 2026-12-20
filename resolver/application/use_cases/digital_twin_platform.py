@@ -219,6 +219,7 @@ class DigitalTwinPlatform:
                     continue
                 # DT-H6: incomplete topology nodes are not observed-class evidence.
                 node_conf: TwinConfidence = "unknown"
+                last_seen: float | None = None
                 if isinstance(node, Mapping):
                     raw = node.get("confidence") or node.get("confidence_class")
                     if raw is not None and str(raw).strip() in (
@@ -228,11 +229,30 @@ class DigitalTwinPlatform:
                         "unknown",
                     ):
                         node_conf = str(raw).strip()  # type: ignore[assignment]
+                    if node.get("last_seen") is not None:
+                        last_seen = float(node.get("last_seen"))
+                    elif node.get("observed_at") is not None:
+                        last_seen = float(node.get("observed_at"))
+                    elif node.get("observed") is not None:
+                        last_seen = float(node.get("observed"))
+                # Mapping observed/inferred requires independent last_seen age check.
+                if node_conf in ("observed", "inferred"):
+                    if last_seen is None:
+                        node_conf = "unknown"
+                    else:
+                        node_conf = confidence_from_age(
+                            last_seen, now=stamp, base=node_conf
+                        )
+                elif node_conf == "stale" and last_seen is not None:
+                    aged = confidence_from_age(last_seen, now=stamp, base="stale")
+                    if aged == "unknown":
+                        node_conf = "unknown"
+                # Never stamp ingest `now` as node observed_at (especially when unknown).
                 self.registry.ensure_from_catalog(
                     kind="topology_node",
                     name=name,
                     confidence=node_conf,
-                    observed_at=stamp,
+                    observed_at=last_seen,
                     health="unknown",
                     now=stamp,
                 )
