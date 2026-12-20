@@ -2432,6 +2432,12 @@ class SqliteEventBus:
                 db.execute("ROLLBACK")
                 raise
 
+        # EDA-010: refresh every claimed outbox lease before any delivery setup.
+        # Batch claim starts the lease clock; later json/policy work must not be
+        # the first renew. EDA-011 still refuses an already-expired lease.
+        for claimed_row in claimed:
+            self.renew_lease(int(claimed_row[0]), int(claimed_row[6]))
+
         delivered = 0
         retried = 0
         dlq = 0

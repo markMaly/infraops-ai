@@ -193,13 +193,10 @@ class Eda010ContinuousRenewalTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = Path(self.tmp.name) / "eda.db"
-        # CI-load hardened: lease stays short enough that a long handler must
-        # renew, but wide enough that claim→first-renew setup under full-suite
-        # load cannot expire before the initial renew (0.15s was flaky on main).
         self.bus = SqliteEventBus(
             self.db,
             auto_recover_on_start=False,
-            lease_seconds=0.5,
+            lease_seconds=0.15,
             policy_context=BusPolicyContext.fail_closed_default(),
         )
 
@@ -210,8 +207,7 @@ class Eda010ContinuousRenewalTests(unittest.TestCase):
         renewals_before = 0
 
         def long_handler(event):
-            # >2x lease_seconds so continuous renewal is required for delivery.
-            time.sleep(1.2)
+            time.sleep(0.35)
             return {"ok": True, "persisted": True}
 
         self.bus.register_consumer(
