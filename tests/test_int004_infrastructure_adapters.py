@@ -108,6 +108,18 @@ class HonestyClassTests(unittest.TestCase):
         self.assertNotEqual(out["honesty_class"], "observed")
         self.assertEqual(out["honesty_class"], "inferred")
 
+    def test_f_honesty_5d_caller_trusted_labels_not_observed(self):
+        for label in ("bound", "runner", "database"):
+            out = annotate_honesty(
+                {
+                    "status": "ok",
+                    "parsed": {"identity": "x"},
+                    "provenance": label,
+                }
+            )
+            self.assertNotEqual(out["honesty_class"], "observed", label)
+            self.assertEqual(out["honesty_class"], "inferred", label)
+
 
 class InventoryAuditTests(unittest.TestCase):
     def test_mandate_adapters_enrolled(self):

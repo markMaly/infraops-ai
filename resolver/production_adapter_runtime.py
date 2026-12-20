@@ -13,7 +13,7 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
-from .adapter_honesty import annotate_honesty
+from .adapter_honesty import TRUSTED_LIVE_PROVENANCE, annotate_honesty
 from .multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
 from .production_device_adapters import PHYSICAL_RECOVERY_CONTRACTS, physical_recovery_capabilities
 from .rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
@@ -1246,7 +1246,10 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
             inferred = _ctx_provenance()
             if inferred:
                 out["provenance"] = inferred
-        return annotate_honesty(out, now=stamp)
+        established = out.get("provenance")
+        if established not in TRUSTED_LIVE_PROVENANCE:
+            established = None
+        return annotate_honesty(out, now=stamp, collector_established=established)
 
     def _safe(fn):
         try:

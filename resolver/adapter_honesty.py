@@ -23,8 +23,9 @@ INJECTED_PROVENANCE: frozenset[str] = frozenset(
     }
 )
 
-# Observed is allowed only for collector-owned live provenance. Caller-supplied
-# strings such as "opener" are untrusted (F-HONESTY-5c).
+# Observed is allowed only when dispatch/collectors pass collector_established.
+# Payload provenance strings — including bound/runner/database — are never
+# sufficient on a direct annotate_honesty call (F-HONESTY-5c/5d).
 TRUSTED_LIVE_PROVENANCE: frozenset[str] = frozenset(
     {
         "bound",
@@ -95,19 +96,17 @@ def _provenance_value(payload: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _injected_provenance(payload: Mapping[str, Any]) -> bool:
+def _injected_provenance(
+    payload: Mapping[str, Any], *, collector_established: str | None = None
+) -> bool:
+    """True unless the collector/dispatch established trusted live provenance."""
     if payload.get("injected") is True:
         return True
-    value = _provenance_value(payload)
-    if value is None:
-        # Missing provenance is not live observed evidence.
-        return True
-    if value in INJECTED_PROVENANCE:
-        return True
-    if value not in TRUSTED_LIVE_PROVENANCE:
-        # Unknown / caller-claimed strings (e.g. "opener") are untrusted.
-        return True
-    return False
+    established = collector_established if isinstance(collector_established, str) else None
+    if established in TRUSTED_LIVE_PROVENANCE:
+        return False
+    # Caller-supplied payload provenance is never enough for observed (F-HONESTY-5d).
+    return True
 
 
 def classify_honesty(
@@ -173,8 +172,18 @@ def classify_honesty(
     return "unavailable"
 
 
-def annotate_honesty(payload: Mapping[str, Any] | None, *, now: float | None = None) -> dict:
-    """Stamp honesty_class and force-clear write authority flags."""
+def annotate_honesty(
+    payload: Mapping[str, Any] | None,
+    *,
+    now: float | None = None,
+    collector_established: str | None = None,
+) -> dict:
+    """Stamp honesty_class and force-clear write authority flags.
+
+    ``collector_established`` is set only by dispatch/collectors after they
+    themselves established live provenance. Payload ``provenance`` labels are
+    informational and cannot authorize ``observed`` (F-HONESTY-5d).
+    """
     out = dict(payload or {})
     status = out.get("status")
     observed_at = out.get("observed")
@@ -203,7 +212,7 @@ def annotate_honesty(payload: Mapping[str, Any] | None, *, now: float | None = N
         now=now,
         evidence_present=evidence_arg,
         observe_stub=observe_stub,
-        injected=_injected_provenance(out),
+        injected=_injected_provenance(out, collector_established=collector_established),
     )
     # Explicit unavailable statuses always win even if residual keys exist.
     if status in _UNAVAILABLE_STATUSES:
