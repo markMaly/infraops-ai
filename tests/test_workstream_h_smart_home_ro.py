@@ -37,6 +37,7 @@ from resolver.infrastructure.adapters.smarthome.zyxel_network_observe import (
     seed_zyxel_wifi_sqlite,
 )
 from resolver.intelligent_discovery import smart_home_actuation_blocked
+from resolver.zyxel_wifi import zyxel_wifi_request
 
 
 class FibaroRealObserveTests(unittest.TestCase):
@@ -78,6 +79,39 @@ class FibaroRealObserveTests(unittest.TestCase):
         adapter = FibaroHealthObserveAdapter(None, include_scaffold_families=False)
         self.assertEqual(adapter.list_devices(), ())
 
+    def test_battery_sensor_id_attaches_or_surfaces(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "fibaro.db")
+            now = time.time()
+            seed_fibaro_health_sqlite(db, device="hc3-home", observed=now)
+            adapter = FibaroHealthObserveAdapter(
+                db,
+                include_scaffold_families=False,
+                battery_snapshot=lambda *_a, **_k: {
+                    "devices": [
+                        {
+                            "device": "sensor-hall",
+                            "kind": "fibaro_sensor",
+                            "battery_percent": 12.0,
+                            "status": "low",
+                            "observed": now,
+                        }
+                    ]
+                },
+            )
+            rows = {r.device_id: r for r in adapter.list_devices(now=now)}
+            self.assertIn("sensor-hall", rows)
+            self.assertEqual(rows["sensor-hall"].battery_percent, 12.0)
+            self.assertEqual(rows["hc3-home"].battery_percent, 12.0)
+
+    def test_honesty_without_db_does_not_claim_enrolled(self):
+        network = ZyxelNetworkObserveAdapter(None)
+        devices = FibaroHealthObserveAdapter(None, include_scaffold_families=False)
+        snap = Phase9SmartHomeObserve(devices, network).snapshot()
+        fibaro = next(f for f in snap["families"] if f["family"] == "fibaro")
+        self.assertEqual(fibaro["availability"], "unavailable")
+        self.assertFalse(fibaro["live_adapter"])
+
 
 class NetworkAndDependencyTests(unittest.TestCase):
     def test_zyxel_wifi_and_dependency_correlation(self):
@@ -108,6 +142,78 @@ class NetworkAndDependencyTests(unittest.TestCase):
             snap = svc.snapshot(now=now)
             self.assertTrue(snap["smart_home_actuation_blocked"])
             self.assertTrue(snap["zwave_issues"] == [] or isinstance(snap["zwave_issues"], list))
+
+    def test_production_offline_ap_shape_not_online(self):
+        adapter = ZyxelNetworkObserveAdapter(
+            wifi_snapshot=lambda **_k: {
+                "sites": [
+                    {
+                        "device": "ap-living",
+                        "site_id": "home",
+                        "collection_ok": True,
+                        "unknown_ap_status": False,
+                        "freshness": "fresh",
+                        "access_points": [{"dev_id": "ap1", "status": "OFFLINE"}],
+                        "detections": [
+                            {"kind": "access_point_outage", "ap_id": "ap1", "evidence": "OFFLINE"}
+                        ],
+                    }
+                ]
+            }
+        )
+        wifi = adapter.wifi_snapshot()
+        self.assertNotEqual(wifi["ap-living"]["status"], "ONLINE")
+        self.assertEqual(wifi["ap-living"]["status"], "DOWN")
+        devices = FibaroHealthObserveAdapter(None, include_scaffold_families=False)
+        svc = Phase9SmartHomeObserve(devices, adapter)
+        signals = svc.correlate_dependencies(
+            [
+                {
+                    "site": "home",
+                    "device": "fibaro-living",
+                    "depends_on": "ap-living",
+                    "recovery_contract": "fibaro_health",
+                }
+            ]
+        )
+        self.assertEqual(signals[0].cause_kind, "wireless_ap_unavailable")
+        self.assertNotEqual(signals[0].cause_kind, "unknown")
+
+    def test_zyxel_transport_rejects_non_read_methods(self):
+        spec = {"endpoint": "https://api.nebula.zyxel.com"}
+        profile = {"endpoint": "https://api.nebula.zyxel.com", "api_key": "k"}
+        path = "/v1/nebula/site1/online-status"
+        for method in ("PUT", "PATCH", "DELETE", "POST"):
+            with self.assertRaises(ValueError):
+                zyxel_wifi_request(spec, profile, path, method=method)
+        with self.assertRaises(ValueError):
+            zyxel_wifi_request(
+                spec,
+                profile,
+                "/v1/nebula/site1/wlan-settings",
+                body=["x"],
+                method="POST",
+            )
+
+    def test_diagnostics_fail_closed_on_write_flags(self):
+        devices = FibaroHealthObserveAdapter(None, include_scaffold_families=False)
+        network = ZyxelNetworkObserveAdapter(None)
+        svc = Phase9SmartHomeObserve(
+            devices,
+            network,
+            fibaro_diagnostics=lambda **_k: {
+                "zwave_issues": [{"id": 1}],
+                "physical_writes": True,
+                "actuation_blocked": False,
+                "authority": "admin",
+            },
+        )
+        diag = svc.diagnostics()
+        self.assertEqual(diag["reason"], "fibaro_diagnostics_untrusted")
+        self.assertFalse(diag["physical_writes"])
+        self.assertTrue(diag["actuation_blocked"])
+        self.assertEqual(diag["authority"], "none")
+        self.assertEqual(diag["zwave_issues"], [])
 
 
 class GrafanaJiraIncidentTests(unittest.TestCase):
@@ -159,6 +265,25 @@ class GrafanaJiraIncidentTests(unittest.TestCase):
         out = jira.observe()
         self.assertFalse(out["available"])
         self.assertFalse(out["lifecycle_writes"])
+
+    def test_grafana_stale_probe_ok_not_healthy_zeros(self):
+        grafana = GrafanaIntegrationProbeAdapter(
+            health=lambda **kwargs: {
+                "ok": False,
+                "status": "stale",
+                "probe_ok": True,
+                "grafana_reachable": True,
+                "stale": True,
+            }
+        )
+        probe = grafana.probe()
+        self.assertFalse(probe["available"])
+        feed = ResolverCasesIncidentFeed(None)
+        svc = Phase9IncidentIntelligence(feed, grafana)
+        honesty = svc.grafana_honesty()
+        self.assertFalse(honesty.available)
+        self.assertNotEqual(honesty.health, "healthy")
+        self.assertIsNone(honesty.incident_count)
 
 
 class WiringTests(unittest.TestCase):

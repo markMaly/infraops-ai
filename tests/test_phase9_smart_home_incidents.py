@@ -210,7 +210,11 @@ class SmartHomeContractTests(unittest.TestCase):
             )
 
     def test_family_honesty_matrix(self):
-        rows = family_honesty_matrix()
+        missing = {r.family: r for r in family_honesty_matrix()}
+        self.assertFalse(missing["fibaro"].live_adapter)
+        self.assertEqual(missing["fibaro"].adapter_status, "unavailable")
+        self.assertEqual(missing["fibaro"].availability, "unavailable")
+        rows = family_honesty_matrix(fibaro_enrolled=True, fibaro_live=True)
         by_family = {r.family: r for r in rows}
         self.assertTrue(by_family["fibaro"].live_adapter)
         self.assertEqual(by_family["fibaro"].adapter_status, "observe_adapter")

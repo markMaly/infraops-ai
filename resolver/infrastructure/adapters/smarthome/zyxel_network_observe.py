@@ -12,6 +12,39 @@ from typing import Any, Callable, Mapping
 
 SnapshotFn = Callable[..., Mapping[str, Any]]
 
+_AP_ONLINE = frozenset(("ONLINE", "UP", "OK"))
+_AP_OFFLINE = frozenset(("OFFLINE", "DOWN", "UNREACHABLE", "DISCONNECTED"))
+
+
+def _project_site_status(site: Mapping[str, Any]) -> str:
+    """Project AP status from production snapshot shape. Never infer ONLINE from collection_ok."""
+    if site.get("freshness") == "stale" or site.get("historical_only") is True:
+        return "DOWN"
+    detections = site.get("detections") if isinstance(site.get("detections"), list) else []
+    if any(isinstance(d, Mapping) and d.get("kind") == "access_point_outage" for d in detections):
+        return "DOWN"
+    aps = site.get("access_points") if isinstance(site.get("access_points"), list) else []
+    statuses = [
+        str(ap.get("status") or "").strip().upper()
+        for ap in aps
+        if isinstance(ap, Mapping)
+    ]
+    if statuses:
+        if any(s in _AP_OFFLINE for s in statuses):
+            return "DOWN"
+        if all(s in _AP_ONLINE for s in statuses):
+            return "ONLINE"
+        return "UNKNOWN"
+    explicit = site.get("ap_status") or site.get("status")
+    if isinstance(explicit, str) and explicit.strip():
+        token = explicit.strip().upper()
+        if token in _AP_ONLINE:
+            return "ONLINE"
+        if token in _AP_OFFLINE:
+            return "DOWN"
+        return "UNKNOWN"
+    return "UNKNOWN"
+
 
 class ZyxelNetworkObserveAdapter:
     """NetworkObserveStubPort over zyxel_wifi_snapshot."""
@@ -50,15 +83,7 @@ class ZyxelNetworkObserveAdapter:
             device = str(site.get("device") or site.get("site_id") or "").strip()
             if not device:
                 continue
-            # Prefer explicit AP status fields; fall back to collection_ok honesty.
-            status = site.get("ap_status") or site.get("status")
-            if status is None:
-                if site.get("freshness") == "stale" or site.get("historical_only") is True:
-                    status = "DOWN"
-                elif site.get("collection_ok") is True and site.get("unknown_ap_status") is not True:
-                    status = "ONLINE"
-                else:
-                    status = "DOWN"
+            status = _project_site_status(site)
             out[device] = {
                 "status": str(status),
                 "observed": site.get("observed"),

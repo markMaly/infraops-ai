@@ -127,7 +127,7 @@ class Phase9IncidentIntelligence:
     def grafana_honesty(self, *, now: float | None = None) -> GrafanaIncidentHonesty:
         probe = self._grafana.probe(now=now)
         count = None
-        if probe.get("available") or probe.get("ok") or probe.get("probe_ok"):
+        if probe.get("available") is True and probe.get("ok") is not False:
             try:
                 count = len(list(self._feed.list_open_incidents(now=now)))
             except Exception:

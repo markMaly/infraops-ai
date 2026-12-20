@@ -27,25 +27,41 @@ def grafana_honesty_from_probe(
             evidence_class="unavailable",
         )
 
-    available = bool(probe.get("available") or probe.get("ok") or probe.get("probe_ok"))
-    auth_ok = probe.get("auth_ok")
-    if probe.get("status") in ("down", "unavailable") or probe.get("health") in (
+    unavailable_status = {
         "down",
         "unavailable",
-    ):
+        "unreachable",
+        "stale",
+        "degraded",
+        "unknown",
+        "integration_unavailable",
+        "auth_failed",
+    }
+    status = str(probe.get("status") or "").strip().lower()
+    health_in = str(probe.get("health") or "").strip().lower()
+    # Never OR probe_ok over explicit down/stale/degraded.
+    if probe.get("available") is True:
+        available = True
+    elif probe.get("available") is False:
         available = False
-    if auth_ok is False:
+    else:
+        available = probe.get("ok") is True
+    if status in unavailable_status or health_in in unavailable_status:
+        available = False
+    if probe.get("stale") is True:
+        available = False
+    if probe.get("auth_ok") is False:
         available = False
 
     if not available:
-        health = "down" if probe.get("reachable") is False or probe.get("status") == "down" else "unavailable"
+        health = "down" if probe.get("reachable") is False or status == "down" else "unavailable"
         return GrafanaIncidentHonesty(
             id=new_grafana_honesty_id(),
             health=health,  # type: ignore[arg-type]
             available=False,
-            # Never fabricate healthy zeros when Grafana is down.
+            # Never fabricate healthy zeros when Grafana is down/stale.
             incident_count=None if incident_count == 0 else incident_count,
-            reason=str(probe.get("reason") or "grafana_unavailable"),
+            reason=str(probe.get("reason") or status or "grafana_unavailable"),
             observed_at=now,
             evidence_class="unavailable",
         )
@@ -53,9 +69,10 @@ def grafana_honesty_from_probe(
     count = incident_count
     if count is None and type(probe.get("incident_count")) is int:
         count = int(probe["incident_count"])
+    # AUD-RC-11: zero alerts are visibility, not infra healthy.
     return GrafanaIncidentHonesty(
         id=new_grafana_honesty_id(),
-        health="healthy" if (count or 0) == 0 else "degraded",
+        health="degraded",
         available=True,
         incident_count=count if count is not None else 0,
         reason="grafana_reachable",

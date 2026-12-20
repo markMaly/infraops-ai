@@ -278,16 +278,27 @@ class SmartHomeFamilyHonesty:
             raise ValueError("scaffold_family_cannot_claim_live_adapter")
 
 
-def family_honesty_matrix() -> tuple[SmartHomeFamilyHonesty, ...]:
-    """Static honesty matrix — Fibaro observe adapter; others scaffold."""
-    rows: list[SmartHomeFamilyHonesty] = [
-        SmartHomeFamilyHonesty(
+def family_honesty_matrix(
+    *,
+    fibaro_enrolled: bool = False,
+    fibaro_live: bool = False,
+) -> tuple[SmartHomeFamilyHonesty, ...]:
+    """Honesty matrix — Fibaro enrolled/live only with DB evidence; others scaffold."""
+    if fibaro_enrolled:
+        fibaro = SmartHomeFamilyHonesty(
             family="fibaro",
             adapter_status="observe_adapter",
             availability="enrolled",
-            live_adapter=True,
+            live_adapter=bool(fibaro_live),
         )
-    ]
+    else:
+        fibaro = SmartHomeFamilyHonesty(
+            family="fibaro",
+            adapter_status="unavailable",
+            availability="unavailable",
+            live_adapter=False,
+        )
+    rows: list[SmartHomeFamilyHonesty] = [fibaro]
     for family in sorted(SCAFFOLD_FAMILIES - {"philips_hue"}):
         rows.append(
             SmartHomeFamilyHonesty(

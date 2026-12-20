@@ -51,6 +51,7 @@ def correlate_or_unknown(
 
         ap_status = str(ap.get("status") or "").upper()
         if ap and ap_status and ap_status not in ("ONLINE", "UP", "OK"):
+            # OFFLINE/DOWN/UNKNOWN with AP evidence is a cause, never unknown-success.
             cause_kind = "wireless_ap_unavailable"
             evidence_ids.append(f"wifi:{depends}")
             open_independent = False

@@ -57,22 +57,38 @@ class GrafanaIntegrationProbeAdapter:
                 "authority": "none",
             }
 
-        # Normalize to honesty contract used by grafana_honesty_from_probe.
-        available = bool(
-            result.get("available")
-            or result.get("ok")
-            or result.get("probe_ok")
-            or result.get("grafana_reachable")
-        )
-        if result.get("status") in ("down", "unavailable", "unreachable"):
+        # Normalize to honesty contract. probe_ok never resurrects stale/down.
+        unavailable_status = {
+            "down",
+            "unavailable",
+            "unreachable",
+            "stale",
+            "degraded",
+            "unknown",
+            "integration_unavailable",
+            "auth_failed",
+        }
+        status = str(result.get("status") or result.get("health") or "").strip().lower()
+        available = result.get("available")
+        if available is None:
+            available = result.get("ok") is True
+        else:
+            available = available is True
+        if status in unavailable_status:
+            available = False
+        if result.get("stale") is True:
             available = False
         if result.get("auth_ok") is False:
             available = False
+        if result.get("ok") is False and status not in ("", "ok"):
+            available = False
         out = dict(result)
-        out.setdefault("available", available)
-        out.setdefault("ok", available)
-        out.setdefault("probe_ok", result.get("probe_ok", available))
-        out.setdefault("reachable", available)
+        out["available"] = available
+        out["ok"] = bool(available and result.get("ok") is not False)
+        out.setdefault("probe_ok", result.get("probe_ok", False))
+        out.setdefault("reachable", result.get("reachable", result.get("grafana_reachable", available)))
         out.setdefault("authority", "none")
         out.setdefault("physical_writes", False)
+        if not available:
+            out["ok"] = False
         return out

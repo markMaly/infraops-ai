@@ -52,8 +52,21 @@ class Phase9SmartHomeObserve:
         if self._fibaro_diagnostics is None and hasattr(devices, "fibaro_resource_diagnostics"):
             self._fibaro_diagnostics = devices.fibaro_resource_diagnostics  # type: ignore[assignment]
 
-    def family_honesty(self) -> Sequence[SmartHomeFamilyHonesty]:
-        return family_honesty_matrix()
+    def family_honesty(self, *, now: float | None = None) -> Sequence[SmartHomeFamilyHonesty]:
+        enrolled = False
+        live = False
+        try:
+            rows = list(self._devices.list_devices(now=now))
+        except Exception:
+            rows = []
+        for row in rows:
+            if getattr(row, "family", None) != "fibaro":
+                continue
+            if getattr(row, "availability", None) in ("enrolled", "observed"):
+                enrolled = True
+            if getattr(row, "live_adapter", False) is True:
+                live = True
+        return family_honesty_matrix(fibaro_enrolled=enrolled, fibaro_live=live)
 
     def observe_devices(self, *, now: float | None = None) -> Sequence[SmartHomeDeviceSnapshot]:
         rows = list(self._devices.list_devices(now=now))
@@ -126,21 +139,46 @@ class Phase9SmartHomeObserve:
 
     def diagnostics(self, *, now: float | None = None) -> Mapping[str, Any]:
         """Z-Wave availability + automation (Quick App) failures from Fibaro RO."""
+        closed = {
+            "zwave_issues": [],
+            "automation_failures": [],
+            "reason": "fibaro_diagnostics_unavailable",
+            "authority": "none",
+            "physical_writes": False,
+            "actuation_blocked": True,
+            "invented_data": False,
+        }
         if self._fibaro_diagnostics is None:
-            return {
-                "zwave_issues": [],
-                "automation_failures": [],
-                "reason": "fibaro_diagnostics_unavailable",
-                "authority": "none",
-                "physical_writes": False,
-                "actuation_blocked": True,
-                "invented_data": False,
-            }
-        return dict(self._fibaro_diagnostics(now=now))
+            return dict(closed)
+        try:
+            raw = self._fibaro_diagnostics(now=now)
+        except Exception:
+            closed["reason"] = "fibaro_diagnostics_failed"
+            return dict(closed)
+        if not isinstance(raw, Mapping):
+            closed["reason"] = "fibaro_diagnostics_invalid"
+            return dict(closed)
+        # Fail closed: injected write/authority flags never pass the use-case boundary.
+        if (
+            raw.get("physical_writes") is True
+            or raw.get("automatic_write") is True
+            or raw.get("actuation_blocked") is False
+            or raw.get("authority") not in (None, "none")
+        ):
+            closed["reason"] = "fibaro_diagnostics_untrusted"
+            return dict(closed)
+        out = dict(raw)
+        out["authority"] = "none"
+        out["physical_writes"] = False
+        out["actuation_blocked"] = True
+        out.setdefault("zwave_issues", [])
+        out.setdefault("automation_failures", [])
+        out.setdefault("invented_data", False)
+        return out
 
     def snapshot(self, *, now: float | None = None) -> dict[str, Any]:
         devices = self.observe_devices(now=now)
-        honesty = self.family_honesty()
+        honesty = self.family_honesty(now=now)
         diag = self.diagnostics(now=now)
         return {
             "ok": True,

@@ -93,29 +93,85 @@ def _controller_to_snapshot(
     )
 
 
+def _battery_percent(row: Mapping[str, Any]) -> float | None:
+    pct = row.get("percent")
+    if pct is None:
+        pct = row.get("battery_percent")
+    if pct is None and isinstance(row.get("battery"), Mapping):
+        pct = row["battery"].get("percent")
+    try:
+        return float(pct) if pct is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _battery_index(battery_snap: Mapping[str, Any] | None) -> dict[str, float | None]:
+    """Index by sensor id and by enrolled controller/HC3 resource map."""
     out: dict[str, float | None] = {}
     if not isinstance(battery_snap, Mapping):
         return out
     devices = battery_snap.get("devices")
     if not isinstance(devices, list):
         return out
+    controller_levels: dict[str, list[float]] = {}
     for row in devices:
         if not isinstance(row, Mapping):
             continue
         device = str(row.get("device") or "").strip()
         if not device:
             continue
-        pct = row.get("percent")
-        if pct is None:
-            pct = row.get("battery_percent")
-        if pct is None and isinstance(row.get("battery"), Mapping):
-            pct = row["battery"].get("percent")
-        try:
-            out[device] = float(pct) if pct is not None else None
-        except (TypeError, ValueError):
-            out[device] = None
+        pct = _battery_percent(row)
+        out[device] = pct
+        for key in ("controller", "hc3", "parent", "gateway"):
+            parent = str(row.get(key) or "").strip()
+            if parent and pct is not None:
+                controller_levels.setdefault(parent, []).append(pct)
+        # Sensor-id rows without a controller map still stay keyed by sensor id.
+    for parent, levels in controller_levels.items():
+        if parent not in out and levels:
+            out[parent] = min(levels)
     return out
+
+
+def _sensor_battery_rows(
+    battery_snap: Mapping[str, Any] | None,
+    *,
+    now: float,
+) -> list[SmartHomeDeviceSnapshot]:
+    """Surface fibaro_sensor battery rows as observe devices (honest sensor ids)."""
+    rows: list[SmartHomeDeviceSnapshot] = []
+    if not isinstance(battery_snap, Mapping):
+        return rows
+    devices = battery_snap.get("devices")
+    if not isinstance(devices, list):
+        return rows
+    for row in devices:
+        if not isinstance(row, Mapping):
+            continue
+        kind = str(row.get("kind") or "")
+        device = str(row.get("device") or "").strip()
+        if not device:
+            continue
+        if kind and kind not in ("fibaro_sensor", "fibaro"):
+            continue
+        pct = _battery_percent(row)
+        status = str(row.get("status") or ("observed" if pct is not None else "unavailable"))
+        rows.append(
+            SmartHomeDeviceSnapshot(
+                id=new_device_snapshot_id(),
+                family="fibaro",
+                device_id=device,
+                status=status if status else "unavailable",
+                availability="enrolled" if pct is not None else "unavailable",
+                adapter_status="observe_adapter" if pct is not None else "unavailable",
+                battery_percent=pct,
+                observed_at=float(row.get("observed") or now),
+                evidence_class="observed" if pct is not None else "unavailable",
+                live_adapter=True,
+                actuation_blocked=True,
+            )
+        )
+    return rows
 
 
 class FibaroHealthObserveAdapter:
@@ -161,17 +217,48 @@ class FibaroHealthObserveAdapter:
         stamp = now if now is not None else time.time()
         health = self._load_health(now=stamp)
         controllers = health.get("controllers") if isinstance(health, Mapping) else None
-        battery_idx = _battery_index(self._load_battery(now=stamp))
+        battery_snap = self._load_battery(now=stamp)
+        battery_idx = _battery_index(battery_snap)
         rows: list[SmartHomeDeviceSnapshot] = []
+        controller_ids: list[str] = []
         if isinstance(controllers, list) and controllers:
             for ctrl in controllers:
                 if isinstance(ctrl, Mapping):
-                    rows.append(
-                        _controller_to_snapshot(ctrl, battery_by_device=battery_idx, now=stamp)
-                    )
+                    snap = _controller_to_snapshot(ctrl, battery_by_device=battery_idx, now=stamp)
+                    rows.append(snap)
+                    controller_ids.append(snap.device_id)
         elif self._include_scaffold:
             # Honest empty: no enrollment / no table — do not invent Fibaro online.
             pass
+
+        # Attach unmatched fibaro_sensor batteries to the sole HC3, else emit sensor rows.
+        sensor_rows = _sensor_battery_rows(battery_snap, now=stamp)
+        attached_ids = {r.device_id for r in rows}
+        unmatched = [r for r in sensor_rows if r.device_id not in attached_ids]
+        if unmatched and len(controller_ids) == 1:
+            hc3 = controller_ids[0]
+            levels = [r.battery_percent for r in unmatched if r.battery_percent is not None]
+            if levels:
+                for i, row in enumerate(rows):
+                    if row.device_id == hc3 and row.battery_percent is None:
+                        rows[i] = SmartHomeDeviceSnapshot(
+                            id=row.id,
+                            family=row.family,
+                            device_id=row.device_id,
+                            status=row.status,
+                            availability=row.availability,
+                            adapter_status=row.adapter_status,
+                            battery_percent=min(levels),
+                            observed_at=row.observed_at,
+                            evidence_class=row.evidence_class,
+                            live_adapter=row.live_adapter,
+                            actuation_blocked=True,
+                            failure=row.failure,
+                        )
+                        break
+        for sensor in unmatched:
+            if sensor.device_id not in {r.device_id for r in rows}:
+                rows.append(sensor)
 
         # Non-Fibaro families remain scaffold/unavailable (catalog honesty).
         if self._include_scaffold:
