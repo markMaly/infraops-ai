@@ -143,19 +143,25 @@ def verify_actions_run(
     name = str(data.get("name") or "")
     if expect_workflow and name and name != expect_workflow:
         return False, "github_actions_workflow_mismatch", {}
+    # Bind to the independently fetched Actions head SHA (PR head on
+    # pull_request). Do not treat OIDC/GITHUB_SHA merge-ref as the source.
     head = str(data.get("head_sha") or "")
-    if expect_sha and head and head != expect_sha:
-        # pull_request runs use merge SHA as GITHUB_SHA; head_sha is PR head.
-        event_sha = str(((data.get("head_commit") or {}).get("id")) or "")
-        if expect_sha not in {head, event_sha}:
+    if expect_sha:
+        if not head:
+            return False, "github_actions_head_sha_missing", data
+        if head != expect_sha:
+            return False, "github_actions_sha_mismatch", {"head_sha": head}
+        event = str(data.get("event") or "")
+        if event == "pull_request":
             prs = data.get("pull_requests") or []
             pr_heads = {
                 str(((pr or {}).get("head") or {}).get("sha") or "")
                 for pr in prs
                 if isinstance(pr, dict)
             }
-            if expect_sha not in pr_heads:
-                return False, "github_actions_sha_mismatch", {"head_sha": head}
+            # Empty pull_requests is allowed only when head_sha already matched.
+            if pr_heads and expect_sha not in pr_heads:
+                return False, "github_actions_pr_head_mismatch", {"pr_heads": sorted(pr_heads)}
     return True, "ok", data
 
 
@@ -185,7 +191,9 @@ def bind_ci_workflow_identity(
             "workflow": workflow or env_identity.get("workflow"),
             "run_id": run_id,
             "run_attempt": str(claims.get("run_attempt") or env_identity.get("run_attempt") or ""),
-            "sha": sha or env_identity.get("sha"),
+            "sha": str(run.get("head_sha") or sha or env_identity.get("sha") or ""),
+            "actions_head_sha": str(run.get("head_sha") or ""),
+            "actions_event": str(run.get("event") or ""),
             "ref": str(claims.get("ref") or env_identity.get("ref") or ""),
             "actor": str(claims.get("actor") or env_identity.get("actor") or ""),
             "job_workflow_ref": claims.get("job_workflow_ref"),

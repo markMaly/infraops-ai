@@ -302,6 +302,7 @@ def verify_workflow_identity(
     identity: dict[str, Any],
     *,
     require_ci: bool = False,
+    expect_source_sha: str | None = None,
 ) -> tuple[bool, str]:
     if not isinstance(identity, dict):
         return False, "workflow_identity_missing"
@@ -340,14 +341,22 @@ def verify_workflow_identity(
         # Signed claim strings are not proof — re-query GitHub Actions.
         from github_oidc_identity import verify_actions_run
 
-        ok_run, run_reason, _ = verify_actions_run(
+        # Compare the live Actions run to the bound provenance source SHA
+        # (PR head). Never use OIDC/GITHUB_SHA merge-ref as the expected SHA.
+        source = str(expect_source_sha or "")
+        if not source or not _HEX40.fullmatch(source):
+            return False, "workflow_identity_source_sha_required"
+        ok_run, run_reason, run = verify_actions_run(
             repository=repo,
             run_id=run_id,
             expect_workflow=workflow,
-            expect_sha=str(identity.get("sha") or "") or None,
+            expect_sha=source,
         )
         if not ok_run:
             return False, f"workflow_identity_reproof_failed:{run_reason}"
+        api_head = str((run or {}).get("head_sha") or "")
+        if api_head != source:
+            return False, "workflow_identity_reproof_failed:github_actions_sha_mismatch"
     else:
         # Local/unit assemblies may omit CI env; still reject wrong repo if set.
         if repo and repo not in _TRUSTED_REPOSITORIES:
@@ -531,12 +540,16 @@ def verify_document(
     if not ok:
         return False, reason
 
+    source = str(doc.get("source_sha") or "")
     identity = doc.get("workflow_identity") if isinstance(doc.get("workflow_identity"), dict) else {}
-    ok, reason = verify_workflow_identity(identity, require_ci=require_ci_identity)
+    ok, reason = verify_workflow_identity(
+        identity,
+        require_ci=require_ci_identity,
+        expect_source_sha=source if require_ci_identity else None,
+    )
     if not ok:
         return False, reason
 
-    source = str(doc.get("source_sha") or "")
     if not _HEX40.fullmatch(source):
         return False, "source_sha_invalid"
     if expect_source_sha and source != expect_source_sha:
@@ -857,7 +870,11 @@ def assemble_from_evidence_dir(
         except Exception as exc:
             raise SystemExit(f"workflow_identity_independent_bind_failed:{exc}") from exc
     # Local assemble: allow missing CI; CI assemble should set require_ci_identity.
-    id_ok, id_reason = verify_workflow_identity(identity, require_ci=require_ci_identity)
+    id_ok, id_reason = verify_workflow_identity(
+        identity,
+        require_ci=require_ci_identity,
+        expect_source_sha=source if require_ci_identity else None,
+    )
 
     remount_ok = bool(image_id) and (
         bool((remount.get("docker") or {}).get("built"))

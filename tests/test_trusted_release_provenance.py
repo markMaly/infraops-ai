@@ -25,7 +25,7 @@ class TrustedReleaseProvenanceTests(unittest.TestCase):
         cls.Ed25519PrivateKey = Ed25519PrivateKey
         cls._api_patch = patch(
             "github_oidc_identity.verify_actions_run",
-            return_value=(True, "ok", {"id": "42", "name": "Resolver tests"}),
+            return_value=(True, "ok", {"id": "42", "name": "Resolver tests", "head_sha": "a" * 40}),
         )
         cls._api_patch.start()
 

@@ -98,6 +98,38 @@ class GithubOidcAndCiMatrixTests(unittest.TestCase):
             oidc.verify_oidc_jwt(token, jwks=jwks, now=now)
         self.assertEqual(str(ctx.exception), "github_oidc_audience_mismatch")
 
+    def test_pr_reproof_uses_actions_head_not_merge_sha(self):
+        from unittest.mock import patch
+
+        pr_head = "b" * 40
+        merge_sha = "c" * 40
+        run = {
+            "id": 99,
+            "name": "Resolver tests",
+            "event": "pull_request",
+            "head_sha": pr_head,
+            "repository": {"full_name": oidc.REPOSITORY},
+            "pull_requests": [{"head": {"sha": pr_head}}],
+        }
+        with patch.object(oidc, "_http_json", return_value=run):
+            ok, reason, _ = oidc.verify_actions_run(
+                repository=oidc.REPOSITORY,
+                run_id="99",
+                expect_workflow="Resolver tests",
+                expect_sha=pr_head,
+                token="fixture-token",
+            )
+            self.assertTrue(ok, reason)
+            bad, bad_reason, _ = oidc.verify_actions_run(
+                repository=oidc.REPOSITORY,
+                run_id="99",
+                expect_workflow="Resolver tests",
+                expect_sha=merge_sha,
+                token="fixture-token",
+            )
+            self.assertFalse(bad)
+            self.assertEqual(bad_reason, "github_actions_sha_mismatch")
+
     def test_incomplete_checks_are_not_pass(self):
         matrix = collect_ci_matrix.matrix_from_conclusions(
             {"prod-equivalent-accept": "success", "extended": "in_progress"},
