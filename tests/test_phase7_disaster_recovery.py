@@ -912,6 +912,82 @@ class Phase7Int005TransactionalOutboxTests(unittest.TestCase):
         self.assertTrue(pending_ids.issubset(bus_ids))
         self.assertIs(wired._event_bus, bus)
 
+    def test_real_bus_crash_after_publish_before_mark_is_idempotent(self):
+        from resolver.bootstrap.phase2_wiring import event_bus_factory, event_store_factory
+
+        self.svc.record_hashed_backup(
+            artifact_id="art_eda_crash",
+            source_label="agent.sqlite",
+            content=b"eda-crash",
+            manifest=b"{}",
+            now=1_700_001_290.0,
+        )
+        pending_ids = {e["event_id"] for e in self.svc.drain_pending_events()}
+        self.assertGreaterEqual(len(pending_ids), 2)
+        bus = event_bus_factory(
+            self.db, event_store=event_store_factory(self.db), worker_id="eda-crash"
+        )
+        with self.assertRaisesRegex(RuntimeError, "injected_crash_after_publish_before_mark"):
+            self.store.publish_pending_to_bus(bus, _fail_after_publish_before_mark=True)
+        with closing(sqlite3.connect(self.db)) as db:
+            persisted = {
+                row[0]
+                for row in db.execute("SELECT event_id FROM infra_events").fetchall()
+            }
+        self.assertTrue(pending_ids & persisted)
+        recovered = self.store.recover_expired_leases(now=time.time() + 120.0)
+        self.assertGreaterEqual(recovered, 1)
+        result = self.store.publish_pending_to_bus(bus)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["published"], len(pending_ids))
+        self.assertEqual(self.store.outbox_status_counts().get("published"), len(pending_ids))
+        self.assertNotIn("dlq", self.store.outbox_status_counts())
+        with closing(sqlite3.connect(self.db)) as db:
+            for event_id in pending_ids:
+                n = db.execute(
+                    "SELECT COUNT(*) FROM infra_events WHERE event_id=?",
+                    (event_id,),
+                ).fetchone()[0]
+                self.assertEqual(n, 1)
+
+    def test_dr_events_do_not_stick_bus_outbox_in_retry(self):
+        from resolver.bootstrap.phase2_wiring import (
+            drain_disaster_recovery_outbox,
+            event_bus_factory,
+            event_store_factory,
+            register_standard_consumers,
+        )
+
+        self.svc.record_hashed_backup(
+            artifact_id="art_eda_filter",
+            source_label="agent.sqlite",
+            content=b"eda-filter",
+            manifest=b"{}",
+            now=1_700_001_295.0,
+        )
+        pending_ids = {e["event_id"] for e in self.svc.drain_pending_events()}
+        bus = event_bus_factory(
+            self.db, event_store=event_store_factory(self.db), worker_id="eda-filter"
+        )
+        register_standard_consumers(bus)
+        drain = drain_disaster_recovery_outbox(
+            disaster_recovery_store=self.store,
+            event_bus=bus,
+        )
+        self.assertTrue(drain["ok"])
+        dispatched = bus.drain_outbox()
+        self.assertGreaterEqual(int(dispatched.get("delivered") or 0), len(pending_ids))
+        with closing(sqlite3.connect(self.db)) as db:
+            rows = db.execute(
+                "SELECT event_id, status, last_error FROM bus_outbox"
+            ).fetchall()
+        by_id = {row[0]: (row[1], row[2]) for row in rows}
+        for event_id in pending_ids:
+            self.assertIn(event_id, by_id)
+            status, last_error = by_id[event_id]
+            self.assertNotEqual(status, "retry", msg=f"{event_id} stuck retry: {last_error}")
+            self.assertNotIn("filter_miss", str(last_error or ""))
+
     def test_isolated_restore_rehearsal_stages_and_removes(self):
         content = b"sqlite-fixture-bytes"
         digest = sha256_hex(content)

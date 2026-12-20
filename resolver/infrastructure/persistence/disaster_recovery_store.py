@@ -849,6 +849,91 @@ class SqliteDisasterRecoveryStore:
         for outbox_id, _event_id, fence, _body, _attempts in claimed:
             self.renew_lease(outbox_id, fence)
 
+    def _bus_sqlite_paths(self, bus: Any) -> list[str]:
+        paths: list[str] = []
+        for attr in ("bus_path", "path"):
+            raw = getattr(bus, attr, None)
+            if raw:
+                paths.append(str(raw))
+        store = getattr(bus, "store", None)
+        store_path = getattr(store, "path", None) if store is not None else None
+        if store_path:
+            paths.append(str(store_path))
+        paths.append(self.database)
+        out: list[str] = []
+        seen: set[str] = set()
+        for path in paths:
+            if path not in seen:
+                seen.add(path)
+                out.append(path)
+        return out
+
+    def _event_already_on_bus(self, bus: Any, event_id: str) -> bool:
+        """True when the sole EDA bus already persisted this event_id."""
+        eid = str(event_id or "").strip()
+        if not eid:
+            return False
+        for path in self._bus_sqlite_paths(bus):
+            try:
+                with closing(sqlite3.connect(path)) as db:
+                    for table in ("infra_events", "bus_outbox"):
+                        try:
+                            row = db.execute(
+                                f"SELECT 1 FROM {table} WHERE event_id=? LIMIT 1",
+                                (eid,),
+                            ).fetchone()
+                        except sqlite3.Error:
+                            continue
+                        if row is not None:
+                            return True
+            except sqlite3.Error:
+                continue
+        return False
+
+    def _duplicate_event_id_error(self, exc: BaseException) -> bool:
+        text = str(exc).lower()
+        return "unique" in text and "event_id" in text
+
+    def _publish_or_ack_existing(
+        self,
+        bus: Any,
+        event: Mapping[str, Any],
+        *,
+        claimed: Sequence[tuple[int, str, int, str, int]],
+        outbox_id: int,
+        fencing_token: int,
+        event_id: str,
+    ) -> Any:
+        """Publish, or ack success when the event is already on the sole bus."""
+        if self._event_already_on_bus(bus, event_id):
+            return {
+                "ok": True,
+                "status": "already_on_bus",
+                "published": True,
+                "idempotent": True,
+                "event_id": event_id,
+            }
+        try:
+            return self._publish_holding_lease(
+                bus,
+                event,
+                claimed=claimed,
+                outbox_id=outbox_id,
+                fencing_token=fencing_token,
+            )
+        except Exception as exc:
+            if self._duplicate_event_id_error(exc) and self._event_already_on_bus(
+                bus, event_id
+            ):
+                return {
+                    "ok": True,
+                    "status": "already_on_bus",
+                    "published": True,
+                    "idempotent": True,
+                    "event_id": event_id,
+                }
+            raise
+
     def _publish_holding_lease(
         self,
         bus: Any,
@@ -924,12 +1009,13 @@ class SqliteDisasterRecoveryStore:
                 inflight = [row for row in inflight if row[0] != outbox_id]
                 continue
             try:
-                result = self._publish_holding_lease(
+                result = self._publish_or_ack_existing(
                     bus,
                     event,
                     claimed=inflight,
                     outbox_id=outbox_id,
                     fencing_token=fence,
+                    event_id=event_id,
                 )
             except Exception:
                 outcome = self._fail_claimed(
