@@ -45,6 +45,54 @@ from resolver.hidden_problem_detection import detect_hidden_problems
 from resolver.mikrotik_config_drift_recovery import evaluate_config_drift
 from resolver.site_architecture import site_architecture_enrollment
 
+_ALLOWED_EVIDENCE = frozenset(
+    ("synthetic", "hermetic", "observed", "enrolled", "unavailable", "policy", "unknown")
+)
+_INVENTED_TRUE = frozenset(("true", "1", "yes", "y"))
+
+
+def _invented_flag(value: Any) -> bool:
+    if value is True:
+        return True
+    if isinstance(value, str) and value.strip().lower() in _INVENTED_TRUE:
+        return True
+    if value in (1,):
+        return True
+    return False
+
+
+def _observation_provenance(row: Mapping[str, Any]) -> str | None:
+    """Require explicit enrolled/observed provenance — unflagged rows are not observed."""
+    if row.get("enrolled") is True:
+        return "enrolled"
+    if row.get("observed") is True:
+        return "observed"
+    evidence = row.get("evidence_class")
+    if evidence in ("observed", "enrolled"):
+        return str(evidence)
+    return None
+
+
+def _payload_has_observed_evidence(payload: Mapping[str, Any] | None) -> bool:
+    data = payload or {}
+    if data.get("observed") is True or data.get("evidence") is True:
+        return True
+    ids = data.get("evidence_ids")
+    if isinstance(ids, (list, tuple)) and any(str(x).strip() for x in ids):
+        return True
+    return False
+
+
+def _require_project_evidence_class(
+    raw: Any, payload: Mapping[str, Any] | None
+) -> str:
+    value = str(raw or "hermetic")
+    if value not in _ALLOWED_EVIDENCE:
+        raise ValueError("evidence_class_invalid")
+    if value == "observed" and not _payload_has_observed_evidence(payload):
+        raise ValueError("observed_evidence_required")
+    return value
+
 
 class NetworkIntelligenceService:
     """Application service for Phase 5 network slices + INT-002 integration."""
@@ -123,20 +171,23 @@ class NetworkIntelligenceService:
             )
 
         nodes: list[NetworkNode] = []
-        links: list[NetworkLink] = []
+        pending_links: list[tuple[str, str, str, str, str]] = []
         for row in observations:
             if not isinstance(row, Mapping):
                 continue
-            if row.get("invented_data") is True:
-                # Invent-refuse: skip fabricated rows entirely.
+            if _invented_flag(row.get("invented_data")):
+                # Invent-refuse: skip fabricated rows, including string "true".
                 continue
             identity = row.get("identity") or row.get("device_id") or row.get("id")
             if not identity:
                 continue
+            evidence = _observation_provenance(row)
+            if evidence is None:
+                # Unflagged / ghost identities are not accepted as observed.
+                continue
             status = str(row.get("status") or "unknown").lower()
-            evidence = "unavailable" if status in {"unavailable", "missing", "unknown"} else "observed"
-            if row.get("enrolled") is True:
-                evidence = "enrolled"
+            if status in {"unavailable", "missing", "unknown"}:
+                evidence = "unavailable"
             site_id = row.get("site_id")
             if site_id is not None:
                 site_id = str(site_id).strip().lower()
@@ -160,19 +211,35 @@ class NetworkIntelligenceService:
             src = row.get("link_source")
             dst = row.get("link_target")
             if src and dst and src != dst:
-                try:
-                    links.append(
-                        NetworkLink(
-                            source=str(src),
-                            target=str(dst),
-                            link_type=str(row.get("link_type") or "unknown"),
-                            status=str(row.get("link_status") or "unknown"),
-                            evidence_class=evidence,  # type: ignore[arg-type]
-                            invented_data=False,
-                        )
+                pending_links.append(
+                    (
+                        str(src),
+                        str(dst),
+                        str(row.get("link_type") or "unknown"),
+                        str(row.get("link_status") or "unknown"),
+                        evidence,
                     )
-                except ValueError:
-                    continue
+                )
+
+        observed_ids = {n.identity for n in nodes}
+        links: list[NetworkLink] = []
+        for src, dst, link_type, link_status, evidence in pending_links:
+            if src not in observed_ids or dst not in observed_ids:
+                # Dangling endpoints are refused — never invent the missing node.
+                continue
+            try:
+                links.append(
+                    NetworkLink(
+                        source=src,
+                        target=dst,
+                        link_type=link_type,
+                        status=link_status,
+                        evidence_class=evidence,  # type: ignore[arg-type]
+                        invented_data=False,
+                    )
+                )
+            except ValueError:
+                continue
 
         if missing and not nodes:
             status = "unavailable"
@@ -196,12 +263,21 @@ class NetworkIntelligenceService:
             reason=reason,
             observed_at=stamp,
         )
+        node_ids = tuple(sorted(n.identity for n in result.nodes))
+        link_ids = tuple(sorted(f"{lnk.source}->{lnk.target}" for lnk in result.links))
+        compose_evidence = (
+            "unavailable"
+            if status == "unavailable"
+            else "observed"
+            if any(n.evidence_class in {"observed", "enrolled"} for n in result.nodes)
+            else "unknown"
+        )
         self._project_event(
             type="network.topology_compose",
             source="network_intelligence",
             subject="topology",
             observed_at=stamp,
-            evidence_class="unavailable" if status == "unavailable" else "observed",
+            evidence_class=compose_evidence,
             payload={
                 "status": result.status,
                 "site_count": len(result.sites),
@@ -210,7 +286,19 @@ class NetworkIntelligenceService:
                 "missing_sites": list(result.missing_sites),
                 "invented_data": False,
                 "authority": "none",
+                "observed": compose_evidence == "observed",
+                "evidence_ids": list(node_ids),
             },
+            idempotency_key=(
+                "network.topology_compose:"
+                + ",".join(result.sites)
+                + ":"
+                + ",".join(node_ids)
+                + ":"
+                + ",".join(link_ids)
+                + ":"
+                + result.status
+            ),
         )
         return result
 
@@ -615,20 +703,30 @@ class NetworkIntelligenceService:
             etype = str(raw.get("type") or "")
             if etype not in NETWORK_EVENT_TYPES:
                 continue
+            payload = dict(raw.get("payload") or {})
+            try:
+                evidence_class = _require_project_evidence_class(
+                    raw.get("evidence_class") or "hermetic", payload
+                )
+            except ValueError:
+                # Fail closed: invalid or unattested observed claims are not stored.
+                continue
             event = infrastructure_event(
                 type=etype,
                 source=str(raw.get("source") or "network_intelligence"),
                 subject=str(raw.get("subject") or "network"),
                 observed_at=float(raw.get("observed_at") or stamp),
-                evidence_class=raw.get("evidence_class") or "hermetic",  # type: ignore[arg-type]
+                evidence_class=evidence_class,  # type: ignore[arg-type]
                 authority="none",
-                payload=dict(raw.get("payload") or {}),
+                payload=payload,
                 idempotency_key=raw.get("idempotency_key"),
             )
             result = self._store.append(event)
-            if result.get("appended") or result.get("status") in {"appended", "duplicate"}:
+            if result.get("appended"):
                 appended += 1
                 self._projected += 1
+            elif result.get("status") == "duplicate":
+                appended += 1
 
         rebuilt = 0
         for event in self._store.iter_since(sequence=0):
@@ -705,11 +803,14 @@ class NetworkIntelligenceService:
         observed_at: float,
         evidence_class: str,
         payload: Mapping[str, Any],
+        idempotency_key: str | None = None,
     ) -> None:
         if self._store is None:
             return
         if type not in NETWORK_EVENT_TYPES:
             raise ValueError("network_event_type_unsupported")
+        if evidence_class not in _ALLOWED_EVIDENCE:
+            raise ValueError("evidence_class_invalid")
         event = infrastructure_event(
             type=type,
             source=source,
@@ -718,9 +819,11 @@ class NetworkIntelligenceService:
             evidence_class=evidence_class,  # type: ignore[arg-type]
             authority="none",
             payload=dict(payload),
+            idempotency_key=idempotency_key,
         )
-        self._store.append(event)
-        self._projected += 1
+        result = self._store.append(event)
+        if result.get("appended"):
+            self._projected += 1
 
 
 def network_feature_honesty() -> Mapping[str, str]:

@@ -43,6 +43,13 @@ def wire_network_intelligence(
     )
 
 
+def _package_file_present(*parts: str) -> bool:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    return (root.joinpath(*parts)).is_file()
+
+
 def network_wiring_status(
     *,
     twin_graph: Any | None = None,
@@ -54,9 +61,15 @@ def network_wiring_status(
         twin_graph_contract_satisfied,
     )
 
+    twin_pkg = _package_file_present("resolver", "domain", "twin", "graph.py")
+    memory_pkg = _package_file_present(
+        "resolver", "infrastructure", "persistence", "memory_store.py"
+    )
     twin_ok = twin_graph_contract_satisfied(twin_graph)
     memory_ok = memory_store_contract_satisfied(memory_store)
     return {
+        "twin_package_present": twin_pkg,
+        "memory_package_present": memory_pkg,
         "twin_wired": twin_ok,
         "memory_wired": memory_ok,
         "twin_status": "wired" if twin_ok else "unavailable",

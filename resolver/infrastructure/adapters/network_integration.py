@@ -418,31 +418,42 @@ class EvidenceTwinNetworkAdapter:
             self._graph = graph
         else:
             self._graph = TwinDependencyGraphView(graph, registry)
+        self._query_readiness: dict[str, str] = {}
 
     def _cycle_blocked(self) -> bool:
         return self._graph.has_cycle()
+
+    def _record_query(self, surface: str, readiness: str) -> None:
+        self._query_readiness[surface] = readiness
 
     def path_loss_context(
         self, *, wan_path: str, now: float | None = None
     ) -> WanPathLossResult:
         stamp = _stamp(now)
         if self._cycle_blocked():
-            return _unavailable_path_loss(
+            result = _unavailable_path_loss(
                 wan_path=wan_path, reason="twin_graph_cycle", now=stamp
             )
+            self._record_query("twin_path_loss_sim", result.readiness)
+            return result
         origin = self._graph.resolve_asset(wan_path)
         if origin is None or not self._graph.has_node(origin):
-            return _unavailable_path_loss(
+            result = _unavailable_path_loss(
                 wan_path=wan_path, reason="wan_path_not_in_twin_graph", now=stamp
             )
+            self._record_query("twin_path_loss_sim", result.readiness)
+            return result
         try:
             affected = tuple(sorted(self._graph.descendants(origin)))
             depth = self._graph.cascading_depth(origin)
         except ValueError as exc:
             reason = "twin_graph_cycle" if "cycle" in str(exc) else "twin_graph_query_failed"
-            return _unavailable_path_loss(wan_path=wan_path, reason=reason, now=stamp)
+            result = _unavailable_path_loss(wan_path=wan_path, reason=reason, now=stamp)
+            self._record_query("twin_path_loss_sim", result.readiness)
+            return result
         risk = _risk_for(len(affected), depth, known=True)
         readiness = "ready" if len(affected) > 1 or depth > 0 else "partial"
+        self._record_query("twin_path_loss_sim", readiness)
         return WanPathLossResult(
             wan_path=wan_path,
             origin_asset_id=origin,
@@ -462,22 +473,29 @@ class EvidenceTwinNetworkAdapter:
     ) -> CrossDeviceCascadeResult:
         stamp = _stamp(now)
         if self._cycle_blocked():
-            return _unavailable_cascade(
+            result = _unavailable_cascade(
                 origin=origin, reason="twin_graph_cycle", now=stamp
             )
+            self._record_query("twin_cascade_wan_context", result.readiness)
+            return result
         asset = self._graph.resolve_asset(origin)
         if asset is None or not self._graph.has_node(asset):
-            return _unavailable_cascade(
+            result = _unavailable_cascade(
                 origin=origin, reason="origin_not_in_twin_graph", now=stamp
             )
+            self._record_query("twin_cascade_wan_context", result.readiness)
+            return result
         try:
             affected = tuple(sorted(self._graph.descendants(asset)))
             depth = self._graph.cascading_depth(asset)
         except ValueError as exc:
             reason = "twin_graph_cycle" if "cycle" in str(exc) else "twin_graph_query_failed"
-            return _unavailable_cascade(origin=origin, reason=reason, now=stamp)
+            result = _unavailable_cascade(origin=origin, reason=reason, now=stamp)
+            self._record_query("twin_cascade_wan_context", result.readiness)
+            return result
         risk = _risk_for(len(affected), depth, known=True)
         readiness = "ready" if len(affected) > 1 else "partial"
+        self._record_query("twin_cascade_wan_context", readiness)
         return CrossDeviceCascadeResult(
             origin=origin,
             origin_asset_id=asset,
@@ -502,7 +520,7 @@ class EvidenceTwinNetworkAdapter:
     ) -> NetworkDependencyRcaResult:
         stamp = _stamp(now)
         if self._cycle_blocked():
-            return NetworkDependencyRcaResult(
+            result = NetworkDependencyRcaResult(
                 incident_id=incident_id,
                 symptom_asset_ids=(),
                 hypotheses=(),
@@ -510,13 +528,15 @@ class EvidenceTwinNetworkAdapter:
                 reason="twin_graph_cycle",
                 observed_at=stamp,
             )
+            self._record_query("network_dependency_rca", result.readiness)
+            return result
         symptoms: list[str] = []
         for raw in symptom_asset_ids:
             resolved = self._graph.resolve_asset(str(raw)) or str(raw).strip()
             if resolved and self._graph.has_node(resolved):
                 symptoms.append(resolved)
         if not symptoms:
-            return NetworkDependencyRcaResult(
+            result = NetworkDependencyRcaResult(
                 incident_id=incident_id,
                 symptom_asset_ids=(),
                 hypotheses=(),
@@ -524,6 +544,8 @@ class EvidenceTwinNetworkAdapter:
                 reason="symptoms_not_in_twin_graph",
                 observed_at=stamp,
             )
+            self._record_query("network_dependency_rca", result.readiness)
+            return result
 
         unhealthy = {
             self._graph.resolve_asset(str(u)) or str(u)
@@ -578,6 +600,7 @@ class EvidenceTwinNetworkAdapter:
                 )
 
         readiness = "ready" if shared_upstream else "partial"
+        self._record_query("network_dependency_rca", readiness)
         return NetworkDependencyRcaResult(
             incident_id=incident_id,
             symptom_asset_ids=tuple(symptoms),
@@ -587,34 +610,51 @@ class EvidenceTwinNetworkAdapter:
             observed_at=stamp,
         )
 
+    def _surface_row(
+        self, surface: str, *, stamp: float, graph_readiness: str, graph_reason: str
+    ) -> DependencySurfaceStatus:
+        queried = self._query_readiness.get(surface)
+        if graph_readiness == "unavailable":
+            readiness, reason = graph_readiness, graph_reason
+        elif queried is None:
+            readiness, reason = "partial", "twin_query_evidence_required"
+        else:
+            readiness, reason = queried, "twin_query_evidence"
+        return DependencySurfaceStatus(
+            surface=surface,
+            readiness=readiness,  # type: ignore[arg-type]
+            reason=reason,
+            observed_at=stamp,
+        )
+
     def surface_status(self, *, now: float | None = None) -> tuple[DependencySurfaceStatus, ...]:
         stamp = _stamp(now)
         if self._cycle_blocked():
-            readiness, reason = "unavailable", "twin_graph_cycle"
+            graph_readiness, graph_reason = "unavailable", "twin_graph_cycle"
         elif not self._graph.node_ids():
-            readiness, reason = "unavailable", "twin_graph_empty"
+            graph_readiness, graph_reason = "unavailable", "twin_graph_empty"
         elif self._graph.edge_count() <= 0:
-            readiness, reason = "partial", "twin_graph_nodes_without_edges"
+            graph_readiness, graph_reason = "partial", "twin_graph_nodes_without_edges"
         else:
-            readiness, reason = "ready", "twin_graph_contract_satisfied"
+            graph_readiness, graph_reason = "partial", "twin_graph_wired"
         return (
-            DependencySurfaceStatus(
-                surface="twin_path_loss_sim",
-                readiness=readiness,  # type: ignore[arg-type]
-                reason=reason,
-                observed_at=stamp,
+            self._surface_row(
+                "twin_path_loss_sim",
+                stamp=stamp,
+                graph_readiness=graph_readiness,
+                graph_reason=graph_reason,
             ),
-            DependencySurfaceStatus(
-                surface="twin_cascade_wan_context",
-                readiness=readiness,  # type: ignore[arg-type]
-                reason=reason,
-                observed_at=stamp,
+            self._surface_row(
+                "twin_cascade_wan_context",
+                stamp=stamp,
+                graph_readiness=graph_readiness,
+                graph_reason=graph_reason,
             ),
-            DependencySurfaceStatus(
-                surface="network_dependency_rca",
-                readiness=readiness,  # type: ignore[arg-type]
-                reason=reason,
-                observed_at=stamp,
+            self._surface_row(
+                "network_dependency_rca",
+                stamp=stamp,
+                graph_readiness=graph_readiness,
+                graph_reason=graph_reason,
             ),
         )
 
@@ -645,6 +685,7 @@ class EvidenceMemoryNetworkAdapter:
         self._probe_correlation_keys = tuple(
             str(x) for x in (probe_correlation_keys or ()) if str(x).strip()
         )
+        self._query_readiness: dict[str, str] = {}
 
     def drift_recurrence(
         self, *, device: str, property_id: str, now: float | None = None
@@ -670,6 +711,7 @@ class EvidenceMemoryNetworkAdapter:
                 corr.append(dict(row))
         support = len(incidents) + len(corr)
         if support == 0:
+            self._query_readiness["memory_drift_recurrence"] = "unavailable"
             return DriftRecurrenceResult(
                 device=device,
                 property_id=property_id,
@@ -680,12 +722,14 @@ class EvidenceMemoryNetworkAdapter:
                 observed_at=stamp,
             )
         occurrences = tuple(incidents) + tuple({"source": "correlation", **dict(c)} for c in corr)
+        readiness = "ready" if incidents or len(corr) >= 1 else "partial"
+        self._query_readiness["memory_drift_recurrence"] = readiness
         return DriftRecurrenceResult(
             device=device,
             property_id=property_id,
             occurrences=occurrences,
             support_count=support,
-            readiness="ready" if incidents or len(corr) >= 1 else "partial",
+            readiness=readiness,  # type: ignore[arg-type]
             reason="",
             observed_at=stamp,
         )
@@ -696,6 +740,7 @@ class EvidenceMemoryNetworkAdapter:
         stamp = _stamp(now)
         incidents = [dict(r) for r in self._facts.list_by_fingerprint(fingerprint)]
         if not incidents:
+            self._query_readiness["memory_wan_incident_retrieve"] = "unavailable"
             return HistoricalWanIncidentsResult(
                 fingerprint=fingerprint,
                 incidents=(),
@@ -712,6 +757,7 @@ class EvidenceMemoryNetworkAdapter:
                 if rca:
                     item["rca"] = rca
             enriched.append(item)
+        self._query_readiness["memory_wan_incident_retrieve"] = "ready"
         return HistoricalWanIncidentsResult(
             fingerprint=fingerprint,
             incidents=tuple(enriched),
@@ -720,38 +766,60 @@ class EvidenceMemoryNetworkAdapter:
             observed_at=stamp,
         )
 
-    def _probe_has_evidence(self) -> bool | None:
-        if not self._probe_fingerprints and not self._probe_correlation_keys:
+    def _wan_probe_evidence(self) -> bool | None:
+        if not self._probe_fingerprints:
             return None
         for fingerprint in self._probe_fingerprints:
             if self._facts.list_by_fingerprint(fingerprint):
                 return True
+        return False
+
+    def _drift_probe_evidence(self) -> bool | None:
+        if not self._probe_correlation_keys:
+            return None
         for key in self._probe_correlation_keys:
             if self._facts.list_correlations(key):
                 return True
+            # Drift fingerprints may be probed via the same correlation key convention.
+            if self._facts.list_by_fingerprint(f"drift:{key}"):
+                return True
         return False
 
-    def surface_status(self, *, now: float | None = None) -> tuple[DependencySurfaceStatus, ...]:
-        stamp = _stamp(now)
-        probed = self._probe_has_evidence()
-        if probed is True:
-            readiness, reason = "ready", "memory_evidence_present"
+    def _memory_surface(
+        self,
+        surface: str,
+        *,
+        stamp: float,
+        probed: bool | None,
+    ) -> DependencySurfaceStatus:
+        queried = self._query_readiness.get(surface)
+        if queried is not None:
+            readiness, reason = queried, "memory_query_evidence"
+        elif probed is True:
+            readiness, reason = "partial", "memory_probe_hit_query_required"
         elif probed is False:
             readiness, reason = "unavailable", "memory_facts_empty"
         else:
             readiness, reason = "partial", "memory_store_wired_retrieve_required"
+        return DependencySurfaceStatus(
+            surface=surface,
+            readiness=readiness,  # type: ignore[arg-type]
+            reason=reason,
+            observed_at=stamp,
+        )
+
+    def surface_status(self, *, now: float | None = None) -> tuple[DependencySurfaceStatus, ...]:
+        stamp = _stamp(now)
         return (
-            DependencySurfaceStatus(
-                surface="memory_drift_recurrence",
-                readiness=readiness,  # type: ignore[arg-type]
-                reason=reason,
-                observed_at=stamp,
+            self._memory_surface(
+                "memory_drift_recurrence",
+                stamp=stamp,
+                probed=self._drift_probe_evidence(),
             ),
-            DependencySurfaceStatus(
-                surface="memory_wan_incident_retrieve",
-                readiness=readiness,  # type: ignore[arg-type]
-                reason=reason,
-                observed_at=stamp,
+            self._memory_surface(
+                "memory_wan_incident_retrieve",
+                stamp=stamp,
+                probed=self._wan_probe_evidence(),
             ),
         )
 
