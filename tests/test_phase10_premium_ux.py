@@ -4,6 +4,7 @@ Hermetic ACCEPTED ≠ Final Acceptance / production GO. Exact/physical NO-GO.
 """
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -503,6 +504,39 @@ class PresentationApiTests(unittest.TestCase):
 
         for prefix in _TWIN_PATH_PREFIXES + _PREMIUM_UX_PATH_PREFIXES:
             self.assertIn(prefix, _ADMIN_PATH_PREFIXES)
+
+    def test_mock_missing_credentials_fail_closed(self):
+        import sys
+        import urllib.error
+        import urllib.request
+
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from ui_mock_server import start_mock_server
+
+        server, base = start_mock_server()
+        try:
+            def _get(path: str):
+                try:
+                    with urllib.request.urlopen(base + path) as resp:
+                        return resp.status, json.loads(resp.read().decode())
+                except urllib.error.HTTPError as exc:
+                    return exc.code, json.loads(exc.read().decode())
+
+            status, body = _get("/api/premium-ux/operations")
+            self.assertEqual(status, 403)
+            self.assertEqual(body.get("error_id"), "administrator_authorization_required")
+            self.assertNotIn("screens", body)
+            status, body = _get("/digital-twin-brief")
+            self.assertEqual(status, 403)
+            self.assertEqual(body.get("error_id"), "administrator_authorization_required")
+            status, body = _get("/incident-center")
+            self.assertEqual(status, 403)
+            # Honesty surface stays reachable without credentials.
+            status, body = _get("/api/premium-ux/status")
+            self.assertEqual(status, 200)
+            self.assertFalse(body.get("production_go"))
+        finally:
+            server.shutdown()
 
 
 class UiHonestySurfaceTests(unittest.TestCase):

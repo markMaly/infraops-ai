@@ -1580,17 +1580,31 @@ async function premiumUxOperationsPage(root){
   const meta=screenMeta.find(x=>x[0]===screen.screen_id);
   if(meta)c.append(button('Open workspace',()=>navigate(meta[3]),'primary'));
  }
+ const authDenied=(msg)=>/401|403|administrator_authorization_required|administrator authorization required|administrator session required|unauthorized|forbidden/i.test(String(msg||''));
+ const lockUnauthorized=()=>{
+  gate.append(statusBadge('unauthorized','warning'),emptyState('Operational compose refused — administrator session required (error_id: administrator_authorization_required). No sensitive rows shown.'));
+  for(const c of Object.values(cards)){
+   c.replaceChildren();
+   c.append(statusBadge('auth_required','warning'),emptyState('Screen locked until authorized.'));
+  }
+ };
  try{
   let ops=null;
   try{ops=await request('/api/premium-ux/operations');}
   catch(e){
    const msg=String(e.message||e);
-   if(/401|403|administrator_authorization|unauthorized|forbidden/i.test(msg)){
-    gate.append(statusBadge('unauthorized','warning'),emptyState('Operational compose refused — administrator session required (error_id: administrator_authorization_required). No sensitive rows shown.'));
-    for(const c of Object.values(cards)){c.append(statusBadge('auth_required','warning'),emptyState('Screen locked until authorized.'));}
+   if(authDenied(msg)){
+    lockUnauthorized();
     return;
    }
-   try{ops=await request('/premium-ux/operations');}catch(__e){throw e;}
+   try{ops=await request('/premium-ux/operations');}
+   catch(e2){
+    if(authDenied(e2.message||e2)||authDenied(msg)){
+     lockUnauthorized();
+     return;
+    }
+    throw e;
+   }
   }
   if(ops?.screens?.length){
    for(const s of ops.screens)paint(s);
@@ -1599,9 +1613,14 @@ async function premiumUxOperationsPage(root){
    gate.append(statusBadge('unavailable','warning'),emptyState('Operations pack returned no screens — not invented as healthy.'));
   }
  }catch(e){
+  if(authDenied(e.message||e)){
+   lockUnauthorized();
+   return;
+  }
   gate.append(statusBadge('unavailable','warning'),emptyState('Operations API unavailable: '+(e.message||e)));
+  return;
  }
- /* Also hydrate from JI endpoints directly (session-auth) for richer honesty. */
+ /* Hydrate JI endpoints only after authorized compose succeeds — never after auth deny. */
  async function hydrate(path,screenId,mapFn){
   const c=cards[screenId];if(!c)return;
   try{

@@ -287,6 +287,12 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
         expect(self.page.locator("#main")).to_contain_text("No sensitive rows shown")
         body = self.page.locator("#main").inner_text()
         self.assertNotIn("TOPOLOGY-SECRET", body)
+        # Fail closed: unauth compose must not hydrate live JI cards.
+        self.assertNotIn("3 claim(s)", body)
+        self.assertNotIn("Active 1", body)
+        self.assertNotIn("1 forecast(s)", body)
+        self.assertNotIn("1 WAN probe", body)
+        self.assertNotIn("1 recovery check", body)
         self._shot("desktop-premiumuxops-unauth")
         self.page.unroute("**/api/premium-ux/operations**")
         self.page.unroute("**/premium-ux/operations**")
