@@ -78,6 +78,8 @@ class ExecutionContext:
     cancel_token: CancelToken = field(default_factory=CancelToken)
     # Injected by the bus — verifies durable claim ownership + live lease.
     _claim_alive: Callable[[], bool] | None = field(default=None, repr=False)
+    # Injected by the bus — verifies durable outbox lease (dispatch path).
+    _outbox_alive: Callable[[], bool] | None = field(default=None, repr=False)
     # Injected by the bus — fenced Unit of Work (EDA-010/021).
     _run_protected: Callable[[UowEffect], Any] | None = field(default=None, repr=False)
     group: str = "default"
@@ -105,7 +107,24 @@ class ExecutionContext:
         self.deadline_box.extend(until)
 
     def cancelled(self) -> bool:
-        return self.cancel_token.is_set()
+        """True when the renew loop cancelled or the durable lease is gone.
+
+        Handlers observe cooperative cancel through this probe. Relying only on
+        the renew-thread token misses expiry when the outbox/consumer lease is
+        already dead in SQLite (EDA-010/011).
+        """
+        if self.cancel_token.is_set():
+            return True
+        # Probe durable expiry only. A completed UoW claim is not a cancel
+        # (EDA-010 post-handler check). ``_claim_alive`` / ``_outbox_alive``
+        # here mean "lease expired or fence lost while still delivering".
+        if self._claim_alive is not None and not self._claim_alive():
+            self.signal_cancel("claim_not_alive")
+            return True
+        if self._outbox_alive is not None and not self._outbox_alive():
+            self.signal_cancel("outbox_lease_expired")
+            return True
+        return False
 
     def signal_cancel(self, reason: str = "lease_renewal_failed") -> None:
         self.cancel_token.set(reason)
@@ -122,11 +141,8 @@ class ExecutionContext:
         truth for lease ownership. A stale static deadline must not cancel a
         handler whose claim lease was renewed.
         """
-        if self.cancel_token.is_set():
+        if self.cancelled():
             raise LeaseCancelledError(self.cancel_reason())
-        if self._claim_alive is not None and not self._claim_alive():
-            self.signal_cancel("claim_not_alive")
-            raise LeaseCancelledError("claim_not_alive")
         # Soft deadline: only after claim probe — if claim is alive but wall
         # deadline drifted, extend rather than false-cancel mid-renew.
         if self.deadline and time.time() > float(self.deadline):
@@ -200,6 +216,7 @@ def make_execution_context(
     deadline: float | None = None,
     lease_seconds: float = 30.0,
     claim_alive: Callable[[], bool] | None = None,
+    outbox_alive: Callable[[], bool] | None = None,
     cancel_token: CancelToken | None = None,
     run_protected: Callable[[UowEffect], Any] | None = None,
     group: str = "default",
@@ -225,6 +242,7 @@ def make_execution_context(
         deadline_box=DeadlineBox(at=initial_deadline),
         cancel_token=cancel_token or CancelToken(),
         _claim_alive=claim_alive,
+        _outbox_alive=outbox_alive,
         _run_protected=run_protected,
         group=str(group or "default"),
         sequence=int(sequence or 0),

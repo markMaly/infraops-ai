@@ -52,9 +52,9 @@
     "requirements": "requirements-integrations.lock.txt",
     "requirements_sha256": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72",
     "app_py": "generated_upgrade_chain_v2381",
-    "app_py_sha256": "f5958ab5e61269e05be1cff223b1ca60bca89f8b583a0636384fdf2f81cbeb83",
-    "executor_sha256": "9664cf656ba7fc5de44649cc6731bdd4af7c6f410601f3bd5501d0fc3d456d7e",
-    "release_content_sha256": "e29ce35e9131959bb96a3c976d1b8b0606c3465bf0c0be92d54282156fe5f3db",
+    "app_py_sha256": "5ba1899b2bd355d6a01d2f81c4f2e75fda04e8e90d3f4508931a80130cbdef8e",
+    "executor_sha256": "41ab43728a1a222170da7f6795396531e3652b5c73e9edf9e5ae8940b56f31aa",
+    "release_content_sha256": "fa928b11f709adb40806dcf2c53b22b2d1e9285d08623c0fc08017208d10a325",
     "provenance": {
       "kind": "generated_upgrade_chain",
       "route": "supported chain \u2192 2.37 \u2192 upgrade-infraops-v238.py \u2192 2.38 \u2192 upgrade-infraops-v2381.py \u2192 2.38.1",
