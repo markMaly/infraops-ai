@@ -521,12 +521,19 @@ def evaluate_security_posture(
     if hybrid_denied:
         reasons.append("hybrid_policy_denied")
 
+    # Live CF enroll / NUC auth are never verified from software-only evidence.
+    # Cap posture at degraded until operator evidence exists (P34-05).
+    reasons.append("live_cf_enroll_not_verified")
+    reasons.append("nuc_auth_not_verified")
+
     if not audit_chain_ok or not privilege.ok:
         posture: Literal["hardened", "degraded", "fail_closed", "unknown"] = "fail_closed"
     elif not auth_ready or hybrid_denied:
         posture = "degraded"
     elif auth_ready and privilege.ok and audit_chain_ok and not hybrid_denied:
-        posture = "hardened"
+        # Software surfaces healthy, but live evidence missing → never claim hardened.
+        posture = "degraded"
+        reasons.append("software_only_posture_capped")
     else:
         posture = "unknown"
         reasons.append("insufficient_evidence")
@@ -538,5 +545,7 @@ def evaluate_security_posture(
         privilege_ok=privilege.ok,
         audit_chain_ok=audit_chain_ok,
         hybrid_policy_ok=not hybrid_denied,
+        live_cf_enroll_verified=False,
+        nuc_auth_verified=False,
         observed_at=stamp,
     )

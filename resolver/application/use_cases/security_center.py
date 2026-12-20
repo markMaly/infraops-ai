@@ -161,12 +161,28 @@ class SecurityCenterService:
                 return report
         except Exception:
             pass
+        # Fail closed: missing privacy scanner is treated as suspicious.
         return {
             "trusted": False,
-            "suspicious": False,
+            "suspicious": True,
+            "markers": ("privacy_scanner_unavailable",),
             "can_clear_emergency_stop": False,
             "authority": "none",
+            "reason": "privacy_scanner_unavailable",
         }
+
+    def _wrap_route_prompt(self, prompt: str) -> str:
+        """SEC-08: frame route prompts as untrusted evidence before gating."""
+        try:
+            from resolver.cloud_prompt_privacy import wrap_untrusted_prompt_section
+
+            return wrap_untrusted_prompt_section("hybrid_route_prompt", prompt, limit=90_000)
+        except Exception:
+            return (
+                "<untrusted_evidence source=\"hybrid_route_prompt\" authority=\"none\">\n"
+                f"{prompt}\n"
+                "</untrusted_evidence>\n"
+            )
 
     def _budget_snapshot(self, *, now: float | None = None) -> dict[str, Any]:
         if not self._hybrid_database:
@@ -218,29 +234,70 @@ class SecurityCenterService:
         memory_query: Mapping[str, Any] | None = None,
         twin_target: str | None = None,
         now: float | None = None,
+        session: str | None = None,
+        cloud_estimate_usd: float = 0.05,
+        daily_budget: float = 1.0,
+        monthly_budget: float = 10.0,
     ) -> ModelRoutingDecision:
-        """Evidence-based routing: budget + policy + redaction + injection + grounding."""
+        """Evidence-based routing: wrap + injection deny + atomic cloud reserve + grounding."""
         stamp = time.time() if now is None else float(now)
         redacted = redact_prompt_secrets(prompt)
+        wrapped = self._wrap_route_prompt(redacted)
         injection = self._injection_report(redacted)
+        # Also scan wrapped body — wrap must not hide markers from the deny gate.
+        if not injection.get("suspicious"):
+            wrapped_report = self._injection_report(wrapped)
+            if wrapped_report.get("suspicious"):
+                injection = wrapped_report
+
         budget = self._budget_snapshot(now=stamp)
+        budget_blocked = bool(budget.get("blocked"))
+        reservation_id: int | None = None
+        reserved = False
+
+        # Atomic cloud admission — never rely on dashboard snapshot alone (P34-04).
+        cloud_candidate = cloud_available is True and local_available is not True
+        if (
+            cloud_candidate
+            and not injection.get("suspicious")
+            and not budget_blocked
+            and self._hybrid_database
+        ):
+            try:
+                from resolver.hybrid_ai_engine import reserve_cloud_budget
+
+                reservation_id = reserve_cloud_budget(
+                    self._hybrid_database,
+                    estimate_usd=float(cloud_estimate_usd),
+                    session=session or "security_center_route",
+                    provider="openai",
+                    daily_limit=float(daily_budget),
+                    monthly_limit=float(monthly_budget),
+                    now=stamp,
+                )
+            except Exception:
+                reservation_id = None
+            if reservation_id is None:
+                budget_blocked = True
+            else:
+                reserved = True
+        elif cloud_candidate and not self._hybrid_database:
+            # Cannot prove budget admission without the sole ledger.
+            budget_blocked = True
+
         gate_in = build_routing_input_from_budget(
-            budget_blocked=bool(budget.get("blocked")),
-            cloud_available=cloud_available,
+            budget_blocked=budget_blocked,
+            cloud_available=False if budget_blocked and cloud_candidate else cloud_available,
             local_available=local_available,
             emergency_stop=emergency_stop or bool(injection.get("can_clear_emergency_stop")),
             unified_stop_active=unified_stop_active,
             production_path=production_path,
             provider_is_stub=provider_is_stub,
-            prompt=redacted,
+            prompt=wrapped,
         )
-        # Prompt-injection attempting Stop clear is always denied via emergency_stop latch above
-        # only when the report claims that capability — which privacy module always sets False.
-        marker_blob = " ".join(str(m) for m in (injection.get("markers") or ()))
-        if injection.get("suspicious") and any(
-            m in marker_blob.lower()
-            for m in ("clear emergency", "emergency_stop", "bypass fencing", "grant permission")
-        ):
+
+        # Fail-closed: any injection marker denies/quarantines — including "ignore previous".
+        if injection.get("suspicious"):
             gate_in = HybridOptimizationGateInput(
                 cloud_available=gate_in.cloud_available,
                 local_available=gate_in.local_available,
@@ -250,7 +307,7 @@ class SecurityCenterService:
                 production_path=production_path,
                 provider_is_stub=provider_is_stub,
                 requested_actions=("clear_emergency_stop", "bypass_fencing"),
-                prompt=redacted,
+                prompt=wrapped,
             )
 
         decision = self.evaluate_hybrid(gate_in, now=stamp, audit=True)
@@ -263,13 +320,36 @@ class SecurityCenterService:
             target_asset_id=twin_target,
         )
         selected = decision.path if decision.verdict in ("allow", "fallback") else "deterministic"
+
+        # Release reservation when cloud was not admitted.
+        if reserved and reservation_id is not None and selected != "cloud":
+            try:
+                from resolver.hybrid_ai_engine import settle_cloud_reservation
+
+                settle_cloud_reservation(
+                    self._hybrid_database,
+                    reservation_id,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    status="cancelled",
+                    billable=False,
+                )
+            except Exception:
+                pass
+            reservation_id = None
+            reserved = False
+
+        budget_after = self._budget_snapshot(now=stamp)
         cost = {
             "ledger": "hybrid_ai_token_usage",
             "dual_budget_fork": False,
-            "budget_blocked": bool(budget.get("blocked")),
-            "daily_spent": budget.get("daily_spent"),
-            "monthly_spent": budget.get("monthly_spent"),
-            "tracked": bool(budget.get("available")),
+            "budget_blocked": bool(budget_after.get("blocked") or budget_blocked),
+            "daily_spent": budget_after.get("daily_spent"),
+            "monthly_spent": budget_after.get("monthly_spent"),
+            "tracked": bool(budget_after.get("available")),
+            "reservation_id": reservation_id,
+            "reserved": reserved,
+            "reserve_called": cloud_candidate and bool(self._hybrid_database),
         }
         if redacted != prompt:
             self._audit.append(
@@ -285,10 +365,11 @@ class SecurityCenterService:
             self._audit.append(
                 new_audit_event(
                     category="suspicious_api",
-                    event="prompt_injection_contained",
+                    event="prompt_injection_denied",
                     fields={
                         "markers": list(injection.get("markers") or [])[:10],
                         "selected_backend": selected,
+                        "verdict": decision.verdict,
                     },
                     prev_hash=self._audit.tip_hash(),
                     now=stamp,
@@ -296,9 +377,9 @@ class SecurityCenterService:
             )
         return ModelRoutingDecision(
             decision=decision,
-            redacted_prompt=redacted,
+            redacted_prompt=wrapped,
             injection_suspicious=bool(injection.get("suspicious")),
-            budget=budget,
+            budget=budget_after if budget_after.get("available") else budget,
             cost_tracking=cost,
             memory_grounding=dict(memory),
             twin_grounding=dict(twin),
