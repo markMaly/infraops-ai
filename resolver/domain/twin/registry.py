@@ -28,6 +28,9 @@ class UnifiedAssetRegistry:
     _by_name: dict[str, str] = field(default_factory=dict)
 
     def upsert_asset(self, state: TwinAssetState) -> TwinAssetState:
+        # IH-04b: healthy requires observed confidence — refuse bypass of ensure_from_catalog.
+        if state.health == "healthy" and state.confidence != "observed":
+            raise ValueError("healthy_requires_observed_confidence")
         asset_id = state.asset.id
         previous = self._assets.get(asset_id)
         self._assets[asset_id] = state

@@ -77,14 +77,14 @@ class DiscoveryBridge:
                         if isinstance(asset, Mapping):
                             payload = dict(asset)
                             payload.setdefault("observed", stamp)
-                            payload.setdefault("confidence_class", "observed")
+                            payload.setdefault("confidence_class", "unknown")
                             rows.append(payload)
                 elif isinstance(inv, list):
                     for asset in inv:
                         if isinstance(asset, Mapping):
                             payload = dict(asset)
                             payload.setdefault("observed", stamp)
-                            payload.setdefault("confidence_class", "observed")
+                            payload.setdefault("confidence_class", "unknown")
                             rows.append(payload)
         except Exception:
             return rows

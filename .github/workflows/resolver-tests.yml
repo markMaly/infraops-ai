@@ -158,6 +158,8 @@ jobs:
           python3 -m unittest \
             tests.test_phase3_digital_twin \
             tests.test_phase3_digital_twin_integration \
+            tests.test_twin_honesty_audit_remedia \
+            tests.test_twin_predictive_int001 \
             -v
       - name: AUD-R4-08 candidate bind matches regenerate digests
         # Gate stays hard: agent/executor/content SHAs must match bind (no tip_sha chore).

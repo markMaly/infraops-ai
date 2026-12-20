@@ -121,7 +121,8 @@ def build_live_dependency_graph(
             parent_id = resolve(str(parent_key))
             if parent_id is None:
                 continue
-            graph.add_edge(parent_id, child_id, confidence="observed")
+            # DT-H4: admin enrollment is not observed-class evidence.
+            graph.add_edge(parent_id, child_id, confidence="inferred")
 
     if include_logical_links:
         for link in registry.links():

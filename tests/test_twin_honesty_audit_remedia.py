@@ -14,8 +14,11 @@ from resolver.application.use_cases.twin_predictive_adapters import (
     TwinPredictiveAdapter,
     assert_no_fabricated_twin_forecast,
 )
+from resolver.domain.contracts.twin import TwinAssetState
+from resolver.domain.twin.graph import build_live_dependency_graph
 from resolver.domain.twin.reconciliation import physical_link_from_neighbor
 from resolver.domain.twin.registry import UnifiedAssetRegistry
+from resolver.infrastructure.twin.discovery_bridge import DiscoveryBridge
 
 
 class _EdgeTopology:
@@ -172,6 +175,72 @@ class TwinHonestyAuditRemediaTests(unittest.TestCase):
         self.assertEqual(observed.confidence, "observed")
         self.assertEqual(observed.health, "healthy")
 
+    def test_h4_enrolled_edges_are_not_observed(self):
+        platform = DigitalTwinPlatform(
+            enrolled_dependencies={"technitium_dns": ["mikrotik_crs328"]}
+        )
+        graph = build_live_dependency_graph(
+            platform.registry, enrolled_dependencies=platform.enrolled_dependencies
+        )
+        self.assertTrue(graph.edge_meta)
+        for conf in graph.edge_meta.values():
+            self.assertNotEqual(conf, "observed")
+            self.assertEqual(conf, "inferred")
+
+    def test_h5_discovery_bridge_missing_confidence_is_unknown(self):
+        bridge = DiscoveryBridge(
+            inventory_fn=lambda: [{"id": "inv-a", "hostname": "inv-a", "status": "enrolled"}]
+        )
+        rows = bridge.discover(now=1.0)
+        self.assertEqual(len(rows), 1)
+        self.assertNotEqual(rows[0].get("confidence_class"), "observed")
+
+        from pathlib import Path
+
+        src = Path(__file__).resolve().parents[1].joinpath(
+            "resolver/infrastructure/twin/discovery_bridge.py"
+        ).read_text()
+        self.assertNotIn('setdefault("confidence_class", "observed")', src)
+        self.assertIn('setdefault("confidence_class", "unknown")', src)
+
+    def test_h6_topology_nodes_not_hardcoded_observed(self):
+        now = time.time()
+        platform = DigitalTwinPlatform(
+            topology=_EdgeTopology([], nodes=["crs328-core", "ccr2004-edge"])
+        )
+        platform.ingest_topology(now=now)
+        for name in ("crs328-core", "ccr2004-edge"):
+            state = platform.registry.get_by_name(name)
+            self.assertIsNotNone(state)
+            assert state is not None
+            self.assertNotEqual(state.confidence, "observed")
+            self.assertEqual(state.confidence, "unknown")
+            self.assertEqual(state.health, "unknown")
+
+    def test_ih04b_upsert_refuses_healthy_unknown(self):
+        reg = UnifiedAssetRegistry()
+        created = reg.ensure_from_catalog(
+            kind="compute",
+            name="host-d",
+            adapter_id="host_d",
+            health="unknown",
+            confidence="unknown",
+        )
+        bad = TwinAssetState(
+            asset=created.asset,
+            adapter_id=created.adapter_id,
+            health="healthy",
+            confidence="unknown",
+            last_observed_at=time.time(),
+        )
+        with self.assertRaises(ValueError) as ctx:
+            reg.upsert_asset(bad)
+        self.assertIn("healthy_requires_observed_confidence", str(ctx.exception))
+        kept = reg.get(created.asset.id)
+        assert kept is not None
+        self.assertNotEqual(kept.health, "healthy")
+
 
 if __name__ == "__main__":
     unittest.main()
+

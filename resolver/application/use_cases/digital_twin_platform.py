@@ -217,10 +217,21 @@ class DigitalTwinPlatform:
                 name = str(node) if not isinstance(node, Mapping) else str(node.get("id") or node.get("name") or "")
                 if not name or name.startswith("unresolved:"):
                     continue
+                # DT-H6: incomplete topology nodes are not observed-class evidence.
+                node_conf: TwinConfidence = "unknown"
+                if isinstance(node, Mapping):
+                    raw = node.get("confidence") or node.get("confidence_class")
+                    if raw is not None and str(raw).strip() in (
+                        "observed",
+                        "inferred",
+                        "stale",
+                        "unknown",
+                    ):
+                        node_conf = str(raw).strip()  # type: ignore[assignment]
                 self.registry.ensure_from_catalog(
                     kind="topology_node",
                     name=name,
-                    confidence="observed",
+                    confidence=node_conf,
                     observed_at=stamp,
                     health="unknown",
                     now=stamp,
