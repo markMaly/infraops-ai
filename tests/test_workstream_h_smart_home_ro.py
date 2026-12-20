@@ -104,6 +104,52 @@ class FibaroRealObserveTests(unittest.TestCase):
             self.assertEqual(rows["sensor-hall"].battery_percent, 12.0)
             self.assertEqual(rows["hc3-home"].battery_percent, 12.0)
 
+    def test_production_adapter_does_not_import_in_memory(self):
+        import ast
+        from pathlib import Path as P
+
+        src = P("resolver/infrastructure/adapters/smarthome/fibaro_observe.py").read_text(
+            encoding="utf-8"
+        )
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                self.assertNotIn("in_memory", node.module)
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertNotIn("in_memory", alias.name)
+        adapter = FibaroHealthObserveAdapter(None, include_scaffold_families=True)
+        rows = adapter.list_devices()
+        self.assertTrue(any(r.availability == "scaffold" for r in rows))
+        self.assertTrue(all(r.actuation_blocked for r in rows))
+
+    def test_stale_and_unavailable_fibaro_not_enrolled_live(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "fibaro.db")
+            now = time.time()
+            seed_fibaro_health_sqlite(
+                db, device="hc3-home", controller="stale", observed=now
+            )
+            adapter = FibaroHealthObserveAdapter(db, include_scaffold_families=False)
+            row = adapter.list_devices(now=now)[0]
+            self.assertEqual(row.status, "stale")
+            self.assertEqual(row.availability, "unavailable")
+            self.assertFalse(row.live_adapter)
+            snap = Phase9SmartHomeObserve(
+                adapter, ZyxelNetworkObserveAdapter(None)
+            ).snapshot(now=now)
+            fibaro = next(f for f in snap["families"] if f["family"] == "fibaro")
+            self.assertEqual(fibaro["availability"], "unavailable")
+            self.assertFalse(fibaro["live_adapter"])
+
+            seed_fibaro_health_sqlite(
+                db, device="hc3-home", controller="unavailable", observed=now
+            )
+            down = FibaroHealthObserveAdapter(db, include_scaffold_families=False)
+            dead = down.list_devices(now=now)[0]
+            self.assertEqual(dead.status, "unavailable")
+            self.assertFalse(dead.live_adapter)
+
     def test_honesty_without_db_does_not_claim_enrolled(self):
         network = ZyxelNetworkObserveAdapter(None)
         devices = FibaroHealthObserveAdapter(None, include_scaffold_families=False)
@@ -325,6 +371,31 @@ class WiringTests(unittest.TestCase):
             out = intel.snapshot(now=now)
             self.assertEqual(out["correlation_owner"].split(".")[-1], "correlate_open_incidents")
             self.assertFalse(out["physical_writes"])
+
+    def test_bootstrap_application_wires_phase9_runtime(self):
+        from resolver.bootstrap.wiring import bootstrap_application
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "wired.db")
+            now = time.time()
+            seed_fibaro_health_sqlite(db, device="hc3-home", observed=now)
+            boot = bootstrap_application(
+                environ={
+                    "INFRAOPS_DEPLOYMENT": "test",
+                    "INFRAOPS_AGENT_DATABASE": db,
+                }
+            )
+            self.assertIsNotNone(boot.phase9_smarthome)
+            self.assertIsNotNone(boot.phase9_incidents)
+            home = boot.phase9_smarthome_snapshot(now=now)
+            self.assertTrue(home["ok"])
+            self.assertFalse(home["physical_writes"])
+            self.assertTrue(home["smart_home_actuation_blocked"])
+            self.assertTrue(any(d["family"] == "fibaro" for d in home["devices"]))
+            intel = boot.phase9_incident_snapshot(now=now)
+            self.assertFalse(intel["physical_writes"])
+            self.assertFalse(intel["jira"]["lifecycle_writes"])
+            self.assertFalse(intel["parallel_correlator"])
 
 
 if __name__ == "__main__":

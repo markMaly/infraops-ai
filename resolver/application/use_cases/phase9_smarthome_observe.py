@@ -62,9 +62,18 @@ class Phase9SmartHomeObserve:
         for row in rows:
             if getattr(row, "family", None) != "fibaro":
                 continue
-            if getattr(row, "availability", None) in ("enrolled", "observed"):
+            status = str(getattr(row, "status", "") or "")
+            availability = getattr(row, "availability", None)
+            # Stale/unavailable observations are not enrollment evidence.
+            if availability in ("enrolled", "observed") and status not in (
+                "stale",
+                "unavailable",
+            ):
                 enrolled = True
-            if getattr(row, "live_adapter", False) is True:
+            if getattr(row, "live_adapter", False) is True and status not in (
+                "stale",
+                "unavailable",
+            ):
                 live = True
         return family_honesty_matrix(fibaro_enrolled=enrolled, fibaro_live=live)
 

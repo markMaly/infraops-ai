@@ -21,6 +21,7 @@ _SENSITIVE_PREFIXES = (
     "/rollback-status",
     "/recovery-eligibility",
     "/recovery-readiness",
+    "/v1/phase9",
 )
 
 _WRAPPED: type | None = None
@@ -119,7 +120,29 @@ def _wrap_handler(base_handler: type) -> type:
             path = self.path.split("?", 1)[0]
             if self._parity_must_authorize(path) and not self._parity_authorized():
                 return self._parity_deny()
+            if path in ("/v1/phase9/smarthome", "/v1/phase9/incidents"):
+                return self._phase9_read(path)
             return super().do_GET()
+
+        def _phase9_read(self, path: str):
+            """Runtime RO observe — composition root, never actuation."""
+            from resolver.bootstrap.wiring import bootstrap_application
+
+            boot = bootstrap_application()
+            if path.endswith("/smarthome"):
+                payload = boot.phase9_smarthome_snapshot()
+            else:
+                payload = boot.phase9_incident_snapshot()
+            body = json.dumps(payload)
+            if hasattr(self, "respond"):
+                return self.respond(200, body)
+            encoded = body.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+            return None
 
         def do_POST(self):  # noqa: N802
             path = self.path.split("?", 1)[0]

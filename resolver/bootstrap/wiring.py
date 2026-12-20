@@ -36,6 +36,43 @@ class ApplicationContainer:
     production_registries_empty: bool
     runtime_ports: Any = None
     event_bus_stack: dict[str, Any] | None = None
+    phase9_smarthome: Any = None
+    phase9_incidents: Any = None
+
+    def phase9_smarthome_snapshot(self, *, now: float | None = None) -> dict[str, Any]:
+        """Runtime read path for Workstream H observe. Never actuates."""
+        svc = self.phase9_smarthome
+        if svc is None:
+            return {
+                "ok": False,
+                "reason": "phase9_smarthome_unwired",
+                "physical_writes": False,
+                "authority": "none",
+                "smart_home_actuation_blocked": True,
+            }
+        snap = dict(svc.snapshot(now=now))
+        snap["physical_writes"] = False
+        snap["authority"] = "none"
+        snap["smart_home_actuation_blocked"] = True
+        return snap
+
+    def phase9_incident_snapshot(self, *, now: float | None = None) -> dict[str, Any]:
+        """Runtime read path for Phase 9 incident intelligence. No Jira writes."""
+        svc = self.phase9_incidents
+        if svc is None:
+            return {
+                "ok": False,
+                "reason": "phase9_incidents_unwired",
+                "physical_writes": False,
+                "authority": "none",
+                "parallel_correlator": False,
+            }
+        snap = dict(svc.snapshot(now=now))
+        snap["physical_writes"] = False
+        snap["authority"] = "none"
+        if isinstance(snap.get("jira"), dict):
+            snap["jira"] = {**snap["jira"], "lifecycle_writes": False}
+        return snap
 
     @property
     def ok(self) -> bool:
@@ -75,6 +112,8 @@ def bootstrap_application(*, environ: Mapping[str, str] | None = None) -> Applic
         raise RuntimeError("production_registries_must_stay_empty")
     runtime_ports = wire_phase2_runtime_ports()
     event_bus_stack = bootstrap_production_event_bus(environ=environ)
+    env = dict(environ) if environ is not None else None
+    phase9_smarthome, phase9_incidents = _wire_phase9_runtime(env)
     return ApplicationContainer(
         config=config,
         freeze=freeze,
@@ -85,4 +124,39 @@ def bootstrap_application(*, environ: Mapping[str, str] | None = None) -> Applic
         production_registries_empty=registries_empty,
         runtime_ports=runtime_ports,
         event_bus_stack=event_bus_stack,
+        phase9_smarthome=phase9_smarthome,
+        phase9_incidents=phase9_incidents,
     )
+
+
+def _phase9_database(environ: Mapping[str, str] | None) -> str | None:
+    src = environ if environ is not None else None
+    if src is None:
+        import os
+
+        src = os.environ
+    for key in ("INFRAOPS_AGENT_DATABASE", "INFRAOPS_AGENT_STOP_DATABASE"):
+        raw = str(src.get(key) or "").strip()
+        if raw:
+            return raw
+    return None
+
+
+def _wire_phase9_runtime(environ: Mapping[str, str] | None):
+    """Compose Workstream H RO services into the application container."""
+    from resolver.bootstrap.phase9_wiring import (
+        build_phase9_incident_intelligence,
+        build_phase9_smarthome_observe,
+    )
+
+    database = _phase9_database(environ)
+    inbox = None
+    if environ is not None:
+        inbox = str(environ.get("INFRAOPS_INCIDENTS_INBOX") or "").strip() or None
+    else:
+        import os
+
+        inbox = str(os.environ.get("INFRAOPS_INCIDENTS_INBOX") or "").strip() or None
+    home = build_phase9_smarthome_observe(database=database)
+    incidents = build_phase9_incident_intelligence(database=database, inbox=inbox)
+    return home, incidents

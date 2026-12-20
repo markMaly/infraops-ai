@@ -20,6 +20,28 @@ from resolver.domain.contracts.smarthome import (
 SnapshotFn = Callable[..., Mapping[str, Any]]
 
 
+def _scaffold_family_row(
+    family: str,
+    device_id: str,
+    *,
+    now: float,
+) -> SmartHomeDeviceSnapshot:
+    """Catalog scaffold row — never invents online/live. Not a test double import."""
+    return SmartHomeDeviceSnapshot(
+        id=new_device_snapshot_id(),
+        family=family,
+        device_id=device_id,
+        status="unavailable",
+        availability="scaffold",
+        adapter_status="scaffold",
+        battery_percent=None,
+        observed_at=now,
+        evidence_class="unavailable",
+        live_adapter=False,
+        actuation_blocked=True,
+    )
+
+
 def _controller_to_snapshot(
     controller: Mapping[str, Any],
     *,
@@ -39,18 +61,19 @@ def _controller_to_snapshot(
         live = True
         failure = None
     elif ctrl == "stale":
+        # Stale snapshot is historical — do not stamp enrolled/live.
         status = "stale"
-        availability = "enrolled"
+        availability = "unavailable"
         adapter_status = "unavailable"
         evidence = "unavailable"
-        live = True
+        live = False
         failure = SmartHomeFailure(code="fibaro_stale", message="fibaro_health_snapshot_stale")
     else:
         status = "unavailable"
         availability = "unavailable"
         adapter_status = "unavailable"
         evidence = "unavailable"
-        live = True  # live adapter substrate exists; observation unavailable
+        live = False
         failure = SmartHomeFailure(
             code="fibaro_unavailable",
             message=f"controller_{ctrl}",
@@ -167,7 +190,7 @@ def _sensor_battery_rows(
                 battery_percent=pct,
                 observed_at=float(row.get("observed") or now),
                 evidence_class="observed" if pct is not None else "unavailable",
-                live_adapter=True,
+                live_adapter=pct is not None,
                 actuation_blocked=True,
             )
         )
@@ -260,17 +283,13 @@ class FibaroHealthObserveAdapter:
             if sensor.device_id not in {r.device_id for r in rows}:
                 rows.append(sensor)
 
-        # Non-Fibaro families remain scaffold/unavailable (catalog honesty).
+        # Non-Fibaro families remain scaffold/unavailable. Production adapter
+        # must not import test-only in_memory doubles.
         if self._include_scaffold:
             from resolver.domain.contracts.smarthome import SCAFFOLD_FAMILIES
-            from resolver.infrastructure.adapters.smarthome.in_memory import (
-                scaffold_family_double,
-            )
 
             for family in sorted(SCAFFOLD_FAMILIES - {"philips_hue"}):
-                rows.append(
-                    scaffold_family_double(family, f"{family}-scaffold", now=stamp)
-                )
+                rows.append(_scaffold_family_row(family, f"{family}-scaffold", now=stamp))
         return tuple(rows)
 
     def get_device(
