@@ -1689,10 +1689,11 @@ class SqliteEventBus:
         event_id: str,
         fencing_token: int,
     ) -> bool:
-        """False only when a still-processing consumer claim has lost its lease.
+        """False when the durable consumer claim is missing or no longer live.
 
         Completed/released claims return True so post-UoW ``cancelled()`` does
         not treat successful finalize as cooperative cancel (EDA-010).
+        A missing processing claim is fail-closed (EDA-010/011).
         """
         # Read-only snapshot: never BEGIN IMMEDIATE here — cancelled() runs on
         # the handler path and must not contend with renew/UoW write locks.
@@ -1707,10 +1708,12 @@ class SqliteEventBus:
                 (consumer_id, event_id),
             ).fetchone()
         if not row:
-            return True
+            return False
         worker_id, current_token, lease_exp, status = row
-        if status != "processing":
+        if status in {"completed", "released"}:
             return True
+        if status != "processing":
+            return False
         if worker_id != self.worker_id or int(current_token or 0) != int(fencing_token):
             return False
         if lease_exp is None or float(lease_exp) <= now:
@@ -1723,7 +1726,12 @@ class SqliteEventBus:
         outbox_id: int,
         fencing_token: int,
     ) -> bool:
-        """False only when a still-processing outbox row has an expired/lost lease."""
+        """False when the durable outbox claim is missing or no longer live.
+
+        Terminal ``done`` / ``dlq`` rows return True so post-UoW ``cancelled()``
+        does not treat successful finalize as cooperative cancel. A missing
+        processing outbox row is fail-closed.
+        """
         with closing(self._connect()) as db:
             now = time.time()
             row = db.execute(
@@ -1734,10 +1742,12 @@ class SqliteEventBus:
                 (int(outbox_id),),
             ).fetchone()
         if not row:
-            return True
+            return False
         claimed_by, current_token, lease_exp, status = row
-        if status != "processing":
+        if status in {"done", "dlq", "dlq_resolved"}:
             return True
+        if status != "processing":
+            return False
         if claimed_by != self.worker_id or int(current_token or 0) != int(fencing_token):
             return False
         if lease_exp is None or float(lease_exp) <= now:

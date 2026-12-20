@@ -40,8 +40,11 @@ class IntegratedE2EScenarioTests(unittest.TestCase):
                 r.as_dict(),
             )
 
-        for sid in ("2", "3", "6", "11", "12", "13"):
+        for sid in ("2", "3", "11", "12", "13"):
             self.assertEqual(by_id[sid].status, "PASSED", by_id[sid].as_dict())
+
+        self.assertEqual(by_id["6"].status, "UNAVAILABLE", by_id["6"].as_dict())
+        self.assertNotEqual(by_id["6"].detail, "capacity_forecast_evidence_based")
 
         for sid in ("1", "5", "7", "8", "9", "10", "14"):
             self.assertEqual(
@@ -57,13 +60,17 @@ class IntegratedE2EScenarioTests(unittest.TestCase):
         self.assertTrue(blast.get("simulation_only"))
         self.assertFalse(blast.get("physical_writes"))
 
-    def test_capacity_prediction_evidence_based_after_int001(self) -> None:
+    def test_capacity_prediction_unavailable_without_bound_memory(self) -> None:
+        self.assertIsNone(getattr(self.rt.predictive, "memory", None))
         result = self.rt.run_scenario("6")
-        self.assertEqual(result.status, "PASSED")
+        self.assertEqual(result.status, "UNAVAILABLE", result.as_dict())
+        self.assertNotEqual(result.detail, "capacity_forecast_evidence_based")
         self.assertEqual(result.authority, "none")
         self.assertFalse(result.invented_data)
         self.assertFalse(result.physical_writes)
+        self.assertFalse(result.evidence.get("memory_bound"))
         forecast = result.evidence.get("forecast") or {}
+        self.assertEqual(forecast.get("status"), "unavailable")
         self.assertEqual(forecast.get("authority"), "none")
         self.assertFalse(forecast.get("invented_data"))
         self.assertFalse(forecast.get("authorizes_physical_execution"))

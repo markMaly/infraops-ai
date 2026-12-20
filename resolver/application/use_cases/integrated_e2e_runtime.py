@@ -292,18 +292,43 @@ class IntegratedE2ERuntime:
     def _sc6_capacity(self, now: float) -> ScenarioResult:
         refusal = self.predictive.capacity_impact_via_twin_graph(now=now)
         assert_no_fabricated_twin_forecast(refusal)
-        if getattr(refusal, "status", None) == "DEPENDENCY_BLOCKED":
+        forecast = refusal if isinstance(refusal, Mapping) else refusal.__dict__
+        status = str(getattr(refusal, "status", None) or forecast.get("status") or "")
+        memory_bound = getattr(self.predictive, "memory", None) is not None
+        evidence_ids = tuple(forecast.get("evidence_ids") or ())
+        if status == "DEPENDENCY_BLOCKED":
             return self._blocked(
                 "6",
                 "capacity_prediction",
                 "INT-001 TwinPredictiveAdapter still refuse-closed on candidate",
+            )
+        # Unavailable / unbound Memory is not INT-001 PASS.
+        if (
+            not memory_bound
+            or status != "available"
+            or not evidence_ids
+            or forecast.get("invented_data")
+        ):
+            return ScenarioResult(
+                scenario_id="6",
+                name="capacity_prediction",
+                status="UNAVAILABLE",
+                detail=str(
+                    getattr(refusal, "reason", None)
+                    or forecast.get("reason")
+                    or "capacity_forecast_unavailable"
+                ),
+                evidence={
+                    "forecast": forecast,
+                    "memory_bound": memory_bound,
+                },
             )
         return ScenarioResult(
             scenario_id="6",
             name="capacity_prediction",
             status="PASSED",
             detail="capacity_forecast_evidence_based",
-            evidence={"forecast": refusal if isinstance(refusal, Mapping) else refusal.__dict__},
+            evidence={"forecast": forecast, "memory_bound": True},
         )
 
     def _sc7_failed_remediation(self, now: float) -> ScenarioResult:

@@ -125,6 +125,52 @@ class FailureInjectionLeaseExpiryTests(unittest.TestCase):
                 n = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
             self.assertEqual(n, 0)
 
+    def test_missing_processing_claim_cancels_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "missing.db"
+            bus = SqliteEventBus(
+                db,
+                worker_id="w-missing",
+                auto_recover_on_start=False,
+                lease_seconds=5.0,
+                policy_context=trusted(),
+            )
+            effects = {"committed": 0, "cancelled": False}
+
+            def handler(event):
+                ctx = event.get("__delivery__")
+                with sqlite3.connect(db) as conn:
+                    conn.execute("DELETE FROM bus_consumer_claims")
+                    conn.commit()
+                if isinstance(ctx, DeliveryContext) and ctx.cancelled():
+                    effects["cancelled"] = True
+                    raise LeaseCancelledError("claim_not_alive")
+                effects["committed"] += 1
+                return {"ok": True, "persisted": True}
+
+            bus.register_consumer(
+                consumer_id="h-missing",
+                handler=handler,
+                idempotency_key="reg-h-missing",
+                mutates=True,
+                kind="simulation",
+                allowed_projections=("policy",),
+            )
+            bus.publish(
+                infrastructure_event(
+                    type="recovery.plan",
+                    source="t",
+                    subject="s",
+                    idempotency_key="fi-missing-1",
+                )
+            )
+            bus.drain_outbox()
+            self.assertTrue(effects["cancelled"])
+            self.assertEqual(effects["committed"], 0)
+            with sqlite3.connect(db) as conn:
+                n = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
+            self.assertEqual(n, 0)
+
 
 class FailureInjectionStaleCommitTests(unittest.TestCase):
     def test_stale_worker_cannot_complete_after_reclaim(self):
