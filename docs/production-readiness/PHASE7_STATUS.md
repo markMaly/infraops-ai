@@ -27,9 +27,10 @@
 | Transactional DR state ↔ outbox | **IMPLEMENTED** — single `BEGIN IMMEDIATE`; crash rolls both back |
 | Volatile `_pending_events` queue | **REMOVED** — durable `jarvis_dr_outbox` |
 | Isolated backup verify + restore rehearsal | **IMPLEMENTED** — private stage + remove; report only |
-| Drain fencing | **IMPLEMENTED** — claim/lease/fence then per-row mark |
-| Drain to sole EDA bus | **UNWIRED** — injected bus only; composition not fabricated |
-| `stage_private` honesty | **IMPLEMENTED** — public emit cannot claim staged without isolated I/O |
+| Drain fencing | **IMPLEMENTED** — claim/lease/renew/fence then per-row mark |
+| Drain to sole EDA bus | **WIRED** — bootstrap drains DR outbox onto existing ADR-005 `EventBusPort` |
+| Failed drain rows | **IMPLEMENTED** — bounded retry then explicit `dlq` |
+| `stage_private` honesty | **IMPLEMENTED** — public emit cannot claim staged; no `_staging_proven` bypass |
 
 ## DEPENDENCY_BLOCKED / BLOCKED
 

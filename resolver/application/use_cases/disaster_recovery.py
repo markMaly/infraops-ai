@@ -34,6 +34,7 @@ from resolver.domain.contracts.disaster_recovery import (
     sha256_hex,
     verify_backup_artifact,
 )
+from resolver.domain.contracts.event_bus import EventBusPort
 from resolver.domain.contracts.events import InfrastructureEvent, infrastructure_event
 
 
@@ -80,9 +81,11 @@ class DisasterRecoveryService:
         self,
         store: DisasterRecoveryStorePort,
         *,
+        event_bus: EventBusPort | None = None,
         fail_after_state: bool = False,
     ):
         self._store = store
+        self._event_bus = event_bus
         # Test hook: simulate process crash after state SQL, before outbox insert.
         self._fail_after_state = bool(fail_after_state)
 
@@ -93,9 +96,14 @@ class DisasterRecoveryService:
     def outbox_status_counts(self) -> Mapping[str, int]:
         return self._store.outbox_status_counts()
 
-    def publish_pending_to_bus(self, bus: Any, *, max_batch: int = 100) -> Mapping[str, Any]:
-        """Drain local outbox onto the sole EDA bus — never creates a second bus."""
-        return self._store.publish_pending_to_bus(bus, max_batch=max_batch)
+    def publish_pending_to_bus(
+        self, bus: EventBusPort | None = None, *, max_batch: int = 100
+    ) -> Mapping[str, Any]:
+        """Drain local outbox onto the sole ADR-005 EDA bus — never a second bus."""
+        target = bus if bus is not None else self._event_bus
+        if target is None:
+            raise ValueError("event_bus_port_required")
+        return self._store.publish_pending_to_bus(target, max_batch=max_batch)
 
     def _event(
         self,
@@ -218,12 +226,35 @@ class DisasterRecoveryService:
         evidence_ids: Sequence[str] | None = None,
         now: float | None = None,
         _fail_after_state: bool | None = None,
-        _staging_proven: bool = False,
     ) -> RestoreRehearsalReport:
         if mode not in ("report_only", "stage_private"):
             raise ValueError("rehearsal_mode_invalid")
-        # Honesty: stage_private requires proven private I/O (run_isolated_restore_rehearsal).
-        if mode == "stage_private" and not _staging_proven:
+        # Honesty: public emit cannot claim stage_private. Only isolated rehearsal
+        # may persist that mode after real staging I/O.
+        if mode == "stage_private":
+            raise ValueError("stage_private_requires_isolated_rehearsal")
+        return self._record_rehearsal_report(
+            artifact_id=artifact_id,
+            report_body=report_body,
+            mode="report_only",
+            staged_privately=False,
+            evidence_ids=evidence_ids,
+            now=now,
+            _fail_after_state=_fail_after_state,
+        )
+
+    def _record_rehearsal_report(
+        self,
+        *,
+        artifact_id: str,
+        report_body: Mapping[str, Any],
+        mode: str,
+        staged_privately: bool,
+        evidence_ids: Sequence[str] | None = None,
+        now: float | None = None,
+        _fail_after_state: bool | None = None,
+    ) -> RestoreRehearsalReport:
+        if mode == "stage_private" and not staged_privately:
             raise ValueError("stage_private_requires_isolated_rehearsal")
         if report_body.get("production_authorized") is True:
             blocked = self._event(
@@ -254,7 +285,7 @@ class DisasterRecoveryService:
             artifact_id=artifact_id,
             mode=mode,  # type: ignore[arg-type]
             report_sha256=sha256_hex(raw),
-            staged_privately=bool(mode == "stage_private" and _staging_proven),
+            staged_privately=bool(mode == "stage_private" and staged_privately),
             production_paths_touched=False,
             services_started=False,
             observed_at=time.time() if now is None else float(now),
@@ -341,14 +372,14 @@ class DisasterRecoveryService:
                 "services_started": False,
                 "production_paths_touched": False,
             }
-            report = self.emit_restore_rehearsal_report(
+            report = self._record_rehearsal_report(
                 artifact_id=artifact_id,
                 report_body=report_body,
                 mode="stage_private",
+                staged_privately=True,
                 evidence_ids=evidence_ids,
                 now=now,
                 _fail_after_state=_fail_after_state,
-                _staging_proven=True,
             )
             return IsolatedRehearsalResult(
                 report=report,
@@ -679,7 +710,7 @@ def disaster_recovery_feature_honesty() -> Mapping[str, str]:
         "transactional_dr_outbox": "IMPLEMENTED",
         "isolated_restore_rehearsal": "IMPLEMENTED",
         "dr_outbox_drain_fencing": "IMPLEMENTED",
-        "event_bus_composition": "UNWIRED",
+        "event_bus_composition": "WIRED",
         "twin_site_loss_sim_library": "DEPENDENCY_BLOCKED",
         "rehearsal_outcome_memory_retrieve": "DEPENDENCY_BLOCKED",
         "post_restore_heal_verify_hooks": "DEPENDENCY_BLOCKED",

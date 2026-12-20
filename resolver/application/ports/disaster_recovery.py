@@ -11,6 +11,7 @@ from resolver.domain.contracts.disaster_recovery import (
     RestoreRehearsalReport,
     SiteAgentPosture,
 )
+from resolver.domain.contracts.event_bus import EventBusPort
 from resolver.domain.contracts.events import InfrastructureEvent
 
 
@@ -118,9 +119,16 @@ class DrTransactionalOutboxPort(Protocol):
 
     def outbox_status_counts(self) -> Mapping[str, int]: ...
 
-    def mark_outbox_published(self, event_ids: Sequence[str]) -> int: ...
+    def mark_outbox_published(
+        self,
+        event_ids: Sequence[str],
+        *,
+        fencing_tokens: Mapping[str, int],
+    ) -> int: ...
 
-    def publish_pending_to_bus(self, bus: Any, *, max_batch: int = 100) -> Mapping[str, Any]: ...
+    def publish_pending_to_bus(
+        self, bus: EventBusPort, *, max_batch: int = 100
+    ) -> Mapping[str, Any]: ...
 
 
 class DisasterRecoveryStorePort(
