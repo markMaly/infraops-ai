@@ -163,8 +163,10 @@ class SqliteMemoryStore:
         self.database = str(database)
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.database)
+        # Wait on writers instead of failing immediately under contention.
+        conn = sqlite3.connect(self.database, timeout=30.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=30000")
         return conn
 
     def ensure_schema(self) -> None:

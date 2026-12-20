@@ -770,6 +770,14 @@ class Phase4AiMemoryStoreTests(unittest.TestCase):
         # Direct helper path used to leak AttributeError on incomplete registry.
         self.assertEqual(adapter._resolve_asset_id("anything"), "anything")
 
+    def test_memory_sqlite_busy_timeout_is_set(self):
+        conn = self.store._connect()
+        try:
+            timeout_ms = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertGreaterEqual(int(timeout_ms), 30000)
+
 
 class Phase4ArchitectureDynamicImportTests(unittest.TestCase):
     def test_concatenated_missing_twin_dynamic_import_fails_gate(self):
@@ -792,6 +800,47 @@ class Phase4ArchitectureDynamicImportTests(unittest.TestCase):
             dg.discover_modules(Path(__file__).resolve().parents[1]),
         )
         # Gate stays OK on this tree because #30 no longer hides Twin loads.
+        self.assertEqual(boundaries.main(), 0)
+
+    def _gate_with_probe(self, source: str) -> tuple[int, str]:
+        import subprocess
+        import sys
+
+        root = Path(__file__).resolve().parents[1]
+        probe = root / "resolver" / "_arch_probe_dyn.py"
+        probe.write_text(source, encoding="utf-8")
+        try:
+            proc = subprocess.run(
+                [sys.executable, str(root / "scripts" / "architecture_boundaries.py")],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            return proc.returncode, proc.stdout + proc.stderr
+        finally:
+            if probe.exists():
+                probe.unlink()
+
+    def test_variable_fstring_getattr_missing_resolver_loads_fail_gate(self):
+        probes = (
+            'mod = "resolver.domain.twin.blast_radius"\n'
+            "import importlib\n"
+            "importlib.import_module(mod)\n",
+            "import importlib\n"
+            'importlib.import_module(f"resolver.domain.twin.blast_radius")\n',
+            "import importlib\n"
+            'getattr(importlib, "import_module")("resolver.domain.contracts.twin")\n',
+        )
+        for source in probes:
+            code, out = self._gate_with_probe(source)
+            self.assertNotEqual(code, 0, out)
+            self.assertIn("ARCHITECTURE_BOUNDARY_FAIL", out)
+            self.assertTrue(
+                "dynamic_missing_module" in out or "missing_module" in out, out
+            )
+        # Probe cleanup restores a green gate.
+        import scripts.architecture_boundaries as boundaries
+
         self.assertEqual(boundaries.main(), 0)
 
 

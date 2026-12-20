@@ -56,29 +56,104 @@ def discover_modules(root: Path, *, package_prefixes: tuple[str, ...] = ("resolv
     return modules
 
 
-def const_str(node: ast.AST | None) -> str | None:
-    """Reconstruct a string constant, including ``"a" + "b"`` concatenations."""
+def const_str(node: ast.AST | None, env: dict[str, str] | None = None) -> str | None:
+    """Reconstruct a string constant, including concat, f-strings, and bound names."""
+    values = const_str_candidates(node, env)
+    return values[0] if len(values) == 1 else None
+
+
+def const_str_candidates(
+    node: ast.AST | None, env: dict[str, str] | None = None
+) -> list[str]:
+    """Return reconstructable string values for a dynamic-import argument."""
     if node is None:
-        return None
+        return []
+    env = env or {}
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
+        return [node.value]
+    if isinstance(node, ast.Name) and node.id in env:
+        return [env[node.id]]
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left = const_str(node.left)
-        right = const_str(node.right)
-        if left is not None and right is not None:
-            return left + right
-    return None
+        left = const_str_candidates(node.left, env)
+        right = const_str_candidates(node.right, env)
+        if len(left) == 1 and len(right) == 1:
+            return [left[0] + right[0]]
+        return []
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        for value in node.values:
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                parts.append(value.value)
+            elif isinstance(value, ast.FormattedValue):
+                piece = const_str_candidates(value.value, env)
+                if len(piece) != 1:
+                    return []
+                parts.append(piece[0])
+            else:
+                return []
+        return ["".join(parts)]
+    if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+        found: list[str] = []
+        for value in node.values:
+            found.extend(const_str_candidates(value, env))
+        # Preserve order, drop duplicates.
+        return list(dict.fromkeys(found))
+    return []
 
 
-def dynamic_import_target(node: ast.Call) -> str | None:
-    """Return reconstructed module path for importlib.import_module / __import__."""
+def _is_getattr_import_module(func: ast.AST) -> bool:
+    if not isinstance(func, ast.Call):
+        return False
+    callee = func.func
+    if not (isinstance(callee, ast.Name) and callee.id == "getattr"):
+        return False
+    if len(func.args) < 2:
+        return False
+    attr = const_str(func.args[1])
+    return attr == "import_module"
+
+
+def is_dynamic_loader_call(node: ast.Call) -> bool:
     func = node.func
-    is_import_module = (
-        isinstance(func, ast.Name) and func.id in {"import_module", "__import__"}
-    ) or (isinstance(func, ast.Attribute) and func.attr == "import_module")
-    if not is_import_module or not node.args:
-        return None
-    return const_str(node.args[0])
+    if isinstance(func, ast.Name) and func.id in {"import_module", "__import__"}:
+        return True
+    if isinstance(func, ast.Attribute) and func.attr == "import_module":
+        return True
+    return _is_getattr_import_module(func)
+
+
+def dynamic_import_target(
+    node: ast.Call, env: dict[str, str] | None = None
+) -> str | None:
+    """Return reconstructed module path for importlib.import_module / __import__."""
+    targets = dynamic_import_targets(node, env)
+    return targets[0] if len(targets) == 1 else None
+
+
+def dynamic_import_targets(
+    node: ast.Call, env: dict[str, str] | None = None
+) -> list[str]:
+    if not is_dynamic_loader_call(node) or not node.args:
+        return []
+    return const_str_candidates(node.args[0], env)
+
+
+def collect_const_env(tree: ast.AST) -> dict[str, str]:
+    """Collect simple name → reconstructed string bindings."""
+    env: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+            if isinstance(target, ast.Name):
+                value = const_str(node.value, env)
+                if value is not None:
+                    env[target.id] = value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            if node.value is not None:
+                value = const_str(node.value, env)
+                if value is not None:
+                    env[node.target.id] = value
+    return env
 
 
 def _resolve_relative(module: str, level: int, target: str | None, path: Path, root: Path) -> str:
@@ -103,6 +178,7 @@ def build_dependency_graph(root: Path) -> DependencyGraph:
         except SyntaxError as exc:
             graph.parse_errors.append(f"{mod}:syntax:{exc}")
             continue
+        env = collect_const_env(tree)
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -131,26 +207,13 @@ def build_dependency_graph(root: Path) -> DependencyGraph:
                     if target.startswith("resolver.") and target not in known:
                         if not any(k == target or k.startswith(target + ".") for k in known):
                             graph.missing_targets.append(f"{mod}:{target}")
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {
-                "__import__",
-                "import_module",
-            }:
+            elif isinstance(node, ast.Call) and is_dynamic_loader_call(node):
                 graph.dynamic_imports.append(f"{mod}:{node.lineno}")
-                target = dynamic_import_target(node)
-                if target:
+                for target in dynamic_import_targets(node, env):
                     graph.dynamic_targets.append(f"{mod}:{target}")
                     if target.startswith("resolver.") and target not in known:
                         if not any(k == target or k.startswith(target + ".") for k in known):
                             graph.missing_targets.append(f"{mod}:{target}")
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                if node.func.attr == "import_module":
-                    graph.dynamic_imports.append(f"{mod}:{node.lineno}")
-                    target = dynamic_import_target(node)
-                    if target:
-                        graph.dynamic_targets.append(f"{mod}:{target}")
-                        if target.startswith("resolver.") and target not in known:
-                            if not any(k == target or k.startswith(target + ".") for k in known):
-                                graph.missing_targets.append(f"{mod}:{target}")
     return graph
 
 
