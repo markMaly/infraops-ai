@@ -169,17 +169,25 @@ def physical_link_from_neighbor(
     protocol: str,
     confidence: TwinConfidence,
     observed_at: float,
+    now: float | None = None,
 ) -> TwinLink:
-    """Build a physical-plane link. Never sets physical_attachment_verified=True from inference."""
-    conf = confidence
-    if confidence == "inferred":
-        conf = "inferred"
+    """Build a physical-plane link. Never sets physical_attachment_verified=True from inference.
+
+    DT-H3: age-downgrade confidence from ``observed_at`` relative to ``now``.
+    """
+    base: TwinConfidence = (
+        confidence if confidence in ("observed", "inferred", "stale", "unknown") else "unknown"
+    )
+    # Never upgrade unknown via age; only downgrade observed/inferred → stale/unknown.
+    conf: TwinConfidence = (
+        "unknown" if base == "unknown" else confidence_from_age(observed_at, now=now, base=base)
+    )
     return new_twin_link(
         source_asset_id=source_asset_id,
         target_asset_id=target_asset_id,
         plane="physical",
         relation="neighbor",
-        confidence=conf if conf in ("observed", "inferred", "stale", "unknown") else "unknown",
+        confidence=conf,
         observed_at=observed_at,
         physical_attachment_verified=False,
         attributes={"protocol": protocol},

@@ -91,12 +91,17 @@ class UnifiedAssetRegistry:
         conf = confidence
         if observed_at is not None:
             conf = confidence_from_age(observed_at, now=now, base=confidence)
+        allowed_health = ("healthy", "degraded", "unhealthy", "unknown", "stale")
+        requested_health = health if health in allowed_health else "unknown"
+        # IH-04: healthy is allowed only with age-adjusted observed confidence.
+        if requested_health == "healthy" and conf != "observed":
+            requested_health = "stale" if conf == "stale" else "unknown"
         if existing is None:
             asset = new_asset(kind=kind, name=name, site_id=site_id)
             state = TwinAssetState(
                 asset=asset,
                 adapter_id=adapter_id,
-                health=health if health in ("healthy", "degraded", "unhealthy", "unknown", "stale") else "unknown",  # type: ignore[arg-type]
+                health=requested_health,  # type: ignore[arg-type]
                 confidence=conf,
                 last_observed_at=observed_at,
                 attributes=dict(attributes or {}),
@@ -107,10 +112,12 @@ class UnifiedAssetRegistry:
         new_health = existing.health
         if conf in ("stale", "unknown") and existing.health == "healthy":
             new_health = "stale" if conf == "stale" else "unknown"
-        elif health in ("healthy", "degraded", "unhealthy") and conf == "observed":
-            new_health = health  # type: ignore[assignment]
-        elif health in ("degraded", "unhealthy") and conf in ("observed", "inferred"):
-            new_health = health  # type: ignore[assignment]
+        elif requested_health in ("healthy", "degraded", "unhealthy") and conf == "observed":
+            new_health = requested_health  # type: ignore[assignment]
+        elif requested_health in ("degraded", "unhealthy") and conf in ("observed", "inferred"):
+            new_health = requested_health  # type: ignore[assignment]
+        if new_health == "healthy" and conf != "observed":
+            new_health = "stale" if conf == "stale" else "unknown"
         merged_attrs = dict(existing.attributes)
         merged_attrs.update(dict(attributes or {}))
         state = TwinAssetState(

@@ -48,13 +48,19 @@ def compute_blast_radius(
 
     critical_hit = tuple(sorted(set(affected) & critical_ids))
     enrolled = target_asset_id in graph.nodes
+    # Descendants include the root; real cascade needs at least one other node.
+    has_dependents = any(aid != target_asset_id for aid in affected)
     if not enrolled:
         risk = "unknown"
         confidence: TwinConfidence = "unknown"
+    elif not has_dependents:
+        # Self-only / depth-0 — scope alone must not invent elevated cascade confidence.
+        risk = "limited" if enrolled else "unknown"
+        confidence = "observed" if enrolled else "unknown"
     elif critical_hit:
         risk = "critical"
         confidence = "inferred"
-    elif len(affected) > 1 or scope != "service":
+    elif has_dependents:
         risk = "elevated"
         confidence = "inferred"
     else:

@@ -169,7 +169,13 @@ class TwinPredictiveAdapter:
             scope=scope,
             critical_names=getattr(self.twin, "critical_devices", None),
         )
-        if blast.confidence == "unknown" and len(blast.affected_asset_ids) <= 1:
+        # DT-H1: refuse fabricated/empty cascade — self-only depth 0 is not available.
+        dependents = [aid for aid in blast.affected_asset_ids if aid != resolved]
+        if (
+            blast.cascading_depth < 1
+            or len(dependents) < 1
+            or blast.confidence == "unknown"
+        ):
             return self._blocked(
                 surface,
                 "unavailable: enrolled cascade evidence missing",
@@ -184,6 +190,7 @@ class TwinPredictiveAdapter:
             "scope": scope,
             "blast": dict(serialize_blast(blast)),
             "cascade_asset_ids": list(blast.affected_asset_ids),
+            "dependent_asset_ids": list(dependents),
             "cascading_depth": blast.cascading_depth,
             "simulation_only": True,
             "physical_writes": False,
@@ -193,7 +200,7 @@ class TwinPredictiveAdapter:
             forecast=forecast,
             confidence=conf,
             evidence_ids=evidence,
-            evidence_class="enrolled" if blast.confidence != "unknown" else "hermetic",
+            evidence_class="enrolled",
             reason="topology_cascade_from_twin_graph",
             now=now,
             twin_confidence=blast.confidence,

@@ -16,8 +16,10 @@ from resolver.domain.contracts.twin import (
     ADAPTER_FLEET,
     FLEET_ADAPTER_MAP,
     TopologyChangeEvent,
+    TwinConfidence,
     TwinGraphSnapshot,
     TwinObservation,
+    confidence_from_age,
     new_twin_observation,
     new_twin_link,
 )
@@ -100,14 +102,12 @@ class DigitalTwinPlatform:
                 kind = str(row.get("device_class") or row.get("category") or row.get("kind") or "unknown")
                 if not name:
                     continue
-                conf = str(row.get("confidence_class") or "observed")
+                conf = str(row.get("confidence_class") or "unknown")
                 if conf not in ("observed", "inferred", "stale", "unknown"):
-                    # Numeric discovery confidence → observed when present.
-                    conf = "observed" if row.get("status") in ("observed", "enrolled") else "unknown"
-                status = str(row.get("status") or "unknown")
+                    conf = "unknown"
+                # IH-03: discovery/enrollment is inventory, not a health probe.
+                # Never invent healthy until collect_health observes the asset.
                 health = "unknown"
-                if status in ("observed", "enrolled", "healthy", "ok"):
-                    health = "healthy" if conf == "observed" else "unknown"
                 self.registry.ensure_from_catalog(
                     kind=kind,
                     name=name,
@@ -237,24 +237,41 @@ class DigitalTwinPlatform:
                 dst = self.registry.get_by_name(dst_name)
                 if src is None or dst is None:
                     continue
-                conf = str(edge.get("confidence") or "observed")
-                if conf in ("reciprocal", "single_sided", "observed_mapping"):
-                    twin_conf = "observed" if conf == "reciprocal" else "inferred"
-                elif conf in ("observed", "inferred", "stale", "unknown"):
-                    twin_conf = conf
+                # DT-H2: missing/invalid edge confidence → unknown (never default observed).
+                raw_conf = edge.get("confidence")
+                if raw_conf is None or str(raw_conf).strip() == "":
+                    twin_conf: TwinConfidence = "unknown"
                 else:
-                    twin_conf = "unknown"
+                    conf = str(raw_conf).strip()
+                    if conf in ("reciprocal", "single_sided", "observed_mapping"):
+                        twin_conf = "observed" if conf == "reciprocal" else "inferred"
+                    elif conf in ("observed", "inferred", "stale", "unknown"):
+                        twin_conf = conf  # type: ignore[assignment]
+                    else:
+                        twin_conf = "unknown"
                 protocols = edge.get("protocols") or []
                 protocol = protocols[0] if isinstance(protocols, list) and protocols else "unknown"
                 kind = str(edge.get("kind") or "neighbor")
+                # Missing last_seen is incomplete evidence — never invent a fresh observed stamp.
+                if "last_seen" in edge and edge.get("last_seen") is not None:
+                    observed_at = float(edge.get("last_seen"))
+                else:
+                    observed_at = stamp
+                    twin_conf = "unknown"
+                # DT-H3: age-downgrade stale last_seen on ingest (never upgrade unknown).
+                if twin_conf != "unknown":
+                    twin_conf = confidence_from_age(
+                        observed_at, now=stamp, base=twin_conf
+                    )
                 if kind == "neighbor":
                     links.append(
                         physical_link_from_neighbor(
                             source_asset_id=src.asset.id,
                             target_asset_id=dst.asset.id,
                             protocol=str(protocol),
-                            confidence=twin_conf,  # type: ignore[arg-type]
-                            observed_at=float(edge.get("last_seen") or stamp),
+                            confidence=twin_conf,
+                            observed_at=observed_at,
+                            now=stamp,
                         )
                     )
                 else:
@@ -264,8 +281,8 @@ class DigitalTwinPlatform:
                             target_asset_id=dst.asset.id,
                             plane="logical",
                             relation=kind,
-                            confidence=twin_conf,  # type: ignore[arg-type]
-                            observed_at=float(edge.get("last_seen") or stamp),
+                            confidence=twin_conf,
+                            observed_at=observed_at,
                         )
                     )
 
