@@ -219,10 +219,15 @@ def _attested_observation(raw: Mapping[str, object] | None) -> tuple[bool, str, 
     attested = raw.get("attested") is True
     source = str(raw.get("source") or "").strip().lower()
     observed = raw.get("observed") if isinstance(raw.get("observed"), Mapping) else {}
+    if raw.get("fabricated") is True:
+        return False, "observer_fabricated", observed
     if source in _CALLER_SOURCES:
         return False, "caller_source_not_independent", observed
     if not attested:
         return False, "observation_not_attested", observed
+    # Injected attested ports are not independently anchored live evidence.
+    if raw.get("live_second_source") is not True or raw.get("independently_anchored") is not True:
+        return False, "not_independently_anchored_live_evidence", observed
     return True, source, observed
 
 
@@ -271,7 +276,13 @@ class AttestedHealVerificationPort:
         )
         if not attested:
             reason = "independent_observer_required"
-            if http_status_ok is True:
+            if source in {
+                "observer_fabricated",
+                "not_independently_anchored_live_evidence",
+                "caller_source_not_independent",
+            }:
+                reason = source
+            elif http_status_ok is True:
                 reason = "http_200_is_not_verification"
             elif observed_probes:
                 reason = "caller_probes_are_not_independent_evidence"

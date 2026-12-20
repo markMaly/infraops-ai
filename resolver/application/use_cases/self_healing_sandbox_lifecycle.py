@@ -187,8 +187,10 @@ class SelfHealSandboxLifecycle:
         http_status_ok: bool | None = None,
         require_twin_simulation: bool = False,
         require_memory_persist: bool = False,
+        stale_after_seconds: float = 30.0,
     ) -> SandboxLifecycleResult:
         self._store.ensure_schema()
+        self._store.reconcile_orphaned_runs(stale_after_seconds=stale_after_seconds)
         run_id = f"hsand_{uuid.uuid4().hex}"
         corr = observation.id
         self._store.begin_run(run_id=run_id, subject=observation.subject, correlation_id=corr)
@@ -199,6 +201,57 @@ class SelfHealSandboxLifecycle:
         )
         completed: list[str] = []
         emitted: list[str] = []
+        twin_status = "unavailable"
+        memory_status = "unavailable"
+
+        try:
+            return self._run_stages(
+                observation,
+                run_id=run_id,
+                completed=completed,
+                emitted=emitted,
+                emergency_stop=emergency_stop,
+                unified_stop_active=unified_stop_active,
+                operating_mode=operating_mode,
+                shadow=shadow,
+                expected_probes=expected_probes,
+                observed_probes=observed_probes,
+                http_status_ok=http_status_ok,
+                require_twin_simulation=require_twin_simulation,
+                require_memory_persist=require_memory_persist,
+            )
+        except Exception as exc:
+            restore = self._store.restore_sandbox_state(run_id=run_id)
+            rolled = bool(restore.get("rolled_back"))
+            self._store.record_outcome(
+                run_id=run_id,
+                verified=False,
+                rolled_back=rolled,
+                memory_persisted=False,
+                memory_status="unavailable",
+                reason=f"lifecycle_exception:{type(exc).__name__}",
+                evidence={"error": str(exc), "restore": dict(restore)},
+                terminal_status="quarantined",
+            )
+            raise
+
+    def _run_stages(
+        self,
+        observation: HealObservation,
+        *,
+        run_id: str,
+        completed: list[str],
+        emitted: list[str],
+        emergency_stop: bool,
+        unified_stop_active: bool,
+        operating_mode: str | int | None,
+        shadow: bool,
+        expected_probes: Sequence[str] | None,
+        observed_probes: Mapping[str, object] | None,
+        http_status_ok: bool | None,
+        require_twin_simulation: bool,
+        require_memory_persist: bool,
+    ) -> SandboxLifecycleResult:
         twin_status = "unavailable"
         memory_status = "unavailable"
         memory_persisted = False
@@ -216,20 +269,21 @@ class SelfHealSandboxLifecycle:
                 run_id,
                 stage,
                 "halted" if not escalate else "blocked",
-                {"reason": reason},
+                {"reason": reason, "rolled_back": rolled_back},
                 completed,
                 event=event,
             )
             self._emit_after(event, emitted)
+            halt_terminal = "rolled_back" if rolled_back else ("halted" if not escalate else "blocked")
             self._store.record_outcome(
                 run_id=run_id,
                 verified=False,
-                rolled_back=False,
+                rolled_back=rolled_back,
                 memory_persisted=False,
                 memory_status=memory_status,
                 reason=reason,
-                evidence={"halted_stage": stage},
-                terminal_status="halted" if not escalate else "blocked",
+                evidence={"halted_stage": stage, "rolled_back": rolled_back},
+                terminal_status=halt_terminal,
             )
             return SandboxLifecycleResult(
                 run_id=run_id,
@@ -243,7 +297,7 @@ class SelfHealSandboxLifecycle:
                 memory_status=memory_status,
                 memory_persisted=False,
                 events_emitted=tuple(emitted),
-                terminal_status="halted" if not escalate else "blocked",
+                terminal_status=halt_terminal,
             )
 
         # 1) Detection
@@ -524,7 +578,7 @@ class SelfHealSandboxLifecycle:
                 memory_status=memory_status,
                 reason="memory_unavailable",
                 evidence={"verify_id": verify.id, "plan_id": plan_id},
-                terminal_status="failed" if not verified else "completed",
+                terminal_status="rolled_back" if rolled_back else ("failed" if not verified else "completed"),
             )
             return _halt("verified_outcome_memory", f"memory_unavailable:{memory_status}")
 

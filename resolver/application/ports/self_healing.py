@@ -175,4 +175,9 @@ class HealSandboxStorePort(Protocol):
 
     def list_running(self) -> Sequence[Mapping[str, object]]: ...
 
-    def reconcile_orphaned_runs(self) -> Mapping[str, object]: ...
+    def reconcile_orphaned_runs(
+        self,
+        *,
+        stale_after_seconds: float = 30.0,
+        now: float | None = None,
+    ) -> Mapping[str, object]: ...

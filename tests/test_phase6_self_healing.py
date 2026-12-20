@@ -274,7 +274,8 @@ class Phase6PlannerTests(unittest.TestCase):
         self.assertEqual(result.authority, "none")
         self.assertEqual(result.twin.status, "DEPENDENCY_BLOCKED")
         self.assertEqual(result.memory.get("status"), "DEPENDENCY_BLOCKED")
-        self.assertTrue(result.verify.verified)
+        self.assertFalse(result.verify.verified)
+        self.assertFalse(result.verify.independent_evidence)
         self.assertIn("recovery.plan.proposed", result.events_emitted)
         self.assertIn("recovery.attempt.simulated", result.events_emitted)
         self.assertIn("recovery.verify.result", result.events_emitted)
@@ -344,7 +345,15 @@ class Phase6PlannerTests(unittest.TestCase):
         )
         self.assertIsNotNone(result.plan)
         self.assertFalse(result.verify.verified)
-        self.assertEqual(result.verify.reason, "http_200_is_not_verification")
+        self.assertFalse(result.verify.independent_evidence)
+        self.assertIn(
+            result.verify.reason,
+            {
+                "http_200_is_not_verification",
+                "not_independently_anchored_live_evidence",
+                "observer_fabricated",
+            },
+        )
 
     def test_unsupported_adapter_escalates_no_plan(self):
         planner = self._planner()
@@ -469,18 +478,35 @@ class Phase6BlockedAdapterTests(unittest.TestCase):
             {"http_200_is_not_verification", "caller_probes_are_not_independent_evidence"},
         )
 
-    def test_attested_observer_can_verify(self):
+    def test_injected_attested_test_port_is_not_live_evidence(self):
         verifier = AttestedHealVerificationPort()
         result = verifier.verify(
             plan_id="plan_1",
             expected_probes=["dns_resolve"],
-            observed_probes={},  # caller empty
+            observed_probes={},
             http_status_ok=True,
             independent_observer=FakeIndependentProbePort({"dns_resolve": "ok"}),
             subject="dns-1",
         )
-        self.assertTrue(result.verified)
-        self.assertTrue(result.independent_evidence)
+        self.assertFalse(result.verified)
+        self.assertFalse(result.independent_evidence)
+        self.assertEqual(result.reason, "not_independently_anchored_live_evidence")
+
+    def test_fabricated_observer_payload_rejected(self):
+        verifier = AttestedHealVerificationPort()
+        result = verifier.verify(
+            plan_id="plan_1",
+            expected_probes=["dns_resolve"],
+            observed_probes={"dns_resolve": "ok"},
+            http_status_ok=True,
+            independent_observer=FakeIndependentProbePort(
+                {"dns_resolve": "ok"}, fabricated=True
+            ),
+            subject="dns-1",
+        )
+        self.assertFalse(result.verified)
+        self.assertFalse(result.independent_evidence)
+        self.assertEqual(result.reason, "observer_fabricated")
 
 
 if __name__ == "__main__":

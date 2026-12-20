@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS self_heal_sandbox_runs(
     execution_authorization INTEGER NOT NULL DEFAULT 0,
     fabricated INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL,
-    updated_at REAL NOT NULL
+    updated_at REAL NOT NULL,
+    lease_until REAL NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS self_heal_sandbox_stages(
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -60,6 +61,8 @@ CREATE TABLE IF NOT EXISTS self_heal_sandbox_state(
 _TERMINAL = frozenset(
     {"completed", "failed", "rolled_back", "halted", "blocked", "quarantined"}
 )
+DEFAULT_LEASE_SECONDS = 30.0
+DEFAULT_STALE_SECONDS = 30.0
 
 
 class SqliteSelfHealSandboxStore:
@@ -72,6 +75,11 @@ class SqliteSelfHealSandboxStore:
     def ensure_schema(self) -> None:
         with closing(sqlite3.connect(self.path)) as db:
             db.executescript(_SCHEMA)
+            cols = {row[1] for row in db.execute("PRAGMA table_info(self_heal_sandbox_runs)").fetchall()}
+            if "lease_until" not in cols:
+                db.execute(
+                    "ALTER TABLE self_heal_sandbox_runs ADD COLUMN lease_until REAL NOT NULL DEFAULT 0"
+                )
             db.commit()
 
     def _same_db(self, event_store: Any | None) -> bool:
@@ -107,9 +115,17 @@ class SqliteSelfHealSandboxStore:
             return "running"
         return "running"
 
-    def begin_run(self, *, run_id: str, subject: str, correlation_id: str) -> Mapping[str, object]:
+    def begin_run(
+        self,
+        *,
+        run_id: str,
+        subject: str,
+        correlation_id: str,
+        lease_seconds: float = DEFAULT_LEASE_SECONDS,
+    ) -> Mapping[str, object]:
         now = time.time()
         rid = str(run_id or "").strip() or f"hsand_{uuid.uuid4().hex}"
+        lease_until = now + float(lease_seconds)
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
@@ -118,10 +134,22 @@ class SqliteSelfHealSandboxStore:
                     INSERT INTO self_heal_sandbox_runs(
                         run_id, subject, correlation_id, status, current_stage,
                         physical_writes, execution_authorization, fabricated,
-                        created_at, updated_at
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?)
+                        created_at, updated_at, lease_until
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
                     """,
-                    (rid, str(subject), str(correlation_id), "running", "detection", 0, 0, 0, now, now),
+                    (
+                        rid,
+                        str(subject),
+                        str(correlation_id),
+                        "running",
+                        "detection",
+                        0,
+                        0,
+                        0,
+                        now,
+                        now,
+                        lease_until,
+                    ),
                 )
                 db.execute(
                     """
@@ -169,10 +197,17 @@ class SqliteSelfHealSandboxStore:
             """
             UPDATE self_heal_sandbox_runs
             SET current_stage=?, status=?, updated_at=?,
+                lease_until=?,
                 physical_writes=0, execution_authorization=0, fabricated=0
             WHERE run_id=?
             """,
-            (stage, self._run_status_for(stage, status, detail), now, run_id),
+            (
+                stage,
+                self._run_status_for(stage, status, detail),
+                now,
+                now + DEFAULT_LEASE_SECONDS,
+                run_id,
+            ),
         )
 
     def advance_stage(
@@ -408,7 +443,7 @@ class SqliteSelfHealSandboxStore:
         with closing(sqlite3.connect(self.path)) as db:
             rows = db.execute(
                 """
-                SELECT run_id, subject, correlation_id, status, current_stage, updated_at
+                SELECT run_id, subject, correlation_id, status, current_stage, updated_at, lease_until
                 FROM self_heal_sandbox_runs
                 WHERE status='running'
                 ORDER BY updated_at ASC
@@ -422,16 +457,46 @@ class SqliteSelfHealSandboxStore:
                 "status": r[3],
                 "current_stage": r[4],
                 "updated_at": r[5],
+                "lease_until": r[6],
             }
             for r in rows
         )
 
-    def reconcile_orphaned_runs(self) -> Mapping[str, object]:
-        """Quarantine crash-orphaned running runs. Restore sandbox state if applied."""
+    def expire_lease(self, run_id: str, *, lease_until: float = 0.0, updated_at: float | None = None) -> None:
+        """Test/ops helper: mark a run stale so reconcile may quarantine it."""
+        now = time.time() if updated_at is None else float(updated_at)
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.execute(
+                    "UPDATE self_heal_sandbox_runs SET lease_until=?, updated_at=? WHERE run_id=?",
+                    (float(lease_until), now, run_id),
+                )
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+
+    def reconcile_orphaned_runs(
+        self,
+        *,
+        stale_after_seconds: float = DEFAULT_STALE_SECONDS,
+        now: float | None = None,
+    ) -> Mapping[str, object]:
+        """Quarantine stale crash-orphaned running runs. Skip in-flight leased runs."""
+        stamp = time.time() if now is None else float(now)
         reconciled: list[dict[str, object]] = []
+        skipped: list[str] = []
         for run in self.list_running():
             run_id = str(run["run_id"])
             if self.get_outcome(run_id) is not None:
+                continue
+            lease_until = float(run.get("lease_until") or 0.0)
+            updated_at = float(run.get("updated_at") or 0.0)
+            leased = lease_until > stamp
+            fresh = (stamp - updated_at) < float(stale_after_seconds)
+            if leased and fresh:
+                skipped.append(run_id)
                 continue
             restore = self.restore_sandbox_state(run_id=run_id)
             self.record_outcome(
@@ -454,6 +519,7 @@ class SqliteSelfHealSandboxStore:
             )
         return {
             "reconciled": len(reconciled),
+            "skipped_leased": skipped,
             "runs": reconciled,
             "physical_writes": False,
             "fabricated": False,

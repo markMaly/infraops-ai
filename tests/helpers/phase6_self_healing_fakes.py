@@ -107,9 +107,16 @@ class InMemoryHealBudgetPort:
 class FakeIndependentProbePort:
     """Hermetic second-source observer. Not a caller probe map."""
 
-    def __init__(self, observed: Mapping[str, object] | None = None, *, source: str = "hermetic_observer"):
+    def __init__(
+        self,
+        observed: Mapping[str, object] | None = None,
+        *,
+        source: str = "hermetic_observer",
+        fabricated: bool = False,
+    ):
         self._observed = dict(observed or {})
         self._source = source
+        self._fabricated = fabricated
         self.calls = 0
 
     def observe(
@@ -127,7 +134,9 @@ class FakeIndependentProbePort:
             "plan_id": plan_id,
             "subject": subject,
             "expected_probes": list(expected_probes),
-            "fabricated": False,
+            "fabricated": self._fabricated,
+            "live_second_source": False,
+            "independently_anchored": False,
         }
 
 
