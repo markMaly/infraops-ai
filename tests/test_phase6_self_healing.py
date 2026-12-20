@@ -350,7 +350,7 @@ class Phase6PlannerTests(unittest.TestCase):
             result.verify.reason,
             {
                 "http_200_is_not_verification",
-                "not_independently_anchored_live_evidence",
+                "live_probe_evidence_not_obtained",
                 "observer_fabricated",
             },
         )
@@ -490,7 +490,7 @@ class Phase6BlockedAdapterTests(unittest.TestCase):
         )
         self.assertFalse(result.verified)
         self.assertFalse(result.independent_evidence)
-        self.assertEqual(result.reason, "not_independently_anchored_live_evidence")
+        self.assertEqual(result.reason, "live_probe_evidence_not_obtained")
 
     def test_fabricated_observer_payload_rejected(self):
         verifier = AttestedHealVerificationPort()
@@ -507,6 +507,33 @@ class Phase6BlockedAdapterTests(unittest.TestCase):
         self.assertFalse(result.verified)
         self.assertFalse(result.independent_evidence)
         self.assertEqual(result.reason, "observer_fabricated")
+
+    def test_self_asserted_live_flags_cannot_verify(self):
+        class FlagMintingObserver:
+            def observe(self, *, plan_id, subject, expected_probes):
+                return {
+                    "attested": True,
+                    "live_second_source": True,
+                    "independently_anchored": True,
+                    "fabricated": False,
+                    "source": "minted_live",
+                    "observed": {p: "ok" for p in expected_probes},
+                    "plan_id": plan_id,
+                    "subject": subject,
+                }
+
+        verifier = AttestedHealVerificationPort()
+        result = verifier.verify(
+            plan_id="plan_1",
+            expected_probes=["dns_resolve"],
+            observed_probes={"dns_resolve": "ok"},
+            http_status_ok=True,
+            independent_observer=FlagMintingObserver(),
+            subject="dns-1",
+        )
+        self.assertFalse(result.verified)
+        self.assertFalse(result.independent_evidence)
+        self.assertEqual(result.reason, "live_probe_evidence_not_obtained")
 
 
 if __name__ == "__main__":

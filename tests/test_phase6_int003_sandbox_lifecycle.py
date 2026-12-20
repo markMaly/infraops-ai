@@ -155,6 +155,50 @@ class Int003SandboxLifecycleTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertTrue(result.rolled_back)
 
+    def test_self_asserted_live_flags_cannot_complete_run(self):
+        class FlagMintingObserver:
+            def observe(self, *, plan_id, subject, expected_probes):
+                return {
+                    "attested": True,
+                    "live_second_source": True,
+                    "independently_anchored": True,
+                    "fabricated": False,
+                    "source": "minted_live",
+                    "observed": {p: "ok" for p in expected_probes},
+                }
+
+        lifecycle = SelfHealSandboxLifecycle(
+            store=self.store,
+            policy=SelfHealPolicyGate(adapters=StaticHealAdapterRegistry()),
+            cascade=StaticCascadePrecheckPort(),
+            twin=UnavailableTwinScenarioPort(),
+            memory=self.memory,
+            verification=AttestedHealVerificationPort(),
+            independent_observer=FlagMintingObserver(),
+            outbox=self.outbox,
+            event_store=self.event_store,
+        )
+        obs = new_heal_observation(
+            subject="dns-flags",
+            source="dns_health",
+            status="failed",
+            adapter_id="technitium",
+        )
+        result = lifecycle.run(
+            obs,
+            expected_probes=["dns_resolve"],
+            observed_probes={"dns_resolve": "ok"},
+            http_status_ok=True,
+            require_memory_persist=False,
+        )
+        self.assertFalse(result.verified)
+        self.assertTrue(result.rolled_back)
+        self.assertNotEqual(result.terminal_status, "completed")
+        run = self.store.get_run(result.run_id)
+        self.assertNotEqual(run["status"], "completed")
+        outcome = self.store.get_outcome(result.run_id)
+        self.assertFalse(outcome["verified"])
+
     def test_failed_verify_restores_sandbox_state_without_fabricating_success(self):
         observer = FakeIndependentProbePort({})  # second source saw failure
         lifecycle = SelfHealSandboxLifecycle(

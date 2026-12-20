@@ -209,26 +209,22 @@ class HealDeviceAdapterRouter:
         return adapter.execute(signal=signal, plan_id=plan_id)
 
 
-_OK = (True, "ok", "pass", "healthy", "active")
 _CALLER_SOURCES = frozenset({"", "caller", "orchestrator", "observed_probes"})
 
 
-def _attested_observation(raw: Mapping[str, object] | None) -> tuple[bool, str, Mapping[str, object]]:
+def _observer_payload(raw: Mapping[str, object] | None) -> tuple[str, Mapping[str, object]]:
+    """Inspect observer payload. Self-asserted flags never authorize verification."""
     if not isinstance(raw, Mapping):
-        return False, "invalid_observation", {}
-    attested = raw.get("attested") is True
-    source = str(raw.get("source") or "").strip().lower()
+        return "invalid_observation", {}
     observed = raw.get("observed") if isinstance(raw.get("observed"), Mapping) else {}
     if raw.get("fabricated") is True:
-        return False, "observer_fabricated", observed
+        return "observer_fabricated", observed
+    source = str(raw.get("source") or "").strip().lower()
     if source in _CALLER_SOURCES:
-        return False, "caller_source_not_independent", observed
-    if not attested:
-        return False, "observation_not_attested", observed
-    # Injected attested ports are not independently anchored live evidence.
-    if raw.get("live_second_source") is not True or raw.get("independently_anchored") is not True:
-        return False, "not_independently_anchored_live_evidence", observed
-    return True, source, observed
+        return "caller_source_not_independent", observed
+    # Flags such as attested / live_second_source / independently_anchored are claims.
+    _ = raw.get("attested"), raw.get("live_second_source"), raw.get("independently_anchored")
+    return "ok", observed
 
 
 class AttestedHealVerificationPort:
@@ -267,51 +263,38 @@ class AttestedHealVerificationPort:
                 independent_evidence=False,
             )
         observer = independent_observer or UnavailableHealIndependentProbePort()
-        attested, source, observed = _attested_observation(
-            observer.observe(
-                plan_id=plan_id,
-                subject=subject or plan_id,
-                expected_probes=expected,
-            )
+        raw = observer.observe(
+            plan_id=plan_id,
+            subject=subject or plan_id,
+            expected_probes=expected,
         )
-        if not attested:
-            reason = "independent_observer_required"
-            if source in {
-                "observer_fabricated",
-                "not_independently_anchored_live_evidence",
-                "caller_source_not_independent",
-            }:
-                reason = source
-            elif http_status_ok is True:
-                reason = "http_200_is_not_verification"
-            elif observed_probes:
-                reason = "caller_probes_are_not_independent_evidence"
-            return HealVerifyResult(
-                id=f"hver_{uuid.uuid4().hex}",
-                plan_id=plan_id,
-                verified=False,
-                reason=reason,
-                http_status_ok=http_status_ok,
-                independent_evidence=False,
+        status, observed = _observer_payload(raw if isinstance(raw, Mapping) else None)
+        # Self-asserted observer flags and injected maps are never live evidence.
+        # This tip has no verifier-owned live probe collector — fail closed.
+        _ = observed
+        if status == "observer_fabricated":
+            reason = "observer_fabricated"
+        elif status == "caller_source_not_independent":
+            reason = "caller_source_not_independent"
+        elif independent_observer is None:
+            reason = (
+                "http_200_is_not_verification"
+                if http_status_ok is True
+                else (
+                    "caller_probes_are_not_independent_evidence"
+                    if observed_probes
+                    else "independent_observer_required"
+                )
             )
-        missing = [p for p in expected if observed.get(p) not in _OK]
-        independent = not missing
-        if http_status_ok is True and not independent:
-            return HealVerifyResult(
-                id=f"hver_{uuid.uuid4().hex}",
-                plan_id=plan_id,
-                verified=False,
-                reason="http_200_is_not_verification",
-                http_status_ok=True,
-                independent_evidence=False,
-            )
+        else:
+            reason = "live_probe_evidence_not_obtained"
         return HealVerifyResult(
             id=f"hver_{uuid.uuid4().hex}",
             plan_id=plan_id,
-            verified=independent,
-            reason="verified" if independent else f"probe_evidence_incomplete:{source}",
+            verified=False,
+            reason=reason,
             http_status_ok=http_status_ok,
-            independent_evidence=independent,
+            independent_evidence=False,
         )
 
 
