@@ -175,7 +175,7 @@
       },
       "upgrade-infraops-v2381.py": {
         "version": 2381,
-        "sha256": "111cf4c22043bf525a009e77049c74ede5b28230bea438b6f755d8caef2fdafe",
+        "sha256": "82e46ac9ca315be5ae0e162905476d9861c6496580627c46325216e1571f8bdd",
         "semver": "2.38.1"
       }
     }

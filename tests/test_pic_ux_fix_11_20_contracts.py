@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import unittest
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 UI = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
@@ -62,7 +62,9 @@ class PicPrimaryNavApiSmokeTests(unittest.TestCase):
         cls.server.shutdown()
 
     def _get(self, path: str):
-        with urlopen(self.base + path, timeout=5) as resp:
+        # Mock sensitive reads fail closed without a session cookie or Bearer.
+        req = Request(self.base + path, headers={"Cookie": "jarvis_session=mock-admin"})
+        with urlopen(req, timeout=5) as resp:
             return json.loads(resp.read().decode())
 
     def test_primary_nav_backing_apis(self):
