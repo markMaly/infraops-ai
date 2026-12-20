@@ -1,0 +1,16 @@
+{
+  "kind": "provenance_trust_roots_v1",
+  "timezone_note": "Europe/Bratislava",
+  "production_go": false,
+  "forbid_env_only_trust_roots": true,
+  "note": "Independently pinned Ed25519 trust roots (raw public key, base64). Ambient INFRAOPS_*_TRUSTED_PUBKEYS cannot introduce roots that are not listed here. Empty key lists keep production deploy fail-closed until an operator pins keys in this file.",
+  "provenance_keys": [],
+  "acceptance_keys": [],
+  "operator_keys": [],
+  "github_oidc": {
+    "issuer": "https://token.actions.githubusercontent.com",
+    "audience": "infraops-ai-release-provenance",
+    "jwks_url": "https://token.actions.githubusercontent.com/.well-known/jwks",
+    "required_repository": "markMaly/infraops-ai"
+  }
+}

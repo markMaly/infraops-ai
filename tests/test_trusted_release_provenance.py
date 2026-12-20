@@ -241,6 +241,8 @@ class TrustedReleaseProvenanceTests(unittest.TestCase):
                     "workflow": "Resolver tests",
                     "run_id": "42",
                     "workflow_sha": "c" * 40,
+                    "independent_binding": "github_oidc+actions_api",
+                    "oidc_issuer": "https://token.actions.githubusercontent.com",
                 },
                 "sbom": {"validated": True, "sha256": "d" * 64},
                 "cross_artifact": {"consistent": True},

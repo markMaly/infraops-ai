@@ -46,6 +46,8 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
                 "workflow": "Resolver tests",
                 "run_id": "42",
                 "workflow_sha": "c" * 40,
+                "independent_binding": "github_oidc+actions_api",
+                "oidc_issuer": "https://token.actions.githubusercontent.com",
             },
             "sbom": {"validated": True, "sha256": "d" * 64},
             "cross_artifact": {"consistent": True, "image_id": "sha256:" + ("11" * 32)},
@@ -75,6 +77,13 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
             verdict=verdict,
         )
         return provenance, acceptance, key, accept_key
+
+    def _pinned(self, provenance, acceptance, operator_pub: str | None = None):
+        return {
+            "provenance": {provenance["public_key_ed25519"]},
+            "acceptance": {acceptance["public_key_ed25519"]},
+            "operator": {operator_pub} if operator_pub else set(),
+        }
 
     # --- forged evidence ---
 
@@ -184,12 +193,49 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
             expect_image_id="sha256:" + ("99" * 32),
             operator_go=True,
             allow_production=True,
-            trusted_pubkeys=allow,
+            trusted_pubkeys={provenance["public_key_ed25519"]},
+            trusted_acceptance_pubkeys={acceptance["public_key_ed25519"]},
+            pinned_trust_roots=self._pinned(provenance, acceptance),
         )
         self.assertFalse(authorized)
         self.assertIn("image_id_mismatch", reason)
 
     # --- incorrect workflow identity ---
+
+    def test_self_asserted_workflow_identity_without_independent_binding_rejected(self):
+        key = self.Ed25519PrivateKey.generate()
+        body = self._provenance_body()
+        body["workflow_identity"] = {
+            "repository": "markMaly/infraops-ai",
+            "workflow": "Resolver tests",
+            "run_id": "42",
+            "workflow_sha": "c" * 40,
+        }
+        doc = self.trp.sign_document(body, key, key_source="attacker")
+        ok, reason = self.trp.verify_document(doc, require_ci_identity=True)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "workflow_identity_not_independently_bound")
+
+    def test_env_only_trust_roots_cannot_authorize_production(self):
+        provenance, acceptance, _, _ = self._sign_pair(key_source="secret_pem")
+        authorized, reason, _ = self.deploy_authorization.authorize(
+            provenance=provenance,
+            acceptance=acceptance,
+            expect_source_sha="a" * 40,
+            expect_git_tree_sha="b" * 40,
+            expect_image_id=provenance["image_id"],
+            operator_go=True,
+            allow_production=True,
+            trusted_pubkeys={provenance["public_key_ed25519"]},
+            trusted_acceptance_pubkeys={acceptance["public_key_ed25519"]},
+            pinned_trust_roots={
+                "provenance": set(),
+                "acceptance": set(),
+                "operator": set(),
+            },
+        )
+        self.assertFalse(authorized)
+        self.assertEqual(reason, "pinned_trust_roots_unprovisioned")
 
     def test_incorrect_workflow_repository_rejected(self):
         key = self.Ed25519PrivateKey.generate()
@@ -278,7 +324,9 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
             expect_git_tree_sha="b" * 40,
             operator_go=True,
             allow_production=True,
-            trusted_pubkeys={provenance["public_key_ed25519"], acceptance["public_key_ed25519"]},
+            trusted_pubkeys={provenance["public_key_ed25519"]},
+            trusted_acceptance_pubkeys={acceptance["public_key_ed25519"]},
+            pinned_trust_roots=self._pinned(provenance, acceptance),
         )
         # Ephemeral still denied even if somehow listed — allow_ephemeral=False.
         self.assertFalse(authorized)
@@ -295,6 +343,11 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
             operator_go=True,
             allow_production=True,
             trusted_pubkeys={attacker_pub},  # wrong allowlist
+            pinned_trust_roots={
+                "provenance": {attacker_pub},
+                "acceptance": {acceptance["public_key_ed25519"]},
+                "operator": set(),
+            },
         )
         self.assertFalse(authorized)
         self.assertIn("unauthorized_signing_key", reason)
@@ -311,7 +364,7 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
             trusted_pubkeys=set(),  # empty allowlist
         )
         self.assertFalse(authorized)
-        self.assertEqual(reason, "trusted_pubkey_allowlist_required")
+        self.assertEqual(reason, "pinned_trust_roots_unprovisioned")
 
     def test_acceptance_signed_by_same_key_as_provenance_rejected(self):
         key = self.Ed25519PrivateKey.generate()
@@ -353,6 +406,7 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
             allow_production=True,
             trusted_pubkeys=allow,
             prior_authorization=prior,
+            pinned_trust_roots=self._pinned(provenance, acceptance),
         )
         self.assertFalse(authorized)
         self.assertEqual(reason, "replayed_authorization_rejected")
@@ -401,7 +455,9 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
             expect_git_tree_sha="b" * 40,
             operator_go=True,
             allow_production=True,
-            trusted_pubkeys=allow,
+            trusted_pubkeys={provenance["public_key_ed25519"]},
+            trusted_acceptance_pubkeys={forged["public_key_ed25519"]},
+            pinned_trust_roots=self._pinned(provenance, forged),
         )
         self.assertFalse(authorized)
         self.assertEqual(reason, "self_authorized_deploy_forbidden")
@@ -418,6 +474,7 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
             allow_production=True,
             trusted_pubkeys={provenance["public_key_ed25519"]},
             trusted_acceptance_pubkeys={acceptance["public_key_ed25519"]},
+            pinned_trust_roots=self._pinned(provenance, acceptance),
         )
         self.assertFalse(authorized, reason)
         self.assertEqual(reason, "independent_workflow_and_replay_verification_required")
@@ -435,18 +492,38 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
             operator_go=True, allow_production=True,
             trusted_pubkeys={provenance["public_key_ed25519"]},
             trusted_acceptance_pubkeys={acceptance["public_key_ed25519"]},
+            pinned_trust_roots=self._pinned(provenance, acceptance),
         )
         for field in ("expect_source_sha", "expect_git_tree_sha", "expect_image_id"):
             with self.subTest(field=field):
                 ok, reason, _ = self.deploy_authorization.authorize(**(args | {field: None}))
                 self.assertFalse(ok)
                 self.assertEqual(reason, "expected_release_identity_required")
-        for roots in (set(), {provenance["public_key_ed25519"], acceptance["public_key_ed25519"]}):
-            ok, reason, _ = self.deploy_authorization.authorize(
-                **(args | {"trusted_acceptance_pubkeys": roots})
+        ok, reason, _ = self.deploy_authorization.authorize(
+            **(args | {"pinned_trust_roots": self._pinned(provenance, acceptance) | {"acceptance": set()}})
+        )
+        self.assertFalse(ok)
+        self.assertEqual(reason, "pinned_trust_roots_unprovisioned")
+        overlap = {
+            provenance["public_key_ed25519"],
+            acceptance["public_key_ed25519"],
+        }
+        ok, reason, _ = self.deploy_authorization.authorize(
+            **(
+                args
+                | {
+                    "trusted_pubkeys": overlap,
+                    "trusted_acceptance_pubkeys": overlap,
+                    "pinned_trust_roots": {
+                        "provenance": overlap,
+                        "acceptance": overlap,
+                        "operator": set(),
+                    },
+                }
             )
-            self.assertFalse(ok)
-            self.assertEqual(reason, "disjoint_acceptance_trust_root_required")
+        )
+        self.assertFalse(ok)
+        self.assertEqual(reason, "disjoint_acceptance_trust_root_required")
 
     def test_composed_gate_denies_failed_attestation_and_does_not_consume(self):
         import time
@@ -489,6 +566,9 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
                 trusted_pubkeys={provenance["public_key_ed25519"]},
                 trusted_acceptance_pubkeys={acceptance["public_key_ed25519"]},
                 trusted_operator_pubkeys={approval["public_key_ed25519"]},
+                pinned_trust_roots=self._pinned(
+                    provenance, acceptance, approval["public_key_ed25519"]
+                ),
                 operator_approval=approval, target="nuc",
                 archive_path=Path(td) / "release.tar.gz",
                 trusted_workflow_sha="f" * 40,
@@ -530,13 +610,18 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
                         self.assertFalse(ok)
                         self.assertEqual(reason, "verified_inputs_installer_boundary_not_integrated")
                         self.assertTrue(evidence["archive_contract_verified"])
+                        self.assertTrue(evidence["ledger_consumed"])
                         self.assertFalse(evidence["production_go"])
+                        # Replay without caller-passed prior-authorization must fail.
+                        ok2, reason2, _ = self.deploy_authorization.authorize(**args)
+                        self.assertFalse(ok2)
+                        self.assertEqual(reason2, "authorization_already_consumed")
             import sqlite3
             from contextlib import closing
             with closing(sqlite3.connect(ledger)) as db:
                 self.assertEqual(db.execute(
                     "SELECT COUNT(*) FROM authorization_consumption"
-                ).fetchone()[0], 0)
+                ).fetchone()[0], 1)
 
 
 if __name__ == "__main__":

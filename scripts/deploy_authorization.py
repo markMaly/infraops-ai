@@ -30,6 +30,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from trusted_release_provenance import (  # type: ignore  # noqa: E402
+    load_pinned_trust_roots,
+    resolve_production_trust_roots,
     trusted_pubkey_allowlist,
     verify_acceptance_document,
     verify_document,
@@ -57,6 +59,7 @@ def authorize(
     gh_binary: Path | None = None,
     ledger_path: Path | None = None,
     staging_root: Path | None = None,
+    pinned_trust_roots: dict[str, Any] | None = None,
 ) -> tuple[bool, str, dict[str, Any]]:
     """Return (authorized, reason, evidence). Fail closed on any doubt."""
     evidence: dict[str, Any] = {
@@ -89,8 +92,18 @@ def authorize(
         evidence["reason"] = f"provenance_denied:{reason_p}"
         return False, evidence["reason"], evidence
 
-    allowlist = trusted_pubkeys if trusted_pubkeys is not None else trusted_pubkey_allowlist()
-    # Production path: ephemeral keys are never a trust root; allowlist required.
+    ambient = trusted_pubkeys if trusted_pubkeys is not None else trusted_pubkey_allowlist()
+    if allow_production:
+        allowlist, roots_reason = resolve_production_trust_roots(
+            role="provenance", ambient=ambient or None, pinned=pinned_trust_roots
+        )
+        evidence["pinned_trust_roots_reason"] = roots_reason
+        if allowlist is None:
+            evidence["reason"] = roots_reason
+            return False, evidence["reason"], evidence
+    else:
+        allowlist = ambient
+    # Production path: ephemeral keys are never a trust root; pinned roots required.
     ok_s, reason_s = verify_signer_trust_root(
         provenance,
         trusted_pubkeys=allowlist if allow_production else (allowlist or None),
@@ -117,10 +130,20 @@ def authorize(
         evidence["reason"] = f"acceptance_denied:{reason_a}"
         return False, evidence["reason"], evidence
 
-    acceptance_allowlist = (
+    ambient_acceptance = (
         trusted_acceptance_pubkeys if trusted_acceptance_pubkeys is not None
         else trusted_pubkey_allowlist(env_var="INFRAOPS_ACCEPTANCE_TRUSTED_PUBKEYS")
     )
+    if allow_production:
+        acceptance_allowlist, acc_roots_reason = resolve_production_trust_roots(
+            role="acceptance", ambient=ambient_acceptance or None, pinned=pinned_trust_roots
+        )
+        evidence["pinned_acceptance_roots_reason"] = acc_roots_reason
+        if acceptance_allowlist is None:
+            evidence["reason"] = acc_roots_reason
+            return False, evidence["reason"], evidence
+    else:
+        acceptance_allowlist = ambient_acceptance
     ok_as, reason_as = verify_signer_trust_root(
         acceptance,
         trusted_pubkeys=acceptance_allowlist if allow_production else (acceptance_allowlist or None),
@@ -187,6 +210,17 @@ def authorize(
                 trusted_workflow_sha, gh_binary, ledger_path)):
         evidence["reason"] = "independent_workflow_and_replay_verification_required"
         return False, evidence["reason"], evidence
+    if allow_production:
+        operator_allowlist, op_roots_reason = resolve_production_trust_roots(
+            role="operator",
+            ambient=trusted_operator_pubkeys or None,
+            pinned=pinned_trust_roots,
+        )
+        evidence["pinned_operator_roots_reason"] = op_roots_reason
+        if operator_allowlist is None:
+            evidence["reason"] = op_roots_reason
+            return False, evidence["reason"], evidence
+        trusted_operator_pubkeys = operator_allowlist
     if trusted_operator_pubkeys.intersection(allowlist | acceptance_allowlist):
         evidence["reason"] = "operator_trust_root_not_independent"
         return False, evidence["reason"], evidence
@@ -239,6 +273,14 @@ def authorize(
     except (ValueError, OSError):
         evidence["reason"] = "authorization_ledger_unavailable"
         return False, evidence["reason"], evidence
+    consumed, consumed_reason = ledger.is_consumed(
+        approval_id=approval_id,
+        provenance_sha256=str(provenance.get("content_sha256") or ""),
+        acceptance_sha256=str(acceptance.get("content_sha256") or ""),
+    )
+    if consumed:
+        evidence["reason"] = consumed_reason
+        return False, evidence["reason"], evidence
     # Recheck expiry after potentially slow attestation verification.
     ok, reason = verify_operator_approval(
         operator_approval, provenance=provenance, acceptance=acceptance,
@@ -247,10 +289,19 @@ def authorize(
     if not ok or reason != approval_id:
         evidence["reason"] = "operator_approval_no_longer_valid"
         return False, evidence["reason"], evidence
-    # Deliberately do not consume a real approval until the trusted installer
-    # boundary is integrated. Verification alone does not permit installation.
+    # Single-use consume even though installer is not integrated: a verified
+    # ceremony cannot be replayed. Production remains denied.
+    consumed_ok, consume_reason = ledger.consume(
+        approval_id=approval_id,
+        provenance_sha256=str(provenance.get("content_sha256") or ""),
+        acceptance_sha256=str(acceptance.get("content_sha256") or ""),
+    )
+    if not consumed_ok:
+        evidence["reason"] = consume_reason
+        return False, evidence["reason"], evidence
     evidence["authorization_id"] = approval_id
     evidence["ledger_available"] = True
+    evidence["ledger_consumed"] = True
     evidence["reason"] = "verified_inputs_installer_boundary_not_integrated"
     return False, evidence["reason"], evidence
 
@@ -280,6 +331,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         prior_authorization=prior,
         operator_approval=approval,
         trusted_operator_pubkeys=trusted_pubkey_allowlist(env_var="INFRAOPS_OPERATOR_TRUSTED_PUBKEYS"),
+        pinned_trust_roots=None,
         target=args.target,
         archive_path=args.archive,
         trusted_workflow_sha=args.trusted_workflow_sha,

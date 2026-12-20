@@ -322,6 +322,19 @@ def verify_workflow_identity(
         wf_sha = str(identity.get("workflow_sha") or "")
         if wf_sha and not (_HEX40.fullmatch(wf_sha) or _HEX64.fullmatch(wf_sha)):
             return False, "workflow_sha_invalid"
+        binding = str(identity.get("independent_binding") or "")
+        if binding not in {"github_oidc+actions_api", "github_attestation"}:
+            return False, "workflow_identity_not_independently_bound"
+        if identity.get("oidc_issuer") not in (
+            None,
+            "",
+            "https://token.actions.githubusercontent.com",
+        ) and binding == "github_oidc+actions_api":
+            return False, "workflow_oidc_issuer_mismatch"
+        if binding == "github_oidc+actions_api" and identity.get("oidc_issuer") != (
+            "https://token.actions.githubusercontent.com"
+        ):
+            return False, "workflow_oidc_issuer_missing"
     else:
         # Local/unit assemblies may omit CI env; still reject wrong repo if set.
         if repo and repo not in _TRUSTED_REPOSITORIES:
@@ -607,12 +620,45 @@ def verify_acceptance_document(
     return True, "ok"
 
 
+TRUST_ROOTS_PATH = ROOT / "docs" / "v2381" / "provenance-trust-roots.json"
+_PINNED_KEY_FIELDS = {
+    "provenance": "provenance_keys",
+    "acceptance": "acceptance_keys",
+    "operator": "operator_keys",
+}
+
+
+def load_pinned_trust_roots(path: Path | None = None) -> dict[str, Any]:
+    """Load independently pinned trust roots from the in-repo pin file."""
+    roots_path = Path(path) if path is not None else TRUST_ROOTS_PATH
+    if not roots_path.is_file():
+        raise ValueError("pinned_trust_roots_missing")
+    data = json.loads(roots_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("kind") != "provenance_trust_roots_v1":
+        raise ValueError("pinned_trust_roots_invalid")
+    if data.get("forbid_env_only_trust_roots") is not True:
+        raise ValueError("pinned_trust_roots_must_forbid_env_only")
+    if data.get("production_go") is True:
+        raise ValueError("pinned_trust_roots_production_go_forbidden")
+    out: dict[str, Any] = {"path": str(roots_path)}
+    for role, field in _PINNED_KEY_FIELDS.items():
+        keys = data.get(field) or []
+        if not isinstance(keys, list) or any(not isinstance(k, str) or not k.strip() for k in keys):
+            raise ValueError(f"pinned_trust_roots_{role}_invalid")
+        out[role] = {k.strip() for k in keys}
+    return out
+
+
 def trusted_pubkey_allowlist(
     *,
     env_var: str = "INFRAOPS_PROVENANCE_TRUSTED_PUBKEYS",
     explicit: list[str] | None = None,
 ) -> set[str]:
-    """Return allowlisted Ed25519 public keys (raw base64). Empty = unset."""
+    """Return ambient allowlisted Ed25519 public keys (raw base64). Empty = unset.
+
+    Ambient env keys are **not** an independent trust root. Production deploy
+    must intersect them with ``load_pinned_trust_roots()``.
+    """
     keys: set[str] = set()
     if explicit:
         keys.update(k.strip() for k in explicit if k and k.strip())
@@ -623,6 +669,28 @@ def trusted_pubkey_allowlist(
             if part:
                 keys.add(part)
     return keys
+
+
+def resolve_production_trust_roots(
+    *,
+    role: str,
+    ambient: set[str] | None,
+    pinned: dict[str, Any] | None = None,
+) -> tuple[set[str] | None, str]:
+    """Production roots = pinned file. Ambient/env may only narrow, never invent."""
+    try:
+        roots = pinned if pinned is not None else load_pinned_trust_roots()
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        return None, str(exc) if str(exc).startswith("pinned_") else "pinned_trust_roots_unreadable"
+    pinned_keys = set(roots.get(role) or [])
+    if not pinned_keys:
+        return None, "pinned_trust_roots_unprovisioned"
+    if ambient:
+        extra = set(ambient) - pinned_keys
+        if extra:
+            return None, "trust_roots_not_independently_pinned"
+        return set(ambient), "ok"
+    return pinned_keys, "ok"
 
 
 def verify_signer_trust_root(
@@ -727,6 +795,14 @@ def assemble_from_evidence_dir(
         sbom_ok, sbom_reason, sbom_meta = validate_cyclonedx_sbom(sbom_path)
 
     identity = collect_workflow_identity()
+    if require_ci_identity:
+        # Self-asserted GITHUB_* is insufficient — bind OIDC + Actions API.
+        from github_oidc_identity import bind_ci_workflow_identity
+
+        try:
+            identity = bind_ci_workflow_identity(identity, expect_source_sha=source)
+        except Exception as exc:
+            raise SystemExit(f"workflow_identity_independent_bind_failed:{exc}") from exc
     # Local assemble: allow missing CI; CI assemble should set require_ci_identity.
     id_ok, id_reason = verify_workflow_identity(identity, require_ci=require_ci_identity)
 

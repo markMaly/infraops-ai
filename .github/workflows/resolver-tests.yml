@@ -515,6 +515,7 @@ jobs:
   v2381-remount-image:
     permissions:
       contents: read
+      actions: read
       id-token: write
       attestations: write
     # V2.38.1 package-native remount image — NEW tag; never overwrites Exact f98a2ed9.
@@ -639,6 +640,7 @@ jobs:
       - name: Trusted artifact provenance (Ed25519; unkeyed SHA-256 insufficient)
         env:
           PYTHONPATH: 'tests:.'
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           # Authentic BUILD-003 provenance: Ed25519 + workflow identity + source/tree
@@ -650,20 +652,22 @@ jobs:
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             git fetch --depth=1 origin "${{ github.event.pull_request.head.sha }}"
             TREE="$(git rev-parse '${{ github.event.pull_request.head.sha }}^{tree}')"
-            PYTHONPATH=tests:. python3 -B scripts/trusted_release_provenance.py assemble \
-              --evidence-dir docs/v2381/evidence \
-              --source-sha "${{ github.event.pull_request.head.sha }}" \
-              --git-tree-sha "${TREE}" \
-              --acceptance-verdict HOLD \
-              --require-ci-identity
+            SOURCE_SHA="${{ github.event.pull_request.head.sha }}"
           else
             TREE="$(git rev-parse 'HEAD^{tree}')"
-            PYTHONPATH=tests:. python3 -B scripts/trusted_release_provenance.py assemble \
-              --evidence-dir docs/v2381/evidence \
-              --git-tree-sha "${TREE}" \
-              --acceptance-verdict HOLD \
-              --require-ci-identity
+            SOURCE_SHA="$(git rev-parse HEAD)"
           fi
+          # Trusted CI/security matrix from Checks API — incomplete ≠ PASS.
+          PYTHONPATH=tests:. python3 -B scripts/collect_ci_matrix.py \
+            --sha "${SOURCE_SHA}" \
+            --out docs/v2381/evidence/ci-matrix.json
+          PYTHONPATH=tests:. python3 -B scripts/trusted_release_provenance.py assemble \
+            --evidence-dir docs/v2381/evidence \
+            --source-sha "${SOURCE_SHA}" \
+            --git-tree-sha "${TREE}" \
+            --ci-matrix docs/v2381/evidence/ci-matrix.json \
+            --acceptance-verdict HOLD \
+            --require-ci-identity
           test -s docs/v2381/evidence/trusted-release-provenance.json
           test -s docs/v2381/evidence/independent-acceptance-evidence.json
           # Bind tree to provenance source_sha (PR head), not merge-ref HEAD —

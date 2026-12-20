@@ -91,6 +91,35 @@ class AuthorizationLedger:
         except (sqlite3.Error, OSError, ValueError):
             return False
 
+    def evidence_id(self, provenance_sha256: str, acceptance_sha256: str) -> str:
+        return hashlib.sha256(
+            (provenance_sha256 + ":" + acceptance_sha256).encode("ascii")
+        ).hexdigest()
+
+    def is_consumed(self, *, approval_id: str, provenance_sha256: str,
+                    acceptance_sha256: str) -> tuple[bool, str]:
+        """Read-only replay check. Does not consume."""
+        values = (approval_id, provenance_sha256, acceptance_sha256)
+        if not all(isinstance(value, str) and _HEX64.fullmatch(value)
+                   for value in values):
+            return True, "invalid_authorization_identity"
+        if not self.check_available():
+            return True, "authorization_ledger_unavailable"
+        evidence_id = self.evidence_id(provenance_sha256, acceptance_sha256)
+        try:
+            with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro",
+                                         uri=True, timeout=5)) as db:
+                row = db.execute(
+                    "SELECT approval_id, evidence_id FROM authorization_consumption "
+                    "WHERE approval_id = ? OR evidence_id = ?",
+                    (approval_id, evidence_id),
+                ).fetchone()
+        except (sqlite3.Error, OSError, ValueError):
+            return True, "authorization_ledger_unavailable"
+        if row:
+            return True, "authorization_already_consumed"
+        return False, "ok"
+
     def consume(self, *, approval_id: str, provenance_sha256: str,
                 acceptance_sha256: str) -> tuple[bool, str]:
         """Atomically consume both approval and evidence pair, once only."""
