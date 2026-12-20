@@ -1,23 +1,20 @@
 """INT-002 — Network Intelligence ↔ Twin / Memory adapters.
 
-Evidence-based: when twin graph / memory facts contracts are satisfied, compute
-WAN path-loss, cross-device cascade, historical WAN incidents, drift recurrence,
-and network dependency-aware RCA. When deps or evidence are missing → honest
-unavailable (never fabricate; never mutate Multi-WAN / physical paths).
+Evidence-based: when a Phase 3 ``TwinDependencyGraph`` / Phase 4
+``SqliteMemoryStore`` contract is satisfied, compute WAN path-loss, cross-device
+cascade, historical WAN incidents, drift recurrence, and network
+dependency-aware RCA. When deps or evidence are missing → honest unavailable
+(never fabricate; never mutate Multi-WAN / physical paths).
 
-Does not import Phase 3/4 packages — uses structural Protocols so #31/#30 can
-wire without owning those modules from this PR.
+Does not import Phase 3/4 packages — duck-types the real contracts so #31/#30
+can wire without owning those modules from this PR. Hermetic fakes live in tests.
 """
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping, MutableMapping, Sequence
+from dataclasses import asdict, is_dataclass
+from typing import Any, Mapping, Sequence
 
-from resolver.application.ports.network_intelligence import (
-    NetworkMemoryFactsPort,
-    TwinCascadeGraphPort,
-)
 from resolver.domain.contracts.network_intelligence import (
     CrossDeviceCascadeResult,
     DependencySurfaceStatus,
@@ -42,130 +39,224 @@ def _risk_for(affected_count: int, depth: int, *, known: bool) -> str:
     return "limited"
 
 
-@dataclass
-class SimpleNetworkTwinGraph:
-    """Hermetic / wiring twin graph — structural TwinCascadeGraphPort.
+def record_as_mapping(row: Any) -> dict[str, Any] | None:
+    """Convert Memory store rows (mapping or typed record) to a plain dict."""
+    if row is None:
+        return None
+    if isinstance(row, Mapping):
+        return dict(row)
+    if is_dataclass(row) and not isinstance(row, type):
+        try:
+            return asdict(row)
+        except (TypeError, ValueError):
+            pass
+    raw = getattr(row, "__dict__", None)
+    if isinstance(raw, dict):
+        return {k: v for k, v in raw.items() if not str(k).startswith("_")}
+    return None
 
-    Edges are parent→child impact (parent failure cascades to children).
+
+def _asset_id_from_registry_row(row: Any) -> str | None:
+    if row is None:
+        return None
+    asset = getattr(row, "asset", None)
+    if asset is not None:
+        aid = getattr(asset, "id", None)
+        if aid:
+            return str(aid)
+    if isinstance(row, Mapping):
+        nested = row.get("asset")
+        if isinstance(nested, Mapping) and nested.get("id"):
+            return str(nested["id"])
+        if row.get("id"):
+            return str(row["id"])
+        if row.get("asset_id"):
+            return str(row["asset_id"])
+    aid = getattr(row, "id", None) or getattr(row, "asset_id", None)
+    return str(aid) if aid else None
+
+
+def twin_graph_contract_satisfied(graph: Any) -> bool:
+    if graph is None:
+        return False
+    nodes = getattr(graph, "nodes", None)
+    forward = getattr(graph, "forward", None)
+    if nodes is None or forward is None:
+        return False
+    if not callable(getattr(graph, "descendants", None)):
+        return False
+    if not callable(getattr(graph, "ancestors", None)):
+        return False
+    return True
+
+
+def memory_store_contract_satisfied(store: Any) -> bool:
+    if store is None:
+        return False
+    return all(
+        callable(getattr(store, name, None))
+        for name in ("list_by_fingerprint", "list_correlations", "list_rca")
+    )
+
+
+class TwinDependencyGraphView:
+    """Wrap a real TwinDependencyGraph (+ optional registry) for Network INT-002.
+
+    Cycle-safe: cascading depth uses a bounded walk over ``forward`` and never
+    calls an unbounded graph ``cascading_depth`` implementation.
     """
 
-    nodes: set[str] = field(default_factory=set)
-    forward: dict[str, set[str]] = field(default_factory=dict)
-    reverse: dict[str, set[str]] = field(default_factory=dict)
-    aliases: dict[str, str] = field(default_factory=dict)
+    def __init__(self, graph: Any, registry: Any | None = None) -> None:
+        if not twin_graph_contract_satisfied(graph):
+            raise ValueError("twin_graph_contract_unsatisfied")
+        self._graph = graph
+        self._registry = registry
 
-    def add_node(self, asset_id: str, *, aliases: Iterable[str] | None = None) -> None:
-        aid = str(asset_id).strip()
-        if not aid:
-            raise ValueError("asset_id_required")
-        self.nodes.add(aid)
-        self.aliases[aid.lower()] = aid
-        for alias in aliases or ():
-            key = str(alias).strip()
-            if key:
-                self.aliases[key.lower()] = aid
+    def node_ids(self) -> set[str]:
+        return {str(n) for n in (getattr(self._graph, "nodes", None) or ()) if str(n).strip()}
 
-    def add_edge(self, parent: str, child: str) -> None:
-        p = self.resolve_asset(parent) or str(parent).strip()
-        c = self.resolve_asset(child) or str(child).strip()
-        if not p or not c:
-            raise ValueError("edge_endpoints_required")
-        if p == c:
-            raise ValueError("dependency_self_loop")
-        self.nodes.add(p)
-        self.nodes.add(c)
-        self.aliases.setdefault(p.lower(), p)
-        self.aliases.setdefault(c.lower(), c)
-        self.forward.setdefault(p, set()).add(c)
-        self.reverse.setdefault(c, set()).add(p)
+    def has_node(self, asset_id: str) -> bool:
+        return str(asset_id) in self.node_ids()
 
     def resolve_asset(self, token: str) -> str | None:
         key = str(token or "").strip()
         if not key:
             return None
-        if key in self.nodes:
+        nodes = self.node_ids()
+        if key in nodes:
             return key
-        return self.aliases.get(key.lower())
-
-    def has_node(self, asset_id: str) -> bool:
-        return str(asset_id) in self.nodes
+        lowered = {n.lower(): n for n in nodes}
+        if key.lower() in lowered:
+            return lowered[key.lower()]
+        registry = self._registry
+        if registry is None:
+            return None
+        for meth_name in ("get_by_name", "get_by_adapter"):
+            meth = getattr(registry, meth_name, None)
+            if not callable(meth):
+                continue
+            aid = _asset_id_from_registry_row(meth(key))
+            if aid and aid in nodes:
+                return aid
+        get = getattr(registry, "get", None)
+        if callable(get):
+            row = get(key)
+            if row is not None:
+                aid = _asset_id_from_registry_row(row) or key
+                if aid in nodes:
+                    return aid
+        return None
 
     def descendants(self, root: str) -> set[str]:
-        resolved = self.resolve_asset(root) or root
-        affected: set[str] = set()
-        todo = [resolved]
-        while todo:
-            node = todo.pop()
-            if node in affected:
-                continue
-            affected.add(node)
-            todo.extend(self.forward.get(node, ()))
-        return affected
+        resolved = self.resolve_asset(root) or str(root)
+        try:
+            found = self._graph.descendants(resolved)
+        except Exception:
+            found = set()
+        return {str(x) for x in (found or ())}
 
     def ancestors(self, leaf: str) -> set[str]:
-        resolved = self.resolve_asset(leaf) or leaf
-        seen: set[str] = set()
-        todo = [resolved]
-        while todo:
-            node = todo.pop()
-            if node in seen:
-                continue
-            seen.add(node)
-            todo.extend(self.reverse.get(node, ()))
-        return seen
+        resolved = self.resolve_asset(leaf) or str(leaf)
+        try:
+            found = self._graph.ancestors(resolved)
+        except Exception:
+            found = set()
+        return {str(x) for x in (found or ())}
+
+    def _children(self, node: str) -> tuple[str, ...]:
+        forward = getattr(self._graph, "forward", {}) or {}
+        kids = forward.get(node, ()) if isinstance(forward, Mapping) else ()
+        return tuple(str(c) for c in kids)
+
+    def has_cycle(self) -> bool:
+        nodes = self.node_ids()
+        indegree = {n: 0 for n in nodes}
+        forward = getattr(self._graph, "forward", {}) or {}
+        if not isinstance(forward, Mapping):
+            return True
+        for parent, children in forward.items():
+            parent_id = str(parent)
+            indegree.setdefault(parent_id, indegree.get(parent_id, 0))
+            for child in children or ():
+                child_id = str(child)
+                indegree[child_id] = indegree.get(child_id, 0) + 1
+                indegree.setdefault(parent_id, indegree.get(parent_id, 0))
+        queue = [n for n, d in indegree.items() if d == 0]
+        visited = 0
+        steps = 0
+        limit = max(1, len(indegree) * (len(indegree) + 2) + 8)
+        while queue:
+            steps += 1
+            if steps > limit:
+                return True
+            node = queue.pop()
+            visited += 1
+            children = forward.get(node, ()) if isinstance(forward, Mapping) else ()
+            for child in children or ():
+                child_id = str(child)
+                indegree[child_id] = indegree.get(child_id, 0) - 1
+                if indegree[child_id] == 0:
+                    queue.append(child_id)
+        return visited != len(indegree)
+
+    def edge_count(self) -> int:
+        forward = getattr(self._graph, "forward", {}) or {}
+        if not isinstance(forward, Mapping):
+            return 0
+        return sum(len(children or ()) for children in forward.values())
 
     def cascading_depth(self, root: str) -> int:
-        resolved = self.resolve_asset(root) or root
+        if self.has_cycle():
+            raise ValueError("twin_graph_cycle")
+        resolved = self.resolve_asset(root) or str(root)
+        nodes = self.node_ids()
         depth = {resolved: 0}
         todo = [resolved]
         max_d = 0
+        steps = 0
+        limit = max(1, len(nodes) * (len(nodes) + 2) + 8)
         while todo:
+            steps += 1
+            if steps > limit:
+                raise ValueError("twin_graph_cycle")
             node = todo.pop()
-            for child in self.forward.get(node, ()):
+            for child in self._children(node):
                 nd = depth[node] + 1
-                if child not in depth or nd > depth[child]:
-                    depth[child] = nd
-                    max_d = max(max_d, nd)
-                    todo.append(child)
+                if child in depth and nd <= depth[child]:
+                    continue
+                if child in depth and nd > depth[child]:
+                    raise ValueError("twin_graph_cycle")
+                depth[child] = nd
+                max_d = max(max_d, nd)
+                todo.append(child)
         return max_d
 
-    def node_ids(self) -> set[str]:
-        return set(self.nodes)
 
+class MemoryStoreFactsView:
+    """Wrap a real SqliteMemoryStore (or duck-typed equivalent) as facts."""
 
-@dataclass
-class InMemoryNetworkMemoryFacts:
-    """Hermetic memory facts store satisfying NetworkMemoryFactsPort."""
+    def __init__(self, store: Any) -> None:
+        if not memory_store_contract_satisfied(store):
+            raise ValueError("memory_store_contract_unsatisfied")
+        self._store = store
 
-    incidents_by_fp: MutableMapping[str, list[Mapping[str, Any]]] = field(default_factory=dict)
-    correlations_by_key: MutableMapping[str, list[Mapping[str, Any]]] = field(default_factory=dict)
-    rca_by_incident: MutableMapping[str, list[Mapping[str, Any]]] = field(default_factory=dict)
-    drift_by_key: MutableMapping[str, list[Mapping[str, Any]]] = field(default_factory=dict)
-
-    def list_incidents_by_fingerprint(
+    def list_by_fingerprint(
         self, fingerprint: str, *, limit: int = 20
     ) -> Sequence[Mapping[str, Any]]:
-        rows = self.incidents_by_fp.get(str(fingerprint), [])
-        return tuple(rows[: max(1, int(limit))])
+        rows = self._store.list_by_fingerprint(fingerprint, limit=limit)
+        return tuple(m for m in (record_as_mapping(r) for r in (rows or ())) if m is not None)
 
     def list_correlations(
         self, key: str, *, limit: int = 50
     ) -> Sequence[Mapping[str, Any]]:
-        rows = self.correlations_by_key.get(str(key), [])
-        return tuple(rows[: max(1, int(limit))])
+        rows = self._store.list_correlations(key, limit=limit)
+        return tuple(m for m in (record_as_mapping(r) for r in (rows or ())) if m is not None)
 
     def list_rca(
         self, incident_id: str, *, limit: int = 20
     ) -> Sequence[Mapping[str, Any]]:
-        rows = self.rca_by_incident.get(str(incident_id), [])
-        return tuple(rows[: max(1, int(limit))])
-
-    def list_drift_occurrences(
-        self, *, device: str, property_id: str, limit: int = 50
-    ) -> Sequence[Mapping[str, Any]]:
-        key = f"{device}:{property_id}"
-        rows = self.drift_by_key.get(key, [])
-        return tuple(rows[: max(1, int(limit))])
+        rows = self._store.list_rca(incident_id, limit=limit)
+        return tuple(m for m in (record_as_mapping(r) for r in (rows or ())) if m is not None)
 
 
 class UnavailableTwinNetworkAdapter:
@@ -287,31 +378,69 @@ class UnavailableMemoryNetworkAdapter:
         )
 
 
-class EvidenceTwinNetworkAdapter:
-    """Real twin-backed network adapter when TwinCascadeGraphPort is satisfied."""
+def _unavailable_path_loss(
+    *, wan_path: str, reason: str, now: float | None
+) -> WanPathLossResult:
+    return WanPathLossResult(
+        wan_path=wan_path,
+        origin_asset_id=None,
+        affected_asset_ids=(),
+        cascading_depth=0,
+        risk="unknown",
+        readiness="unavailable",
+        reason=reason,
+        confidence="unknown",
+        observed_at=_stamp(now),
+    )
 
-    def __init__(self, graph: TwinCascadeGraphPort):
-        self._graph = graph
+
+def _unavailable_cascade(
+    *, origin: str, reason: str, now: float | None
+) -> CrossDeviceCascadeResult:
+    return CrossDeviceCascadeResult(
+        origin=origin,
+        origin_asset_id=None,
+        affected_asset_ids=(),
+        cascading_depth=0,
+        risk="unknown",
+        readiness="unavailable",
+        reason=reason,
+        confidence="unknown",
+        observed_at=_stamp(now),
+    )
+
+
+class EvidenceTwinNetworkAdapter:
+    """Twin-backed network adapter when a TwinDependencyGraph contract is satisfied."""
+
+    def __init__(self, graph: Any, *, registry: Any | None = None) -> None:
+        if isinstance(graph, TwinDependencyGraphView):
+            self._graph = graph
+        else:
+            self._graph = TwinDependencyGraphView(graph, registry)
+
+    def _cycle_blocked(self) -> bool:
+        return self._graph.has_cycle()
 
     def path_loss_context(
         self, *, wan_path: str, now: float | None = None
     ) -> WanPathLossResult:
         stamp = _stamp(now)
+        if self._cycle_blocked():
+            return _unavailable_path_loss(
+                wan_path=wan_path, reason="twin_graph_cycle", now=stamp
+            )
         origin = self._graph.resolve_asset(wan_path)
         if origin is None or not self._graph.has_node(origin):
-            return WanPathLossResult(
-                wan_path=wan_path,
-                origin_asset_id=None,
-                affected_asset_ids=(),
-                cascading_depth=0,
-                risk="unknown",
-                readiness="unavailable",
-                reason="wan_path_not_in_twin_graph",
-                confidence="unknown",
-                observed_at=stamp,
+            return _unavailable_path_loss(
+                wan_path=wan_path, reason="wan_path_not_in_twin_graph", now=stamp
             )
-        affected = tuple(sorted(self._graph.descendants(origin)))
-        depth = self._graph.cascading_depth(origin)
+        try:
+            affected = tuple(sorted(self._graph.descendants(origin)))
+            depth = self._graph.cascading_depth(origin)
+        except ValueError as exc:
+            reason = "twin_graph_cycle" if "cycle" in str(exc) else "twin_graph_query_failed"
+            return _unavailable_path_loss(wan_path=wan_path, reason=reason, now=stamp)
         risk = _risk_for(len(affected), depth, known=True)
         readiness = "ready" if len(affected) > 1 or depth > 0 else "partial"
         return WanPathLossResult(
@@ -323,6 +452,8 @@ class EvidenceTwinNetworkAdapter:
             readiness=readiness,  # type: ignore[arg-type]
             reason="",
             confidence="inferred" if readiness == "ready" else "observed",
+            evidence_ids=affected,
+            observed_path=origin,
             observed_at=stamp,
         )
 
@@ -330,21 +461,21 @@ class EvidenceTwinNetworkAdapter:
         self, *, origin: str, now: float | None = None
     ) -> CrossDeviceCascadeResult:
         stamp = _stamp(now)
+        if self._cycle_blocked():
+            return _unavailable_cascade(
+                origin=origin, reason="twin_graph_cycle", now=stamp
+            )
         asset = self._graph.resolve_asset(origin)
         if asset is None or not self._graph.has_node(asset):
-            return CrossDeviceCascadeResult(
-                origin=origin,
-                origin_asset_id=None,
-                affected_asset_ids=(),
-                cascading_depth=0,
-                risk="unknown",
-                readiness="unavailable",
-                reason="origin_not_in_twin_graph",
-                confidence="unknown",
-                observed_at=stamp,
+            return _unavailable_cascade(
+                origin=origin, reason="origin_not_in_twin_graph", now=stamp
             )
-        affected = tuple(sorted(self._graph.descendants(asset)))
-        depth = self._graph.cascading_depth(asset)
+        try:
+            affected = tuple(sorted(self._graph.descendants(asset)))
+            depth = self._graph.cascading_depth(asset)
+        except ValueError as exc:
+            reason = "twin_graph_cycle" if "cycle" in str(exc) else "twin_graph_query_failed"
+            return _unavailable_cascade(origin=origin, reason=reason, now=stamp)
         risk = _risk_for(len(affected), depth, known=True)
         readiness = "ready" if len(affected) > 1 else "partial"
         return CrossDeviceCascadeResult(
@@ -356,6 +487,8 @@ class EvidenceTwinNetworkAdapter:
             readiness=readiness,  # type: ignore[arg-type]
             reason="",
             confidence="inferred",
+            evidence_ids=affected,
+            observed_path=asset,
             observed_at=stamp,
         )
 
@@ -368,6 +501,15 @@ class EvidenceTwinNetworkAdapter:
         now: float | None = None,
     ) -> NetworkDependencyRcaResult:
         stamp = _stamp(now)
+        if self._cycle_blocked():
+            return NetworkDependencyRcaResult(
+                incident_id=incident_id,
+                symptom_asset_ids=(),
+                hypotheses=(),
+                readiness="unavailable",
+                reason="twin_graph_cycle",
+                observed_at=stamp,
+            )
         symptoms: list[str] = []
         for raw in symptom_asset_ids:
             resolved = self._graph.resolve_asset(str(raw)) or str(raw).strip()
@@ -447,9 +589,14 @@ class EvidenceTwinNetworkAdapter:
 
     def surface_status(self, *, now: float | None = None) -> tuple[DependencySurfaceStatus, ...]:
         stamp = _stamp(now)
-        empty = not self._graph.node_ids()
-        readiness = "unavailable" if empty else "ready"
-        reason = "twin_graph_empty" if empty else "twin_graph_contract_satisfied"
+        if self._cycle_blocked():
+            readiness, reason = "unavailable", "twin_graph_cycle"
+        elif not self._graph.node_ids():
+            readiness, reason = "unavailable", "twin_graph_empty"
+        elif self._graph.edge_count() <= 0:
+            readiness, reason = "partial", "twin_graph_nodes_without_edges"
+        else:
+            readiness, reason = "ready", "twin_graph_contract_satisfied"
         return (
             DependencySurfaceStatus(
                 surface="twin_path_loss_sim",
@@ -472,20 +619,56 @@ class EvidenceTwinNetworkAdapter:
         )
 
 
-class EvidenceMemoryNetworkAdapter:
-    """Real memory-backed network adapter when NetworkMemoryFactsPort is satisfied."""
+def _drift_fingerprints(device: str, property_id: str) -> tuple[str, ...]:
+    return (
+        f"drift:{device}:{property_id}",
+        f"{device}:{property_id}",
+        f"config_drift:{device}:{property_id}",
+    )
 
-    def __init__(self, facts: NetworkMemoryFactsPort):
-        self._facts = facts
+
+class EvidenceMemoryNetworkAdapter:
+    """Memory-backed network adapter when a SqliteMemoryStore contract is satisfied."""
+
+    def __init__(
+        self,
+        facts: Any,
+        *,
+        probe_fingerprints: Sequence[str] | None = None,
+        probe_correlation_keys: Sequence[str] | None = None,
+    ) -> None:
+        if isinstance(facts, MemoryStoreFactsView):
+            self._facts = facts
+        else:
+            self._facts = MemoryStoreFactsView(facts)
+        self._probe_fingerprints = tuple(str(x) for x in (probe_fingerprints or ()) if str(x).strip())
+        self._probe_correlation_keys = tuple(
+            str(x) for x in (probe_correlation_keys or ()) if str(x).strip()
+        )
 
     def drift_recurrence(
         self, *, device: str, property_id: str, now: float | None = None
     ) -> DriftRecurrenceResult:
         stamp = _stamp(now)
-        rows = list(self._facts.list_drift_occurrences(device=device, property_id=property_id))
-        # Also pull correlations keyed by device:property as supporting evidence.
-        corr = list(self._facts.list_correlations(f"{device}:{property_id}"))
-        support = len(rows) + len(corr)
+        incidents: list[Mapping[str, Any]] = []
+        seen: set[str] = set()
+        for fingerprint in _drift_fingerprints(device, property_id):
+            for row in self._facts.list_by_fingerprint(fingerprint):
+                key = str(row.get("incident_id") or row.get("id") or fingerprint)
+                if key in seen:
+                    continue
+                seen.add(key)
+                incidents.append(dict(row))
+        corr: list[Mapping[str, Any]] = []
+        corr_seen: set[str] = set()
+        for key in (f"{device}:{property_id}", f"drift:{device}:{property_id}", device):
+            for row in self._facts.list_correlations(key):
+                cid = str(row.get("id") or f"{row.get('left_key')}:{row.get('right_key')}")
+                if cid in corr_seen:
+                    continue
+                corr_seen.add(cid)
+                corr.append(dict(row))
+        support = len(incidents) + len(corr)
         if support == 0:
             return DriftRecurrenceResult(
                 device=device,
@@ -496,15 +679,13 @@ class EvidenceMemoryNetworkAdapter:
                 reason="no_drift_recurrence_evidence",
                 observed_at=stamp,
             )
-        occurrences = tuple(dict(r) for r in rows) + tuple(
-            {"source": "correlation", **dict(c)} for c in corr
-        )
+        occurrences = tuple(incidents) + tuple({"source": "correlation", **dict(c)} for c in corr)
         return DriftRecurrenceResult(
             device=device,
             property_id=property_id,
             occurrences=occurrences,
             support_count=support,
-            readiness="ready" if len(rows) >= 1 else "partial",
+            readiness="ready" if incidents or len(corr) >= 1 else "partial",
             reason="",
             observed_at=stamp,
         )
@@ -513,7 +694,7 @@ class EvidenceMemoryNetworkAdapter:
         self, *, fingerprint: str, now: float | None = None
     ) -> HistoricalWanIncidentsResult:
         stamp = _stamp(now)
-        incidents = [dict(r) for r in self._facts.list_incidents_by_fingerprint(fingerprint)]
+        incidents = [dict(r) for r in self._facts.list_by_fingerprint(fingerprint)]
         if not incidents:
             return HistoricalWanIncidentsResult(
                 fingerprint=fingerprint,
@@ -522,7 +703,6 @@ class EvidenceMemoryNetworkAdapter:
                 reason="no_wan_incident_memory",
                 observed_at=stamp,
             )
-        # Attach RCA rows when present — still advisory.
         enriched: list[Mapping[str, Any]] = []
         for inc in incidents:
             item = dict(inc)
@@ -540,19 +720,67 @@ class EvidenceMemoryNetworkAdapter:
             observed_at=stamp,
         )
 
+    def _probe_has_evidence(self) -> bool | None:
+        if not self._probe_fingerprints and not self._probe_correlation_keys:
+            return None
+        for fingerprint in self._probe_fingerprints:
+            if self._facts.list_by_fingerprint(fingerprint):
+                return True
+        for key in self._probe_correlation_keys:
+            if self._facts.list_correlations(key):
+                return True
+        return False
+
     def surface_status(self, *, now: float | None = None) -> tuple[DependencySurfaceStatus, ...]:
         stamp = _stamp(now)
+        probed = self._probe_has_evidence()
+        if probed is True:
+            readiness, reason = "ready", "memory_evidence_present"
+        elif probed is False:
+            readiness, reason = "unavailable", "memory_facts_empty"
+        else:
+            readiness, reason = "partial", "memory_store_wired_retrieve_required"
         return (
             DependencySurfaceStatus(
                 surface="memory_drift_recurrence",
-                readiness="ready",
-                reason="memory_facts_contract_satisfied",
+                readiness=readiness,  # type: ignore[arg-type]
+                reason=reason,
                 observed_at=stamp,
             ),
             DependencySurfaceStatus(
                 surface="memory_wan_incident_retrieve",
-                readiness="ready",
-                reason="memory_facts_contract_satisfied",
+                readiness=readiness,  # type: ignore[arg-type]
+                reason=reason,
                 observed_at=stamp,
             ),
         )
+
+
+def twin_adapter_for(graph: Any | None, *, registry: Any | None = None) -> Any:
+    """Return Evidence twin adapter when the #31 graph contract is satisfied."""
+    if graph is None or not twin_graph_contract_satisfied(graph):
+        return UnavailableTwinNetworkAdapter()
+    try:
+        return EvidenceTwinNetworkAdapter(graph, registry=registry)
+    except ValueError:
+        return UnavailableTwinNetworkAdapter()
+
+
+def memory_adapter_for(
+    store: Any | None,
+    *,
+    probe_fingerprints: Sequence[str] | None = None,
+    probe_correlation_keys: Sequence[str] | None = None,
+) -> Any:
+    """Return Evidence memory adapter when the #30 store contract is satisfied."""
+    if store is None or not memory_store_contract_satisfied(store):
+        return UnavailableMemoryNetworkAdapter()
+    try:
+        return EvidenceMemoryNetworkAdapter(
+            store,
+            probe_fingerprints=probe_fingerprints,
+            probe_correlation_keys=probe_correlation_keys,
+        )
+    except ValueError:
+        return UnavailableMemoryNetworkAdapter()
+

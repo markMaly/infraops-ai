@@ -5,7 +5,8 @@ hidden-problem honesty. Authority is always ``none``. Never Multi-WAN V10
 overwrite, never full-config restore, never invent devices.
 
 Twin path-loss / cascade-context and memory recurrence retrieve are typed
-ports that report DEPENDENCY_BLOCKED until Phase 3 / Phase 4 exit PASS.
+ports. When Phase 3 Twin / Phase 4 Memory contracts are wired they return
+evidence-based results; otherwise they report honest unavailable.
 """
 from __future__ import annotations
 
@@ -321,10 +322,19 @@ class HiddenProblemSurface:
         object.__setattr__(self, "status", status)
         if self.fabricated:
             raise ValueError("fabricated_hidden_problems_forbidden")
-        # Honesty: unavailable collectors must not look like healthy empty.
+        if self.grafana_available is not None and type(self.grafana_available) is not bool:
+            raise ValueError("grafana_available_invalid")
+        if self.collector_available is not None and type(self.collector_available) is not bool:
+            raise ValueError("collector_available_invalid")
+        # Honesty: unavailable / unknown collectors must not look like healthy empty.
         if status in {"unavailable", "grafana_unavailable", "collector_unavailable"}:
             if self.problems:
                 raise ValueError("unavailable_must_not_carry_problems")
+        if status == "ok":
+            if self.grafana_available is not True:
+                raise ValueError("hidden_ok_requires_grafana_available")
+            if self.collector_available is not True:
+                raise ValueError("hidden_ok_requires_collector_available")
         object.__setattr__(self, "observed_at", _ts(self.observed_at))
         _forbid_physical(
             authority=self.authority,
@@ -402,6 +412,8 @@ class WanPathLossResult:
     readiness: DependencyReadiness
     reason: str = ""
     confidence: str = "unknown"
+    evidence_ids: tuple[str, ...] = ()
+    observed_path: str = ""
     simulation_only: bool = True
     physical_writes: bool = False
     authority: Authority = "none"
@@ -419,6 +431,8 @@ class WanPathLossResult:
             raise ValueError("path_loss_must_be_simulation_only")
         if self.authority != "none":
             raise ValueError("network_authority_must_be_none")
+        object.__setattr__(self, "evidence_ids", tuple(str(x) for x in self.evidence_ids if str(x).strip()))
+        object.__setattr__(self, "observed_path", str(self.observed_path or "").strip())
         object.__setattr__(self, "observed_at", _ts(self.observed_at))
         if type(self.cascading_depth) is not int or self.cascading_depth < 0:
             raise ValueError("cascading_depth_invalid")
@@ -438,6 +452,8 @@ class CrossDeviceCascadeResult:
     readiness: DependencyReadiness
     reason: str = ""
     confidence: str = "unknown"
+    evidence_ids: tuple[str, ...] = ()
+    observed_path: str = ""
     simulation_only: bool = True
     physical_writes: bool = False
     authority: Authority = "none"
@@ -451,6 +467,8 @@ class CrossDeviceCascadeResult:
             raise ValueError("dependency_readiness_invalid")
         if self.physical_writes or self.execution_authorization or not self.simulation_only:
             raise ValueError("cascade_mutate_forbidden")
+        object.__setattr__(self, "evidence_ids", tuple(str(x) for x in self.evidence_ids if str(x).strip()))
+        object.__setattr__(self, "observed_path", str(self.observed_path or "").strip())
         if self.authority != "none":
             raise ValueError("network_authority_must_be_none")
         object.__setattr__(self, "observed_at", _ts(self.observed_at))

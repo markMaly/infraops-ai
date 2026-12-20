@@ -6,12 +6,13 @@ import tempfile
 import unittest
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from resolver.application.use_cases.network_intelligence import (
     NetworkIntelligenceService,
     network_feature_honesty,
 )
+from resolver.bootstrap.network_wiring import network_wiring_status, wire_network_intelligence
 from resolver.domain.contracts.network_intelligence import (
     INTEGRATION_SURFACES,
     NETWORK_SCHEMA_VERSION,
@@ -20,15 +21,17 @@ from resolver.domain.contracts.network_intelligence import (
     NetworkNode,
     TopologyComposeResult,
     WanPolicyAdvisory,
+    WanPathLossResult,
     dependency_blocked_statuses,
 )
 from resolver.infrastructure.adapters.network_integration import (
     EvidenceMemoryNetworkAdapter,
     EvidenceTwinNetworkAdapter,
-    InMemoryNetworkMemoryFacts,
-    SimpleNetworkTwinGraph,
     UnavailableMemoryNetworkAdapter,
     UnavailableTwinNetworkAdapter,
+    memory_store_contract_satisfied,
+    twin_adapter_for,
+    twin_graph_contract_satisfied,
 )
 from resolver.infrastructure.persistence.event_store import SqliteEventStore
 
@@ -51,28 +54,193 @@ class _CountingRestoreProbe:
         raise RuntimeError("full_config_restore_forbidden")
 
 
-def _attach_hermetic_safety_probes(service: NetworkIntelligenceService):
-    """Test-only probes — kept out of production application modules."""
-    mutate = _CountingMutateProbe()
-    restore = _CountingRestoreProbe()
-    service._multiwan = mutate
-    service._restore = restore
-    return mutate, restore
+@dataclass
+class HermeticTwinGraph:
+    """Test-only TwinDependencyGraph shape: nodes + forward + descendants/ancestors.
+
+    Does not implement resolve_asset / has_node / node_ids — matches #31.
+    """
+
+    nodes: set[str] = field(default_factory=set)
+    forward: dict[str, set[str]] = field(default_factory=dict)
+    reverse: dict[str, set[str]] = field(default_factory=dict)
+
+    def add_node(self, asset_id: str) -> None:
+        self.nodes.add(str(asset_id))
+
+    def add_edge(self, parent: str, child: str) -> None:
+        p, c = str(parent), str(child)
+        if p not in self.nodes or c not in self.nodes:
+            raise ValueError("edge_endpoints_missing")
+        if p == c:
+            raise ValueError("dependency_self_loop")
+        self.forward.setdefault(p, set()).add(c)
+        self.reverse.setdefault(c, set()).add(p)
+
+    def descendants(self, root: str) -> set[str]:
+        affected: set[str] = set()
+        todo = [root]
+        while todo:
+            node = todo.pop()
+            if node in affected:
+                continue
+            affected.add(node)
+            todo.extend(self.forward.get(node, ()))
+        return affected
+
+    def ancestors(self, leaf: str) -> set[str]:
+        seen: set[str] = set()
+        todo = [leaf]
+        while todo:
+            node = todo.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            todo.extend(self.reverse.get(node, ()))
+        return seen
+
+    def cascading_depth(self, root: str) -> int:
+        # Intentionally unbounded like #31 — Network wrapper must not call this on cycles.
+        depth = {root: 0}
+        todo = [root]
+        max_d = 0
+        while todo:
+            node = todo.pop()
+            for child in self.forward.get(node, ()):
+                nd = depth[node] + 1
+                if child not in depth or nd > depth[child]:
+                    depth[child] = nd
+                    max_d = max(max_d, nd)
+                    todo.append(child)
+        return max_d
 
 
-def _sample_twin_graph() -> SimpleNetworkTwinGraph:
-    g = SimpleNetworkTwinGraph()
-    g.add_node("asset_starlink", aliases=("starlink", "starlink_primary"))
-    g.add_node("asset_ccr2004", aliases=("ccr2004",))
-    g.add_node("asset_crs310", aliases=("crs310",))
-    g.add_node("asset_dns", aliases=("technitium", "dns"))
-    g.add_node("asset_plex", aliases=("plex",))
-    # WAN → edge → DNS → plex (impact parent→child)
+@dataclass
+class HermeticTwinRegistry:
+    by_name: dict[str, str] = field(default_factory=dict)
+    by_adapter: dict[str, str] = field(default_factory=dict)
+
+    def get(self, asset_id: str) -> Any:
+        if asset_id in set(self.by_name.values()) | set(self.by_adapter.values()):
+            return {"id": asset_id, "asset": {"id": asset_id}}
+        return None
+
+    def get_by_name(self, name: str) -> Any:
+        aid = self.by_name.get(name)
+        return {"id": aid, "asset": {"id": aid}} if aid else None
+
+    def get_by_adapter(self, adapter_id: str) -> Any:
+        aid = self.by_adapter.get(adapter_id)
+        return {"id": aid, "asset": {"id": aid}} if aid else None
+
+
+@dataclass(frozen=True)
+class _IncidentRow:
+    incident_id: str
+    fingerprint: str
+    status: str = "closed"
+    summary: str = ""
+    evidence_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _CorrelationRow:
+    id: str
+    left_key: str
+    right_key: str
+    relation: str = "recurs"
+    support_count: int = 1
+
+
+@dataclass(frozen=True)
+class _RcaRow:
+    id: str
+    incident_id: str
+    hypothesis: str
+    evidence_ids: tuple[str, ...] = ("ev_1",)
+    confidence: float | None = 0.7
+
+
+@dataclass
+class HermeticMemoryStore:
+    """Test-only SqliteMemoryStore shape: list_by_fingerprint + typed rows."""
+
+    incidents: dict[str, list[_IncidentRow]] = field(default_factory=dict)
+    correlations: dict[str, list[_CorrelationRow]] = field(default_factory=dict)
+    rca: dict[str, list[_RcaRow]] = field(default_factory=dict)
+
+    def list_by_fingerprint(
+        self, fingerprint: str, *, limit: int = 20
+    ) -> Sequence[_IncidentRow]:
+        return tuple(self.incidents.get(str(fingerprint), [])[: max(1, int(limit))])
+
+    def list_correlations(
+        self, key: str, *, limit: int = 50
+    ) -> Sequence[_CorrelationRow]:
+        return tuple(self.correlations.get(str(key), [])[: max(1, int(limit))])
+
+    def list_rca(self, incident_id: str, *, limit: int = 20) -> Sequence[_RcaRow]:
+        return tuple(self.rca.get(str(incident_id), [])[: max(1, int(limit))])
+
+
+def _sample_twin_graph() -> HermeticTwinGraph:
+    g = HermeticTwinGraph()
+    for aid in ("asset_starlink", "asset_ccr2004", "asset_crs310", "asset_dns", "asset_plex"):
+        g.add_node(aid)
     g.add_edge("asset_starlink", "asset_ccr2004")
     g.add_edge("asset_ccr2004", "asset_crs310")
     g.add_edge("asset_ccr2004", "asset_dns")
     g.add_edge("asset_dns", "asset_plex")
     return g
+
+
+def _sample_registry() -> HermeticTwinRegistry:
+    return HermeticTwinRegistry(
+        by_name={
+            "starlink": "asset_starlink",
+            "ccr2004": "asset_ccr2004",
+            "crs310": "asset_crs310",
+            "dns": "asset_dns",
+            "plex": "asset_plex",
+        },
+        by_adapter={"starlink_primary": "asset_starlink"},
+    )
+
+
+def _sample_memory_store() -> HermeticMemoryStore:
+    store = HermeticMemoryStore()
+    store.incidents["fp-wan-down"] = [
+        _IncidentRow(
+            incident_id="inc_wan_1",
+            fingerprint="fp-wan-down",
+            summary="starlink path loss",
+            evidence_ids=("ev_wan_1",),
+        )
+    ]
+    store.rca["inc_wan_1"] = [
+        _RcaRow(id="rca_1", incident_id="inc_wan_1", hypothesis="upstream wan flap")
+    ]
+    store.incidents["drift:ccr2004:dns_servers"] = [
+        _IncidentRow(
+            incident_id="inc_drift_1",
+            fingerprint="drift:ccr2004:dns_servers",
+            summary="dns drift",
+        ),
+        _IncidentRow(
+            incident_id="inc_drift_2",
+            fingerprint="drift:ccr2004:dns_servers",
+            summary="dns drift again",
+        ),
+    ]
+    store.correlations["ccr2004:dns_servers"] = [
+        _CorrelationRow(
+            id="corr_dns_1",
+            left_key="ccr2004:dns_servers",
+            right_key="inc_drift_1",
+            support_count=2,
+        )
+    ]
+    return store
 
 
 def _sites_enrollment():
@@ -154,6 +322,30 @@ class Phase5ContractTests(unittest.TestCase):
                 fabricated=False,
             )
 
+    def test_hidden_ok_requires_grafana_and_collector_true(self):
+        with self.assertRaises(ValueError):
+            HiddenProblemSurface(status="ok", grafana_available=False, collector_available=True)
+        with self.assertRaises(ValueError):
+            HiddenProblemSurface(status="ok", grafana_available=None, collector_available=True)
+        with self.assertRaises(ValueError):
+            HiddenProblemSurface(
+                status="ok",
+                grafana_available="false",  # type: ignore[arg-type]
+                collector_available=True,
+            )
+
+    def test_path_loss_rejects_non_simulation(self):
+        with self.assertRaises(ValueError):
+            WanPathLossResult(
+                wan_path="starlink",
+                origin_asset_id=None,
+                affected_asset_ids=(),
+                cascading_depth=0,
+                risk="unknown",
+                readiness="unavailable",
+                simulation_only=False,
+            )
+
     def test_topology_rejects_invented_nodes(self):
         with self.assertRaises(ValueError):
             NetworkNode(identity="dev1", invented_data=True)
@@ -175,7 +367,8 @@ class Phase5NetworkIntelligenceTests(unittest.TestCase):
         os.chmod(self.db, 0o600)
         self.store = SqliteEventStore(self.db)
         self.svc = NetworkIntelligenceService(event_store=self.store)
-        self.mutate, self.restore = _attach_hermetic_safety_probes(self.svc)
+        self.mutate = _CountingMutateProbe()
+        self.restore = _CountingRestoreProbe()
 
     def test_wan_brief_no_v10_mutate(self):
         brief = self.svc.wan_brief(
@@ -204,7 +397,7 @@ class Phase5NetworkIntelligenceTests(unittest.TestCase):
         self.assertEqual(brief.authority, "none")
         self.assertFalse(brief.invented_data)
         self.assertEqual(brief.schema_version, NETWORK_SCHEMA_VERSION)
-        self.svc.assert_no_multiwan_mutate()
+        self.assertFalse(hasattr(self.svc, "mutate_v10"))
         self.assertEqual(self.mutate.calls, [])
 
     def test_drift_property_level_never_restores(self):
@@ -221,11 +414,10 @@ class Phase5NetworkIntelligenceTests(unittest.TestCase):
             self.assertIs(adv.automatic_restore, False)
             self.assertEqual(adv.authority, "none")
             self.assertIs(adv.execution_authorization, False)
-        # High-impact firewall stays blocked; dns demoted to advisory.
         actions = {a.property_id: a.action for a in advisories}
         self.assertEqual(actions.get("fw_wan_in"), "blocked")
         self.assertEqual(actions.get("dns_servers"), "advisory")
-        self.svc.assert_no_full_config_restore()
+        self.assertFalse(hasattr(self.svc, "restore_full_config"))
         self.assertEqual(self.restore.calls, [])
 
     def test_hidden_grafana_down_not_healthy_zeros(self):
@@ -241,6 +433,27 @@ class Phase5NetworkIntelligenceTests(unittest.TestCase):
         self.assertIs(surface.fabricated, False)
         self.assertEqual(surface.authority, "none")
 
+    def test_hidden_grafana_none_not_healthy(self):
+        surface = self.svc.hidden_problems(
+            grafana_available=None,
+            collector_available=True,
+            snapshot={"problems": [], "status": "ok", "fabricated": False},
+            now=1_700_000_205.0,
+        )
+        self.assertEqual(surface.status, "grafana_unavailable")
+        self.assertEqual(surface.problems, ())
+        self.assertEqual(surface.reason, "grafana_availability_unknown")
+
+    def test_hidden_string_false_not_available(self):
+        surface = self.svc.hidden_problems(
+            grafana_available="false",  # type: ignore[arg-type]
+            collector_available=True,
+            snapshot={"problems": [], "status": "ok"},
+            now=1_700_000_206.0,
+        )
+        self.assertEqual(surface.status, "grafana_unavailable")
+        self.assertEqual(surface.problems, ())
+
     def test_hidden_collector_unavailable(self):
         surface = self.svc.hidden_problems(
             grafana_available=True,
@@ -250,9 +463,46 @@ class Phase5NetworkIntelligenceTests(unittest.TestCase):
         self.assertEqual(surface.status, "collector_unavailable")
         self.assertEqual(surface.problems, ())
 
+    def test_hidden_collector_none_not_healthy(self):
+        surface = self.svc.hidden_problems(
+            grafana_available=True,
+            collector_available=None,
+            snapshot={"problems": [], "status": "ok"},
+            now=1_700_000_211.0,
+        )
+        self.assertEqual(surface.status, "collector_unavailable")
+        self.assertEqual(surface.problems, ())
+
+    def test_hidden_hunter_runs_when_monitoring_available(self):
+        surface = self.svc.hidden_problems(
+            grafana_available=True,
+            collector_available=True,
+            enrollment=[
+                {
+                    "detector_id": "dns1",
+                    "kind": "dns_config_inconsistency",
+                    "target": "technitium",
+                }
+            ],
+            observations={
+                "dns1": {
+                    "evidence": True,
+                    "observed": 1_700_000_220.0,
+                    "dns1": "1.1.1.1",
+                    "dns2": "8.8.8.8",
+                    "dns1_fresh": True,
+                    "dns2_fresh": True,
+                }
+            },
+            now=1_700_000_220.0,
+        )
+        self.assertEqual(surface.status, "problems")
+        self.assertGreaterEqual(len(surface.problems), 1)
+        self.assertIs(surface.fabricated, False)
+
     def test_invent_refuse_topology(self):
         missing = self.svc.compose_topology(
-            sites=_sites_enrollment()[:1],  # only bernolakovo
+            sites=_sites_enrollment()[:1],
             observations=None,
             now=1_700_000_300.0,
         )
@@ -279,7 +529,7 @@ class Phase5NetworkIntelligenceTests(unittest.TestCase):
                     "site_id": "bernolakovo",
                     "kind": "router",
                     "status": "observed",
-                    "invented_data": True,  # must be refused
+                    "invented_data": True,
                 },
                 {
                     "identity": "unknown-site-box",
@@ -293,7 +543,6 @@ class Phase5NetworkIntelligenceTests(unittest.TestCase):
         ids = {n.identity for n in composed.nodes}
         self.assertIn("ccr2004", ids)
         self.assertNotIn("ghost", ids)
-        # Unknown site stripped, node may still appear without site.
         atlantis = [n for n in composed.nodes if n.identity == "unknown-site-box"]
         self.assertEqual(len(atlantis), 1)
         self.assertIsNone(atlantis[0].site_id)
@@ -322,7 +571,7 @@ class Phase5NetworkIntelligenceTests(unittest.TestCase):
                     "payload": {"changed": True},
                 },
                 {
-                    "type": "incident.evidence_pack",  # not a network type — skipped
+                    "type": "incident.evidence_pack",
                     "subject": "x",
                     "payload": {},
                 },
@@ -333,7 +582,6 @@ class Phase5NetworkIntelligenceTests(unittest.TestCase):
         self.assertEqual(result["appended"], 3)
         self.assertEqual(result["rebuilt"], 3)
         self.assertIs(result["execution_authorization"], False)
-        # Idempotent re-append
         again = self.svc.project_and_rebuild(
             events=[
                 {
@@ -345,7 +593,7 @@ class Phase5NetworkIntelligenceTests(unittest.TestCase):
             ],
             now=1_700_000_401.0,
         )
-        self.assertEqual(again["appended"], 1)  # duplicate counted
+        self.assertEqual(again["appended"], 1)
         self.assertEqual(again["rebuilt"], 3)
 
     def test_snapshot_authority_fail_closed(self):
@@ -388,8 +636,6 @@ class Phase5NetworkIntelligenceTests(unittest.TestCase):
         self.assertIs(snap.physical_writes, False)
         self.assertGreaterEqual(snap.projected_event_count, 1)
         self.assertTrue(all(s.readiness == "unavailable" for s in snap.dependency_surfaces))
-        self.svc.assert_no_multiwan_mutate()
-        self.svc.assert_no_full_config_restore()
 
     def test_unwired_twin_memory_honest_unavailable(self):
         twin = UnavailableTwinNetworkAdapter()
@@ -404,7 +650,11 @@ class Phase5NetworkIntelligenceTests(unittest.TestCase):
             memory.wan_incident_history(fingerprint="fp").readiness, "unavailable"
         )
         unwired = NetworkIntelligenceService()
-        self.assertEqual(unwired.wan_path_loss(wan_path="starlink").readiness, "unavailable")
+        self.assertTrue(hasattr(unwired, "path_loss_context"))
+        ctx = unwired.path_loss_context(wan_path="bernolakovo-wan")
+        self.assertEqual(ctx.readiness, "unavailable")
+        self.assertEqual(ctx.evidence_ids, ())
+        self.assertEqual(ctx.observed_path, "")
         self.assertEqual(
             unwired.historical_wan_incidents(fingerprint="fp").readiness, "unavailable"
         )
@@ -419,41 +669,47 @@ class Phase5NetworkIntelligenceTests(unittest.TestCase):
         self.assertEqual(honesty["phase5_overall"], "PARTIAL")
         self.assertEqual(honesty["physical_execution"], "DISABLED")
 
+    def test_bootstrap_unwired_is_honest(self):
+        svc = wire_network_intelligence()
+        status = network_wiring_status()
+        self.assertFalse(status["twin_wired"])
+        self.assertFalse(status["memory_wired"])
+        self.assertEqual(status["twin_status"], "unavailable")
+        self.assertIs(status["production_go"], False)
+        self.assertEqual(svc.path_loss_context(wan_path="starlink").readiness, "unavailable")
+        self.assertTrue(
+            all(s.readiness == "unavailable" for s in svc.dependency_surfaces())
+        )
+
 
 class Phase5Int002IntegrationTests(unittest.TestCase):
-    """INT-002 — real adapters when twin/memory contracts are satisfied."""
+    """INT-002 — real #31/#30 shaped contracts, not production fakes."""
 
     def setUp(self):
         self.graph = _sample_twin_graph()
-        self.twin = EvidenceTwinNetworkAdapter(self.graph)
-        facts = InMemoryNetworkMemoryFacts()
-        facts.incidents_by_fp["fp-wan-down"] = [
-            {
-                "incident_id": "inc_wan_1",
-                "fingerprint": "fp-wan-down",
-                "status": "closed",
-                "summary": "starlink path loss",
-            }
-        ]
-        facts.rca_by_incident["inc_wan_1"] = [
-            {
-                "hypothesis": "upstream wan flap",
-                "evidence_ids": ["ev_1"],
-                "confidence": 0.7,
-            }
-        ]
-        facts.drift_by_key["ccr2004:dns_servers"] = [
-            {"observed_at": 1.0, "observed": "1.1.1.1", "approved": "8.8.8.8"},
-            {"observed_at": 2.0, "observed": "1.0.0.1", "approved": "8.8.8.8"},
-        ]
-        facts.correlations_by_key["ccr2004:dns_servers"] = [
-            {"relation": "recurs", "support_count": 2, "left_key": "inc_a", "right_key": "inc_b"}
-        ]
-        self.memory = EvidenceMemoryNetworkAdapter(facts)
-        self.svc = NetworkIntelligenceService(twin=self.twin, memory=self.memory)
+        self.registry = _sample_registry()
+        self.assertTrue(twin_graph_contract_satisfied(self.graph))
+        self.assertFalse(hasattr(self.graph, "resolve_asset"))
+        self.twin = EvidenceTwinNetworkAdapter(self.graph, registry=self.registry)
+        self.memory_store = _sample_memory_store()
+        self.assertTrue(memory_store_contract_satisfied(self.memory_store))
+        self.assertFalse(hasattr(self.memory_store, "list_incidents_by_fingerprint"))
+        self.assertFalse(hasattr(self.memory_store, "list_drift_occurrences"))
+        self.memory = EvidenceMemoryNetworkAdapter(
+            self.memory_store,
+            probe_fingerprints=("fp-wan-down",),
+            probe_correlation_keys=("ccr2004:dns_servers",),
+        )
+        self.svc = wire_network_intelligence(
+            twin_graph=self.graph,
+            twin_registry=self.registry,
+            memory_store=self.memory_store,
+            probe_fingerprints=("fp-wan-down",),
+            probe_correlation_keys=("ccr2004:dns_servers",),
+        )
 
     def test_wan_path_loss_from_twin_graph(self):
-        result = self.svc.wan_path_loss(wan_path="starlink", now=10.0)
+        result = self.svc.path_loss_context(wan_path="starlink", now=10.0)
         self.assertEqual(result.origin_asset_id, "asset_starlink")
         self.assertIn("asset_plex", result.affected_asset_ids)
         self.assertGreaterEqual(result.cascading_depth, 1)
@@ -461,9 +717,11 @@ class Phase5Int002IntegrationTests(unittest.TestCase):
         self.assertTrue(result.simulation_only)
         self.assertFalse(result.physical_writes)
         self.assertFalse(result.execution_authorization)
+        self.assertTrue(result.evidence_ids)
+        self.assertEqual(result.observed_path, "asset_starlink")
 
     def test_cross_device_cascade(self):
-        result = self.svc.cross_device_cascade(origin="ccr2004", now=11.0)
+        result = self.svc.cascade_wan_context(origin="ccr2004", now=11.0)
         self.assertEqual(result.origin_asset_id, "asset_ccr2004")
         self.assertIn("asset_dns", result.affected_asset_ids)
         self.assertTrue(result.simulation_only)
@@ -497,7 +755,7 @@ class Phase5Int002IntegrationTests(unittest.TestCase):
         self.assertTrue("asset_ccr2004" in roots or "asset_starlink" in roots)
         self.assertFalse(result.physical_writes)
 
-    def test_dependency_surfaces_ready_when_wired(self):
+    def test_dependency_surfaces_ready_when_evidence_present(self):
         surfaces = {s.surface: s.readiness for s in self.svc.dependency_surfaces(now=15.0)}
         self.assertEqual(surfaces["twin_path_loss_sim"], "ready")
         self.assertEqual(surfaces["twin_cascade_wan_context"], "ready")
@@ -509,6 +767,48 @@ class Phase5Int002IntegrationTests(unittest.TestCase):
         result = self.svc.wan_path_loss(wan_path="atlantis-wan", now=16.0)
         self.assertEqual(result.readiness, "unavailable")
         self.assertEqual(result.affected_asset_ids, ())
+
+    def test_empty_memory_surfaces_are_not_ready(self):
+        empty = EvidenceMemoryNetworkAdapter(
+            HermeticMemoryStore(),
+            probe_fingerprints=("fp-wan-down",),
+        )
+        for row in empty.surface_status(now=17.0):
+            self.assertNotEqual(row.readiness, "ready")
+            self.assertEqual(row.readiness, "unavailable")
+
+    def test_wired_memory_without_probe_is_partial_not_ready(self):
+        wired = EvidenceMemoryNetworkAdapter(self.memory_store)
+        for row in wired.surface_status(now=18.0):
+            self.assertEqual(row.readiness, "partial")
+
+    def test_isolated_nodes_are_partial_not_ready(self):
+        graph = HermeticTwinGraph()
+        graph.add_node("lonely")
+        twin = EvidenceTwinNetworkAdapter(graph)
+        for row in twin.surface_status(now=19.0):
+            self.assertEqual(row.readiness, "partial")
+
+    def test_cyclic_graph_does_not_hang_path_loss(self):
+        graph = HermeticTwinGraph()
+        graph.add_node("a")
+        graph.add_node("b")
+        graph.add_edge("a", "b")
+        graph.add_edge("b", "a")
+        twin = EvidenceTwinNetworkAdapter(graph)
+        result = twin.path_loss_context(wan_path="a", now=20.0)
+        self.assertEqual(result.readiness, "unavailable")
+        self.assertEqual(result.reason, "twin_graph_cycle")
+        self.assertEqual(result.affected_asset_ids, ())
+
+    def test_incomplete_graph_is_unavailable_not_attribute_error(self):
+        class Incomplete:
+            def descendants(self, root: str) -> set[str]:
+                return {root}
+
+        adapter = twin_adapter_for(Incomplete())
+        result = adapter.path_loss_context(wan_path="starlink")
+        self.assertEqual(result.readiness, "unavailable")
 
 
 class Phase5ComposeEdgeTests(unittest.TestCase):

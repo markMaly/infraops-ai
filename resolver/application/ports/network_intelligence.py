@@ -2,6 +2,10 @@
 
 INT-002: Twin and Memory ports return evidence-based results when contracts are
 satisfied; honest unavailable when missing. Never fabricate forecasts or mutate.
+
+Twin graph shape matches Phase 3 ``TwinDependencyGraph`` (``nodes``, ``forward``,
+``descendants``, ``ancestors``). Memory facts match Phase 4 ``SqliteMemoryStore``
+(``list_by_fingerprint``, ``list_correlations``, ``list_rca``).
 """
 from __future__ import annotations
 
@@ -38,12 +42,32 @@ class NetworkEventStorePort(Protocol):
     def list_since(self, *, sequence: int = 0, limit: int = 100) -> Sequence[InfrastructureEvent]: ...
 
 
-class TwinCascadeGraphPort(Protocol):
-    """Minimal twin graph contract for network path-loss / cascade / RCA.
+class TwinDependencyGraphPort(Protocol):
+    """Phase 3 TwinDependencyGraph surface — no extra methods required on the graph.
 
-    Structural Protocol — satisfied by Phase 3 TwinDependencyGraph wrappers or
-    hermetic fixtures without importing twin packages into application code.
+    Alias resolution lives on the registry / wrapper, not on the graph object.
     """
+
+    nodes: set[str]
+    forward: Mapping[str, set[str]]
+
+    def descendants(self, root: str) -> set[str]: ...
+
+    def ancestors(self, leaf: str) -> set[str]: ...
+
+
+class TwinAssetRegistryPort(Protocol):
+    """Optional Phase 3 UnifiedAssetRegistry alias lookup."""
+
+    def get(self, asset_id: str) -> Any: ...
+
+    def get_by_name(self, name: str) -> Any: ...
+
+    def get_by_adapter(self, adapter_id: str) -> Any: ...
+
+
+class TwinCascadeGraphPort(Protocol):
+    """Network-facing twin view: graph queries plus alias resolution."""
 
     def resolve_asset(self, token: str) -> str | None:
         """Map wan path / adapter / name / asset id → asset id, or None."""
@@ -57,6 +81,10 @@ class TwinCascadeGraphPort(Protocol):
     def cascading_depth(self, root: str) -> int: ...
 
     def node_ids(self) -> set[str]: ...
+
+    def has_cycle(self) -> bool: ...
+
+    def edge_count(self) -> int: ...
 
 
 class TwinNetworkContextPort(Protocol):
@@ -83,23 +111,23 @@ class TwinNetworkContextPort(Protocol):
 
 
 class NetworkMemoryFactsPort(Protocol):
-    """Minimal memory facts for WAN history / drift recurrence (Phase 4 shaped)."""
+    """Phase 4 SqliteMemoryStore facts for WAN history / drift recurrence.
 
-    def list_incidents_by_fingerprint(
+    Drift recurrence is derived from fingerprints + correlations — the store has
+    no ``list_drift_occurrences`` API. Rows may be mappings or typed records.
+    """
+
+    def list_by_fingerprint(
         self, fingerprint: str, *, limit: int = 20
-    ) -> Sequence[Mapping[str, Any]]: ...
+    ) -> Sequence[Any]: ...
 
     def list_correlations(
         self, key: str, *, limit: int = 50
-    ) -> Sequence[Mapping[str, Any]]: ...
+    ) -> Sequence[Any]: ...
 
     def list_rca(
         self, incident_id: str, *, limit: int = 20
-    ) -> Sequence[Mapping[str, Any]]: ...
-
-    def list_drift_occurrences(
-        self, *, device: str, property_id: str, limit: int = 50
-    ) -> Sequence[Mapping[str, Any]]: ...
+    ) -> Sequence[Any]: ...
 
 
 class MemoryNetworkRetrievePort(Protocol):
@@ -171,3 +199,7 @@ class NetworkIntelligencePort(Protocol):
         snapshot: Mapping[str, Any] | None = None,
         now: float | None = None,
     ) -> HiddenProblemSurface: ...
+
+    def path_loss_context(
+        self, *, wan_path: str, now: float | None = None
+    ) -> WanPathLossResult: ...

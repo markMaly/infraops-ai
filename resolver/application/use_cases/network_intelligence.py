@@ -6,7 +6,7 @@ Projects typed events onto the Phase 2 SqliteEventStore (no competing bus).
 INT-002: Twin/Memory adapters are DI-injected. When wired with satisfied contracts
 they return evidence-based path-loss / cascade / history / RCA. When absent,
 surfaces are honest unavailable — never fabricated, never mutating.
-Test-only mutate/restore probes live in tests, not this production module.
+``path_loss_context`` remains the public E2E method name used by Integration.
 """
 from __future__ import annotations
 
@@ -14,9 +14,7 @@ import time
 from typing import Any, Mapping, Sequence
 
 from resolver.application.ports.network_intelligence import (
-    FullConfigRestorePort,
     MemoryNetworkRetrievePort,
-    MultiWanMutatePort,
     NetworkEventStorePort,
     TwinNetworkContextPort,
 )
@@ -43,6 +41,7 @@ from resolver.domain.contracts.network_intelligence import (
     WanPolicyAdvisory,
     unavailable_integration_statuses,
 )
+from resolver.hidden_problem_detection import detect_hidden_problems
 from resolver.mikrotik_config_drift_recovery import evaluate_config_drift
 from resolver.site_architecture import site_architecture_enrollment
 
@@ -56,17 +55,11 @@ class NetworkIntelligenceService:
         event_store: NetworkEventStorePort | None = None,
         twin: TwinNetworkContextPort | None = None,
         memory: MemoryNetworkRetrievePort | None = None,
-        multiwan_mutate: MultiWanMutatePort | None = None,
-        full_config_restore: FullConfigRestorePort | None = None,
     ) -> None:
         self._store = event_store
         self._twin = twin
         self._memory = memory
-        self._multiwan = multiwan_mutate
-        self._restore = full_config_restore
         self._projected = 0
-        self._mutate_calls: list[Mapping[str, Any]] = []
-        self._restore_calls: list[Mapping[str, Any]] = []
 
     def compose_topology(
         self,
@@ -233,10 +226,6 @@ class NetworkIntelligenceService:
     ) -> WanPolicyAdvisory:
         """JI-06 — consume wan_policy_brief; never invoke Multi-WAN V10 mutate."""
         stamp = time.time() if now is None else float(now)
-        if self._multiwan is not None:
-            # Hermetic gate: any call proves a safety violation in tests.
-            # Production path leaves _multiwan as None and never mutates.
-            pass
 
         raw = wan_policy_brief(
             probes=probes,
@@ -280,16 +269,6 @@ class NetworkIntelligenceService:
         )
         return advisory
 
-    def assert_no_multiwan_mutate(self) -> None:
-        """Hermetic helper — raise if a mutate port was invoked."""
-        calls = list(self._mutate_calls)
-        if self._multiwan is not None:
-            recorded = getattr(self._multiwan, "calls", None)
-            if isinstance(recorded, list):
-                calls.extend(recorded)
-        if calls:
-            raise AssertionError("multiwan_v10_mutate_invoked")
-
     def drift_advisories(
         self,
         *,
@@ -300,9 +279,6 @@ class NetworkIntelligenceService:
     ) -> tuple[DriftPropertyAdvisory, ...]:
         """JI-07 — property-level advisories only; never full-config restore."""
         stamp = time.time() if now is None else float(now)
-        if self._restore is not None:
-            # Presence of restore port is for hermetic assertion only.
-            pass
 
         evaluated = evaluate_config_drift(list(enrollment), dict(observed), dict(approved))
         if evaluated.get("full_config_overwrite") is True:
@@ -370,15 +346,6 @@ class NetworkIntelligenceService:
             )
         return tuple(advisories)
 
-    def assert_no_full_config_restore(self) -> None:
-        calls = list(self._restore_calls)
-        if self._restore is not None:
-            recorded = getattr(self._restore, "calls", None)
-            if isinstance(recorded, list):
-                calls.extend(recorded)
-        if calls:
-            raise AssertionError("full_config_restore_invoked")
-
     # --- INT-002: Twin + Memory integration (mutations remain disabled) ---
 
     def wan_path_loss(
@@ -401,6 +368,12 @@ class NetworkIntelligenceService:
             raise RuntimeError("path_loss_claimed_mutation")
         return result
 
+    def path_loss_context(
+        self, *, wan_path: str, now: float | None = None
+    ) -> WanPathLossResult:
+        """Public E2E/Integration alias — same contract as ``wan_path_loss``."""
+        return self.wan_path_loss(wan_path=wan_path, now=now)
+
     def cross_device_cascade(
         self, *, origin: str, now: float | None = None
     ) -> CrossDeviceCascadeResult:
@@ -420,6 +393,12 @@ class NetworkIntelligenceService:
         if result.physical_writes or result.execution_authorization:
             raise RuntimeError("cascade_claimed_mutation")
         return result
+
+    def cascade_wan_context(
+        self, *, origin: str, now: float | None = None
+    ) -> CrossDeviceCascadeResult:
+        """Public Integration alias — same contract as ``cross_device_cascade``."""
+        return self.cross_device_cascade(origin=origin, now=now)
 
     def historical_wan_incidents(
         self, *, fingerprint: str, now: float | None = None
@@ -494,60 +473,93 @@ class NetworkIntelligenceService:
         grafana_available: bool | None,
         collector_available: bool | None = None,
         snapshot: Mapping[str, Any] | None = None,
+        enrollment: Sequence[Mapping[str, Any]] | None = None,
+        observations: Mapping[str, Any] | None = None,
+        existing_alert_rules: Sequence[str] | None = None,
         now: float | None = None,
     ) -> HiddenProblemSurface:
-        """JI-08 — Grafana/collector unavailable → explicit unavailable, not healthy zeros."""
+        """JI-08 — Grafana/collector unavailable or unknown → not healthy zeros."""
         stamp = time.time() if now is None else float(now)
+        grafana_flag = grafana_available if type(grafana_available) is bool else None
+        collector_flag = collector_available if type(collector_available) is bool else None
 
-        if grafana_available is False:
+        if grafana_flag is not True:
+            reason = (
+                "grafana_unavailable"
+                if grafana_flag is False
+                else "grafana_availability_unknown"
+            )
             surface = HiddenProblemSurface(
                 status="grafana_unavailable",
                 problems=(),
                 missing_monitoring_proposals=(),
-                grafana_available=False,
-                collector_available=collector_available,
+                grafana_available=grafana_flag,
+                collector_available=collector_flag,
                 fabricated=False,
                 observed_at=stamp,
-                reason="grafana_unavailable",
+                reason=reason,
             )
-        elif collector_available is False:
+        elif collector_flag is not True:
+            reason = (
+                "collector_unavailable"
+                if collector_flag is False
+                else "collector_availability_unknown"
+            )
             surface = HiddenProblemSurface(
                 status="collector_unavailable",
                 problems=(),
                 missing_monitoring_proposals=(),
-                grafana_available=grafana_available,
-                collector_available=False,
+                grafana_available=True,
+                collector_available=collector_flag,
                 fabricated=False,
                 observed_at=stamp,
-                reason="collector_unavailable",
-            )
-        elif snapshot is None:
-            surface = HiddenProblemSurface(
-                status="unavailable",
-                problems=(),
-                missing_monitoring_proposals=(),
-                grafana_available=grafana_available,
-                collector_available=collector_available,
-                fabricated=False,
-                observed_at=stamp,
-                reason="snapshot_unavailable",
+                reason=reason,
             )
         else:
-            if snapshot.get("fabricated") is True:
-                raise ValueError("fabricated_hidden_problems_forbidden")
-            problems = tuple(snapshot.get("problems") or ())
-            proposals = tuple(snapshot.get("missing_monitoring_proposals") or ())
-            status = str(snapshot.get("status") or "ok")
-            surface = HiddenProblemSurface(
-                status=status,
-                problems=problems,  # type: ignore[arg-type]
-                missing_monitoring_proposals=proposals,  # type: ignore[arg-type]
-                grafana_available=grafana_available,
-                collector_available=collector_available,
-                fabricated=False,
-                observed_at=stamp,
-                reason=str(snapshot.get("reason") or ""),
-            )
+            hunter_snapshot = snapshot
+            if enrollment is not None and observations is not None:
+                hunted = detect_hidden_problems(
+                    list(enrollment),
+                    dict(observations),
+                    list(existing_alert_rules or ()),
+                )
+                hunter_snapshot = {
+                    "status": "ok" if not hunted.get("problems") else "problems",
+                    "problems": hunted.get("problems") or [],
+                    "missing_monitoring_proposals": hunted.get("missing_monitoring_proposals")
+                    or [],
+                    "fabricated": False,
+                    "reason": "hunter",
+                }
+            if hunter_snapshot is None:
+                surface = HiddenProblemSurface(
+                    status="unavailable",
+                    problems=(),
+                    missing_monitoring_proposals=(),
+                    grafana_available=True,
+                    collector_available=True,
+                    fabricated=False,
+                    observed_at=stamp,
+                    reason="snapshot_unavailable",
+                )
+            else:
+                if hunter_snapshot.get("fabricated") is True:
+                    raise ValueError("fabricated_hidden_problems_forbidden")
+                problems = tuple(hunter_snapshot.get("problems") or ())
+                proposals = tuple(hunter_snapshot.get("missing_monitoring_proposals") or ())
+                status = str(hunter_snapshot.get("status") or "ok")
+                if status == "ok" and problems:
+                    status = "problems"
+                surface = HiddenProblemSurface(
+                    status=status,
+                    problems=problems,  # type: ignore[arg-type]
+                    missing_monitoring_proposals=proposals,  # type: ignore[arg-type]
+                    grafana_available=True,
+                    collector_available=True,
+                    fabricated=False,
+                    observed_at=stamp,
+                    reason=str(hunter_snapshot.get("reason") or ""),
+                )
 
         self._project_event(
             type="hidden.problem_snapshot",
@@ -731,7 +743,8 @@ def network_feature_honesty() -> Mapping[str, str]:
         "network_mutations": "DISABLED",
         "multiwan_v10_overwrite": "FORBIDDEN",
         "full_config_overwrite": "FORBIDDEN",
-        "depends_on_phase3_twin": "YES (structural TwinCascadeGraphPort)",
-        "depends_on_phase4_memory": "YES (structural NetworkMemoryFactsPort)",
+        "depends_on_phase3_twin": "YES (TwinDependencyGraph + optional registry)",
+        "depends_on_phase4_memory": "YES (SqliteMemoryStore list_by_fingerprint)",
+        "runtime_wiring": "bootstrap wire_network_intelligence; unwired → unavailable",
         "base_branch": "main@b7e39a5d",
     }
