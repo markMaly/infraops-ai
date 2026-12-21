@@ -2435,8 +2435,17 @@ class SqliteEventBus:
         # EDA-010: refresh every claimed outbox lease before any delivery setup.
         # Batch claim starts the lease clock; later json/policy work must not be
         # the first renew. EDA-011 still refuses an already-expired lease.
+        # Record each result: a failed row must not dispatch. Successful rows
+        # continue only while that row's own lease is still owned.
+        failed_batch_renew: dict[int, str] = {}
         for claimed_row in claimed:
-            self.renew_lease(int(claimed_row[0]), int(claimed_row[6]))
+            claimed_oid = int(claimed_row[0])
+            claimed_tok = int(claimed_row[6])
+            batch_renew = self.renew_lease(claimed_oid, claimed_tok)
+            if not batch_renew.get("renewed"):
+                failed_batch_renew[claimed_oid] = str(
+                    batch_renew.get("reason") or "outbox_claim_renew_failed"
+                )
 
         delivered = 0
         retried = 0
@@ -2463,6 +2472,32 @@ class SqliteEventBus:
                 break
             agg = str(aggregate_id)
             token = int(fencing_token)
+            if int(outbox_id) in failed_batch_renew:
+                # Confirmed lease loss / failed batch renew: never dispatch.
+                # Do not renew again here — that would attempt to resurrect.
+                reason = failed_batch_renew[int(outbox_id)]
+                ok = self._complete_outbox(
+                    outbox_id=int(outbox_id),
+                    status="retry",
+                    last_error=reason,
+                    available_at=time.time(),
+                    fencing_token=token,
+                )
+                if ok:
+                    retried += 1
+                    with self._lock:
+                        self._metrics.retries += 1
+                else:
+                    completion_rejected += 1
+                results.append(
+                    {
+                        "status": "error",
+                        "outbox_id": outbox_id,
+                        "error": reason,
+                        "dispatched": False,
+                    }
+                )
+                continue
             if agg in blocked_aggregates:
                 # Preserve per-aggregate order under retry: do not leapfrog.
                 self._complete_outbox(

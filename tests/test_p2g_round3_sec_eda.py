@@ -233,6 +233,139 @@ class Eda010ContinuousRenewalTests(unittest.TestCase):
         self.assertGreater(self.bus.metrics()["lease_renewals"], renewals_before)
 
 
+class DrainBatchRenewFailClosedTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "eda.db"
+        self.bus = SqliteEventBus(
+            self.db,
+            auto_recover_on_start=False,
+            lease_seconds=30,
+            policy_context=BusPolicyContext.fail_closed_default(),
+        )
+        self.calls: list[str] = []
+
+        def handler(event):
+            self.calls.append(str(event.get("idempotency_key") or event.get("event_id")))
+            return {"ok": True, "persisted": True}
+
+        self.bus.register_consumer(
+            consumer_id="obs",
+            handler=handler,
+            idempotency_key="reg-obs",
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _publish(self, key: str, subject: str) -> dict:
+        return self.bus.publish(
+            infrastructure_event(
+                type="discovery.observation",
+                source="test",
+                subject=subject,
+                idempotency_key=key,
+            )
+        )
+
+    def test_unsuccessful_batch_renew_does_not_dispatch(self):
+        self._publish("batch-fail-1", "agg-fail")
+        real = self.bus.renew_lease
+        seen = {"n": 0}
+
+        def fail_first(outbox_id, fencing_token):
+            seen["n"] += 1
+            if seen["n"] == 1:
+                return {
+                    "ok": False,
+                    "renewed": False,
+                    "outbox_id": int(outbox_id),
+                    "fencing_token": int(fencing_token),
+                    "reason": "lease_race_lost",
+                    "worker_id": self.bus.worker_id,
+                }
+            return real(outbox_id, fencing_token)
+
+        self.bus.renew_lease = fail_first  # type: ignore[method-assign]
+        drained = self.bus.drain_outbox()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(drained["delivered"], 0)
+        self.assertTrue(
+            any(r.get("dispatched") is False for r in (drained.get("results") or [])),
+            drained,
+        )
+
+    def test_partial_batch_renew_failure_skips_only_failed_row(self):
+        first = self._publish("batch-ok", "agg-ok")
+        second = self._publish("batch-bad", "agg-bad")
+        fail_id = int(second["outbox_id"])
+        real = self.bus.renew_lease
+
+        def fail_one(outbox_id, fencing_token):
+            if int(outbox_id) == fail_id:
+                # Fail the batch renew for this row only. Later renews must not
+                # resurrect a skipped dispatch in this drain.
+                return {
+                    "ok": False,
+                    "renewed": False,
+                    "outbox_id": int(outbox_id),
+                    "fencing_token": int(fencing_token),
+                    "reason": "fencing_token_mismatch_or_lost_claim",
+                    "worker_id": self.bus.worker_id,
+                }
+            return real(outbox_id, fencing_token)
+
+        self.bus.renew_lease = fail_one  # type: ignore[method-assign]
+        drained = self.bus.drain_outbox()
+        self.assertEqual(self.calls, ["batch-ok"])
+        self.assertEqual(drained["delivered"], 1)
+        self.assertNotIn("batch-bad", self.calls)
+        failed = [
+            r
+            for r in (drained.get("results") or [])
+            if r.get("outbox_id") == fail_id or r.get("error")
+        ]
+        self.assertTrue(any(r.get("dispatched") is False for r in failed), drained)
+        with sqlite3.connect(self.db) as db:
+            row = db.execute(
+                "SELECT status, claimed_by FROM bus_outbox WHERE outbox_id=?",
+                (fail_id,),
+            ).fetchone()
+        self.assertNotEqual(row[0], "done")
+        self.assertEqual(int(first["outbox_id"]) != fail_id, True)
+
+    def test_expired_lease_batch_renew_does_not_dispatch_or_resurrect(self):
+        pub = self._publish("batch-expired", "agg-exp")
+        oid = int(pub["outbox_id"])
+        real = self.bus.renew_lease
+        seen = {"n": 0}
+
+        def expire_then_renew(outbox_id, fencing_token):
+            seen["n"] += 1
+            if seen["n"] == 1 and int(outbox_id) == oid:
+                with sqlite3.connect(self.db) as db:
+                    db.execute(
+                        "UPDATE bus_outbox SET lease_expires_at=? WHERE outbox_id=?",
+                        (time.time() - 1.0, oid),
+                    )
+                    db.commit()
+            return real(outbox_id, fencing_token)
+
+        self.bus.renew_lease = expire_then_renew  # type: ignore[method-assign]
+        drained = self.bus.drain_outbox()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(drained["delivered"], 0)
+        with sqlite3.connect(self.db) as db:
+            status, lease_exp = db.execute(
+                "SELECT status, lease_expires_at FROM bus_outbox WHERE outbox_id=?",
+                (oid,),
+            ).fetchone()
+        self.assertNotEqual(status, "done")
+        # Expired lease must not be extended back into the future by drain.
+        if lease_exp is not None and status == "processing":
+            self.assertLessEqual(float(lease_exp), time.time())
+
+
 class Eda011StrictFencingTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
