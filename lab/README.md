@@ -25,6 +25,10 @@ A remediator command exiting 0 is never successful recovery. Recovery requires
 an independent observation (`http_observe`, `dns_query`, `prometheus_query`,
 or another observer source listed in `lab/honesty.py`).
 
+Monitoring recovery requires a post-recovery scrape of `lab_up`, not only
+Prometheus `/-/ready`. Packet-loss detection requires the intended 50% loss
+band. Latency recovery must return near the pre-fault baseline.
+
 ## Out of scope
 
 - Production, NUC, Exact, auth bind, executor

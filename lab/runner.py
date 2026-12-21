@@ -20,6 +20,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from lab.gates import (  # noqa: E402
+    latency_near_baseline,
+    monitoring_scrape_recovered,
+    packet_loss_in_intended_band,
+)
 from lab.honesty import (  # noqa: E402
     ACCEPTANCE_SCOPE,
     LAB_FAIL,
@@ -382,12 +387,17 @@ def run_network_latency() -> dict[str, Any]:
     added = _toxiproxy_latency(True)
     delayed = observe("rtt", "--url", "http://toxiproxy:18080/observe", "--samples", "5")
     removed = _toxiproxy_latency(False)
-    restored = observe("rtt", "--url", "http://toxiproxy:18080/observe", "--samples", "5")
+    restored = None
+
+    def _near_baseline() -> bool:
+        nonlocal restored
+        restored = observe("rtt", "--url", "http://toxiproxy:18080/observe", "--samples", "5")
+        return latency_near_baseline(baseline, restored)
+
+    recovered = wait_for(_near_baseline, timeout=15)
     base_median = baseline.get("median_rtt_ms") or 0
     delayed_median = delayed.get("median_rtt_ms") or 0
-    restored_median = restored.get("median_rtt_ms") or 0
     detected = delayed_median >= max(300.0, base_median + 250.0)
-    recovered = restored.get("healthy") is True and restored_median < delayed_median
     passed = (
         baseline.get("healthy") is True
         and added.returncode == 0
@@ -395,6 +405,7 @@ def run_network_latency() -> dict[str, Any]:
         and detected
         and removed.returncode == 0
         and recovered
+        and latency_near_baseline(baseline, restored)
         and recovery_verified(restored)
     )
     return scenario_row(
@@ -402,10 +413,11 @@ def run_network_latency() -> dict[str, Any]:
         passed=passed,
         detection=delayed,
         recovery={
-            "claimed": bool(recovered and recovery_verified(restored)),
+            "claimed": bool(recovered and recovery_verified(restored) and latency_near_baseline(baseline, restored)),
             "observation": restored,
             "based_on_remediator_exit_code": False,
             "remediator_exit_code": removed.returncode,
+            "near_baseline": latency_near_baseline(baseline, restored),
         },
         extra={"baseline": baseline, "threshold_ms": max(300.0, base_median + 250.0)},
     )
@@ -442,7 +454,7 @@ def run_packet_loss() -> dict[str, Any]:
     _set_loss_ratio(0.0)
     baseline = observe("packet", "--url", "http://loss-proxy:18082/observe", "--samples", "8")
     enabled = _set_loss_ratio(0.5)
-    impaired = observe("packet", "--url", "http://loss-proxy:18082/observe", "--samples", "16")
+    impaired = observe("packet", "--url", "http://loss-proxy:18082/observe", "--samples", "32")
     cleared = _set_loss_ratio(0.0)
     restored = None
 
@@ -452,9 +464,7 @@ def run_packet_loss() -> dict[str, Any]:
         return restored.get("healthy") is True
 
     recovered = wait_for(_clear, timeout=15)
-    detected = (impaired.get("failures") or 0) > 0 and (impaired.get("successes") or 0) < (
-        impaired.get("samples") or 0
-    )
+    detected = packet_loss_in_intended_band(impaired)
     passed = (
         baseline.get("healthy") is True
         and enabled.returncode == 0
@@ -476,6 +486,9 @@ def run_packet_loss() -> dict[str, Any]:
         extra={
             "baseline": baseline,
             "method": "userspace_loss_proxy",
+            "intended_loss_ratio": 0.5,
+            "loss_band": [0.25, 0.75],
+            "in_intended_band": detected,
             "netem": netem,
         },
     )
@@ -537,14 +550,22 @@ def run_monitoring_outage() -> dict[str, Any]:
     query_down = observe("prometheus", "--url", "http://prometheus:9090", "--expr", 'lab_up{service="http-a"}')
     app_during = http_healthy("http-a")
     start = compose("start", "prometheus")
+    ready_after = None
     recovered_obs = None
 
-    def _prom_up() -> bool:
-        nonlocal recovered_obs
-        recovered_obs = observe("prometheus-ready", "--url", "http://prometheus:9090")
-        return recovered_obs.get("healthy") is True
+    def _prom_scraped() -> bool:
+        nonlocal ready_after, recovered_obs
+        ready_after = observe("prometheus-ready", "--url", "http://prometheus:9090")
+        recovered_obs = observe(
+            "prometheus",
+            "--url",
+            "http://prometheus:9090",
+            "--expr",
+            'lab_up{service="http-a"}',
+        )
+        return ready_after.get("healthy") is True and monitoring_scrape_recovered(recovered_obs)
 
-    recovered = wait_for(_prom_up, timeout=25)
+    recovered = wait_for(_prom_scraped, timeout=40)
     passed = (
         ready_before.get("healthy") is True
         and app_before.get("healthy") is True
@@ -555,6 +576,7 @@ def run_monitoring_outage() -> dict[str, Any]:
         and app_during.get("healthy") is True
         and start.returncode == 0
         and recovered
+        and monitoring_scrape_recovered(recovered_obs)
         and recovery_verified(recovered_obs)
     )
     return scenario_row(
@@ -562,8 +584,11 @@ def run_monitoring_outage() -> dict[str, Any]:
         passed=passed,
         detection={"prometheus": detected, "query": query_down, "app_still_up": app_during},
         recovery={
-            "claimed": bool(recovered and recovery_verified(recovered_obs)),
+            "claimed": bool(
+                recovered and recovery_verified(recovered_obs) and monitoring_scrape_recovered(recovered_obs)
+            ),
             "observation": recovered_obs,
+            "ready_observation": ready_after,
             "based_on_remediator_exit_code": False,
             "remediator_exit_code": start.returncode,
         },
