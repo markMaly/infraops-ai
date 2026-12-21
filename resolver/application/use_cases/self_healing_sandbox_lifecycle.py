@@ -25,6 +25,7 @@ from resolver.application.adapters.self_healing import (
 from resolver.application.ports.self_healing import (
     CascadePrecheckPort,
     HealDeviceRouterPort,
+    HealDisposableRemediatorPort,
     HealEventOutboxPort,
     HealIndependentProbePort,
     HealOutcomeMemoryPort,
@@ -108,6 +109,7 @@ class SelfHealSandboxLifecycle:
         event_store: Any | None = None,
         adapters: HealDeviceRouterPort | None = None,
         detector: HealDetectionService | None = None,
+        disposable_remediator: HealDisposableRemediatorPort | None = None,
     ):
         self._store = store
         self._policy = policy
@@ -120,6 +122,7 @@ class SelfHealSandboxLifecycle:
         self._event_store = event_store
         self._adapters = adapters or HealDeviceAdapterRouter()
         self._detector = detector or HealDetectionService()
+        self._disposable_remediator = disposable_remediator
 
     def _persist_stage(
         self,
@@ -440,18 +443,27 @@ class SelfHealSandboxLifecycle:
         if not verdict.allow:
             return _halt("policy_admission", verdict.halt_reason, escalate=verdict.escalate)
 
-        # 7) Sandbox execution (simulated apply of durable sandbox state)
+        # 7) Sandbox execution — device adapters stay blocked. Disposable
+        # remediator command success is recorded and never treated as recovery.
         adapter_exec = self._adapters.execute(signal=signal, plan_id=plan_id)
         attempt_id = f"hatt_{plan_id}"
+        command_result: Mapping[str, object] | None = None
+        if self._disposable_remediator is not None:
+            command_result = self._disposable_remediator.remediate(
+                plan_id=plan_id,
+                subject=signal.subject,
+            )
         self._store.save_sandbox_state(
             run_id=run_id,
             phase="applied",
             state={
                 "applied": True,
-                "simulated": True,
+                "simulated": self._disposable_remediator is None,
                 "attempt_id": attempt_id,
                 "health": "sandbox_applied",
                 "subject": signal.subject,
+                "command_ok": bool(command_result.get("command_ok")) if command_result else False,
+                "command_is_not_recovery": True,
             },
         )
         attempt_event = recovery_attempt_simulated_event(
@@ -466,8 +478,10 @@ class SelfHealSandboxLifecycle:
             "ok",
             {
                 "attempt_id": attempt_id,
-                "simulated": True,
+                "simulated": self._disposable_remediator is None,
                 "adapter_execute_status": adapter_exec.status,
+                "disposable_command": dict(command_result) if command_result else None,
+                "command_ok_is_not_recovery": True,
                 "physical_writes": False,
                 "fabricated": False,
             },
@@ -478,7 +492,7 @@ class SelfHealSandboxLifecycle:
         if adapter_exec.status != "DEPENDENCY_BLOCKED":
             return _halt("sandbox_execution", "adapter_execute_must_remain_blocked")
 
-        # 8) Independent verification — caller maps are claims only
+        # 8) Independent verification — caller maps and command success are claims only
         probes = list(expected_probes or ())
         verify = self._verification.verify(
             plan_id=plan_id,
@@ -490,6 +504,7 @@ class SelfHealSandboxLifecycle:
             subject=signal.subject,
         )
         verified = bool(verify.verified)
+        collection = getattr(self._verification, "last_collection", None)
         verify_event = recovery_verify_result_event(
             subject=signal.subject,
             verify_id=verify.id,
@@ -508,6 +523,8 @@ class SelfHealSandboxLifecycle:
                 "http_status_ok": http_status_ok,
                 "independent_evidence": verify.independent_evidence,
                 "caller_probes_ignored": True,
+                "command_ok_ignored": True,
+                "live_collection": dict(collection) if isinstance(collection, Mapping) else None,
                 "fabricated": False,
             },
             completed,
@@ -519,6 +536,11 @@ class SelfHealSandboxLifecycle:
         if not verified:
             restore = self._store.restore_sandbox_state(run_id=run_id)
             rolled_back = bool(restore.get("rolled_back"))
+            if self._disposable_remediator is not None:
+                self._disposable_remediator.restore_pre_state(
+                    plan_id=plan_id,
+                    subject=signal.subject,
+                )
             self._persist_stage(
                 run_id,
                 "rollback",

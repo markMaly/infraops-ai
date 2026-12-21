@@ -12,6 +12,7 @@ from resolver.application.ports.self_healing import (
     HealAdapterRegistryPort,
     HealDeviceAdapterPort,
     HealIndependentProbePort,
+    HealLiveProbeCollectorPort,
 )
 from resolver.domain.contracts.self_healing import (
     AdapterDryRunResult,
@@ -210,6 +211,9 @@ class HealDeviceAdapterRouter:
 
 
 _CALLER_SOURCES = frozenset({"", "caller", "orchestrator", "observed_probes"})
+_HEALTHY_PROBE_VALUES = frozenset({"ok", "healthy", "recovered"})
+_COLLECTOR_SOURCE = "verifier_owned_live_collector"
+_SELF_ASSERTED_FLAGS = ("attested", "live_second_source", "independently_anchored")
 
 
 def _observer_payload(raw: Mapping[str, object] | None) -> tuple[str, Mapping[str, object]]:
@@ -222,13 +226,49 @@ def _observer_payload(raw: Mapping[str, object] | None) -> tuple[str, Mapping[st
     source = str(raw.get("source") or "").strip().lower()
     if source in _CALLER_SOURCES:
         return "caller_source_not_independent", observed
-    # Flags such as attested / live_second_source / independently_anchored are claims.
-    _ = raw.get("attested"), raw.get("live_second_source"), raw.get("independently_anchored")
+    if any(raw.get(flag) is True for flag in _SELF_ASSERTED_FLAGS):
+        return "self_asserted_live_flags", observed
     return "ok", observed
 
 
+def _collector_evidence(
+    raw: Mapping[str, object] | None,
+    *,
+    expected: Sequence[str],
+) -> tuple[bool, str]:
+    """Accept only collector-obtained live observations."""
+    if not isinstance(raw, Mapping):
+        return False, "live_probe_evidence_not_obtained"
+    if raw.get("fabricated") is True:
+        return False, "observer_fabricated"
+    if any(raw.get(flag) is True for flag in _SELF_ASSERTED_FLAGS):
+        return False, "self_asserted_live_flags"
+    source = str(raw.get("source") or "").strip()
+    if source != _COLLECTOR_SOURCE:
+        return False, "live_probe_evidence_not_obtained"
+    if raw.get("reachable") is not True:
+        return False, "live_probe_target_unreachable"
+    observed = raw.get("observed") if isinstance(raw.get("observed"), Mapping) else {}
+    missing = [
+        probe
+        for probe in expected
+        if str(observed.get(probe) or "").strip().lower() not in _HEALTHY_PROBE_VALUES
+    ]
+    if missing:
+        return False, "recovery_probe_failed"
+    return True, "independent_recovery_probe_ok"
+
+
 class AttestedHealVerificationPort:
-    """Verify only against an independent observer. Caller maps never verify."""
+    """Verify only against verifier-owned live collector evidence.
+
+    Caller maps, remediator HTTP 200, injected observers, and self-asserted
+    flags never verify a run.
+    """
+
+    def __init__(self, collector: HealLiveProbeCollectorPort | None = None):
+        self._collector = collector
+        self.last_collection: Mapping[str, object] | None = None
 
     def verify(
         self,
@@ -243,6 +283,7 @@ class AttestedHealVerificationPort:
     ) -> HealVerifyResult:
         # Caller-supplied maps are claims only — never independent evidence.
         _ = observed_probes
+        self.last_collection = None
         if emergency_stop:
             return HealVerifyResult(
                 id=f"hver_{uuid.uuid4().hex}",
@@ -269,32 +310,72 @@ class AttestedHealVerificationPort:
             expected_probes=expected,
         )
         status, observed = _observer_payload(raw if isinstance(raw, Mapping) else None)
-        # Self-asserted observer flags and injected maps are never live evidence.
-        # This tip has no verifier-owned live probe collector — fail closed.
         _ = observed
         if status == "observer_fabricated":
-            reason = "observer_fabricated"
-        elif status == "caller_source_not_independent":
-            reason = "caller_source_not_independent"
-        elif independent_observer is None:
-            reason = (
-                "http_200_is_not_verification"
-                if http_status_ok is True
-                else (
-                    "caller_probes_are_not_independent_evidence"
-                    if observed_probes
-                    else "independent_observer_required"
-                )
+            return HealVerifyResult(
+                id=f"hver_{uuid.uuid4().hex}",
+                plan_id=plan_id,
+                verified=False,
+                reason="observer_fabricated",
+                http_status_ok=http_status_ok,
+                independent_evidence=False,
             )
-        else:
-            reason = "live_probe_evidence_not_obtained"
+        if status == "caller_source_not_independent":
+            return HealVerifyResult(
+                id=f"hver_{uuid.uuid4().hex}",
+                plan_id=plan_id,
+                verified=False,
+                reason="caller_source_not_independent",
+                http_status_ok=http_status_ok,
+                independent_evidence=False,
+            )
+        if status == "self_asserted_live_flags":
+            return HealVerifyResult(
+                id=f"hver_{uuid.uuid4().hex}",
+                plan_id=plan_id,
+                verified=False,
+                reason="self_asserted_live_flags",
+                http_status_ok=http_status_ok,
+                independent_evidence=False,
+            )
+        if self._collector is None:
+            if independent_observer is None:
+                reason = (
+                    "http_200_is_not_verification"
+                    if http_status_ok is True
+                    else (
+                        "caller_probes_are_not_independent_evidence"
+                        if observed_probes
+                        else "independent_observer_required"
+                    )
+                )
+            else:
+                reason = "live_probe_evidence_not_obtained"
+            return HealVerifyResult(
+                id=f"hver_{uuid.uuid4().hex}",
+                plan_id=plan_id,
+                verified=False,
+                reason=reason,
+                http_status_ok=http_status_ok,
+                independent_evidence=False,
+            )
+        collected = self._collector.collect(
+            plan_id=plan_id,
+            subject=subject or plan_id,
+            expected_probes=expected,
+        )
+        self.last_collection = collected if isinstance(collected, Mapping) else None
+        ok, reason = _collector_evidence(
+            collected if isinstance(collected, Mapping) else None,
+            expected=expected,
+        )
         return HealVerifyResult(
             id=f"hver_{uuid.uuid4().hex}",
             plan_id=plan_id,
-            verified=False,
+            verified=ok,
             reason=reason,
             http_status_ok=http_status_ok,
-            independent_evidence=False,
+            independent_evidence=ok,
         )
 
 

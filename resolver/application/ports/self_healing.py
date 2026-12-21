@@ -86,6 +86,28 @@ class HealIndependentProbePort(Protocol):
         ...
 
 
+class HealLiveProbeCollectorPort(Protocol):
+    """Verifier-owned live probe collector. Flags and caller maps are not evidence."""
+
+    def collect(
+        self,
+        *,
+        plan_id: str,
+        subject: str,
+        expected_probes: Sequence[str],
+    ) -> Mapping[str, object]:
+        """Return live observations obtained by the collector itself."""
+        ...
+
+
+class HealDisposableRemediatorPort(Protocol):
+    """Sandbox-only remediator for a disposable recovery target."""
+
+    def remediate(self, *, plan_id: str, subject: str) -> Mapping[str, object]: ...
+
+    def restore_pre_state(self, *, plan_id: str, subject: str) -> Mapping[str, object]: ...
+
+
 class HealVerificationPort(Protocol):
     """Independent verification (P6-A4). HTTP 200 and caller maps must not verify."""
 

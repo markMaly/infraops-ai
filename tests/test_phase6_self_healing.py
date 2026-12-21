@@ -352,6 +352,7 @@ class Phase6PlannerTests(unittest.TestCase):
                 "http_200_is_not_verification",
                 "live_probe_evidence_not_obtained",
                 "observer_fabricated",
+                "self_asserted_live_flags",
             },
         )
 
@@ -490,7 +491,7 @@ class Phase6BlockedAdapterTests(unittest.TestCase):
         )
         self.assertFalse(result.verified)
         self.assertFalse(result.independent_evidence)
-        self.assertEqual(result.reason, "live_probe_evidence_not_obtained")
+        self.assertEqual(result.reason, "self_asserted_live_flags")
 
     def test_fabricated_observer_payload_rejected(self):
         verifier = AttestedHealVerificationPort()
@@ -533,7 +534,7 @@ class Phase6BlockedAdapterTests(unittest.TestCase):
         )
         self.assertFalse(result.verified)
         self.assertFalse(result.independent_evidence)
-        self.assertEqual(result.reason, "live_probe_evidence_not_obtained")
+        self.assertEqual(result.reason, "self_asserted_live_flags")
 
 
 if __name__ == "__main__":
