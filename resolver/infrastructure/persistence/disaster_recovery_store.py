@@ -849,13 +849,22 @@ class SqliteDisasterRecoveryStore:
         for outbox_id, _event_id, fence, _body, _attempts in claimed:
             self.renew_lease(outbox_id, fence)
 
-    def _bus_sqlite_paths(self, bus: Any) -> list[str]:
-        """Sqlite files owned by the injected bus — never the DR store by itself.
+    def _is_sole_eda_bus(self, bus: Any) -> bool:
+        """True only for the ADR-005 SqliteEventBus shape, not a path-bearing double."""
+        return (
+            callable(getattr(bus, "publish", None))
+            and callable(getattr(bus, "drain_outbox", None))
+            and getattr(bus, "store", None) is not None
+            and getattr(bus, "bus_path", None) is not None
+        )
 
-        Production bootstrap puts the DR outbox and the sole SqliteEventBus on the
-        same file, so the bus path still covers already-published event_ids.
-        A fake/non-SQLite bus must not inherit a planted DR-db event_id.
-        """
+    def _composition_label(self, bus: Any) -> str:
+        return "WIRED" if self._is_sole_eda_bus(bus) else "UNWIRED"
+
+    def _bus_sqlite_paths(self, bus: Any) -> list[str]:
+        """Sqlite files owned by the sole EDA bus — never a double that only sets path."""
+        if not self._is_sole_eda_bus(bus):
+            return []
         paths: list[str] = []
         for attr in ("bus_path", "path"):
             raw = getattr(bus, attr, None)
@@ -873,9 +882,31 @@ class SqliteDisasterRecoveryStore:
                 out.append(path)
         return out
 
-    def _event_already_on_bus(self, bus: Any, event_id: str) -> bool:
-        """True when the sole EDA bus already persisted this event_id."""
-        eid = str(event_id or "").strip()
+    def _event_identity(self, event: Mapping[str, Any] | None) -> tuple[Any, ...]:
+        raw = dict(event or {})
+        payload = raw.get("payload") if isinstance(raw.get("payload"), Mapping) else {}
+        return (
+            str(raw.get("event_id") or ""),
+            str(raw.get("type") or ""),
+            str(raw.get("source") or ""),
+            str(raw.get("subject") or ""),
+            json.dumps(payload, separators=(",", ":"), sort_keys=True, default=str),
+        )
+
+    def _stored_event_matches(self, body: str, event: Mapping[str, Any]) -> bool:
+        try:
+            stored = json.loads(body)
+        except (TypeError, json.JSONDecodeError):
+            return False
+        if not isinstance(stored, dict):
+            return False
+        return self._event_identity(stored) == self._event_identity(event)
+
+    def _event_already_on_bus(self, bus: Any, event: Mapping[str, Any]) -> bool:
+        """True only when the sole bus holds this event_id **and** the same identity."""
+        if not isinstance(event, Mapping):
+            return False
+        eid = str(event.get("event_id") or "").strip()
         if not eid:
             return False
         for path in self._bus_sqlite_paths(bus):
@@ -884,13 +915,17 @@ class SqliteDisasterRecoveryStore:
                     for table in ("infra_events", "bus_outbox"):
                         try:
                             row = db.execute(
-                                f"SELECT 1 FROM {table} WHERE event_id=? LIMIT 1",
+                                f"SELECT body FROM {table} WHERE event_id=? LIMIT 1",
                                 (eid,),
                             ).fetchone()
                         except sqlite3.Error:
                             continue
-                        if row is not None:
+                        if row is None:
+                            continue
+                        if self._stored_event_matches(str(row[0] or ""), event):
                             return True
+                        # Same event_id with a different body is not an ack.
+                        return False
             except sqlite3.Error:
                 continue
         return False
@@ -910,7 +945,7 @@ class SqliteDisasterRecoveryStore:
         event_id: str,
     ) -> Any:
         """Publish, or ack success when the event is already on the sole bus."""
-        if self._event_already_on_bus(bus, event_id):
+        if self._event_already_on_bus(bus, event):
             return {
                 "ok": True,
                 "status": "already_on_bus",
@@ -928,7 +963,7 @@ class SqliteDisasterRecoveryStore:
             )
         except Exception as exc:
             if self._duplicate_event_id_error(exc) and self._event_already_on_bus(
-                bus, event_id
+                bus, event
             ):
                 return {
                     "ok": True,
@@ -1072,7 +1107,7 @@ class SqliteDisasterRecoveryStore:
             "fenced": True,
             "lease_renewed": True,
             "second_bus": False,
-            "event_bus_composition": "WIRED",
+            "event_bus_composition": self._composition_label(bus),
         }
 
     # --- legacy single-table writers (still atomic per row; prefer *_with_outbox)

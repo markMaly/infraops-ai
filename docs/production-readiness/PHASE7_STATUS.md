@@ -3,11 +3,11 @@
 | Field | Value |
 |-------|-------|
 | **Status** | **PARTIAL** — hermetic ACCEPTED + INT-005 transactional outbox |
-| **Tip** | bind on PR #33 HEAD after remedia push (see PR) |
+| **Tip** | bind after remedia commit (see PR #33 HEAD) |
 | **Workstream** | F / INT-005 Durable Disaster Recovery |
 | **Base** | `main` (Phase 2 Final PASS / ACCEPTED @ `0e224e19…`) |
 | **Production** | **NO-GO** — no physical failover, prod restore, Exact, or NUC writes |
-| **When** | 2026-12-20 Europe/Bratislava |
+| **When** | 2026-12-21 Europe/Bratislava |
 
 ## Hermetic ACCEPTED
 
@@ -31,6 +31,7 @@
 | Drain to sole EDA bus | **WIRED** — bootstrap drains DR outbox onto existing ADR-005 `EventBusPort` |
 | Failed drain rows | **IMPLEMENTED** — bounded retry then explicit `dlq` |
 | `stage_private` honesty | **IMPLEMENTED** — public emit cannot claim staged; no `_staging_proven` bypass |
+| Legacy DR/backup modules | **PARALLEL** — not Phase 7 authority; live NUC claim remains BLOCKED |
 
 ## DEPENDENCY_BLOCKED / BLOCKED
 

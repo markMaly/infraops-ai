@@ -20,6 +20,7 @@ from resolver.application.ports.disaster_recovery import DisasterRecoveryStorePo
 from resolver.domain.contracts.disaster_recovery import (
     DR_EVENT_TYPES,
     DR_SCHEMA_VERSION,
+    LEGACY_PARALLEL_DR_SURFACES,
     BackupArtifact,
     DependencyBlockedContract,
     DrRunbookBinding,
@@ -481,6 +482,25 @@ class DisasterRecoveryService:
             plan, events, _fail_after_state=crash
         )
 
+    def legacy_parallel_dr_surfaces(self) -> Mapping[str, Any]:
+        """Legacy DR/backup modules stay parallel. Phase 7 is not their authority."""
+        return {
+            "authority": "none",
+            "phase7_replaces_legacy": False,
+            "live_nuc_dr_readiness_claim": "BLOCKED",
+            "surfaces": {
+                name: "PARALLEL_NOT_PHASE7_AUTHORITY"
+                for name in LEGACY_PARALLEL_DR_SURFACES
+            },
+        }
+
+    def refuse_legacy_dr_authority_upgrade(self, *, surface: str) -> None:
+        """Fail closed if a caller treats a legacy DR surface as Phase 7 authority."""
+        name = str(surface or "").strip()
+        if name not in LEGACY_PARALLEL_DR_SURFACES:
+            raise ValueError("legacy_dr_surface_unknown")
+        raise PermissionError("legacy_dr_surface_not_phase7_authority")
+
     def attempt_physical_failover(self, *, plan_id: str, now: float | None = None) -> None:
         """Hard block — physical failover is never executable from this service."""
         blocked = self._event(
@@ -711,6 +731,8 @@ def disaster_recovery_feature_honesty() -> Mapping[str, str]:
         "isolated_restore_rehearsal": "IMPLEMENTED",
         "dr_outbox_drain_fencing": "IMPLEMENTED",
         "event_bus_composition": "WIRED",
+        "legacy_cross_site_dr": "PARALLEL_NOT_PHASE7_AUTHORITY",
+        "legacy_sqlite_backup": "PARALLEL_NOT_PHASE7_AUTHORITY",
         "twin_site_loss_sim_library": "DEPENDENCY_BLOCKED",
         "rehearsal_outcome_memory_retrieve": "DEPENDENCY_BLOCKED",
         "post_restore_heal_verify_hooks": "DEPENDENCY_BLOCKED",

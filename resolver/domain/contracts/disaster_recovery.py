@@ -66,6 +66,14 @@ DEPENDENCY_BLOCKED_DR_SURFACES: Mapping[str, SliceReadiness] = {
     "live_nuc_dr_readiness_claim": "BLOCKED",
 }
 
+# Legacy production DR/backup surfaces remain parallel. Phase 7 is not their authority.
+LEGACY_PARALLEL_DR_SURFACES = (
+    "resolver.cross_site_dr",
+    "resolver.cross_site_connectivity",
+    "scripts.sqlite_backup",
+    "scripts.sqlite_backup_job",
+)
+
 DR_EVENT_TYPES = (
     "backup.artifact_verified",
     "backup.artifact_tampered",

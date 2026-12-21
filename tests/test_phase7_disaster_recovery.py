@@ -463,6 +463,8 @@ class Phase7DrServiceTests(unittest.TestCase):
         self.assertEqual(honesty["isolated_restore_rehearsal"], "IMPLEMENTED")
         self.assertEqual(honesty["dr_outbox_drain_fencing"], "IMPLEMENTED")
         self.assertEqual(honesty["event_bus_composition"], "WIRED")
+        self.assertEqual(honesty["legacy_cross_site_dr"], "PARALLEL_NOT_PHASE7_AUTHORITY")
+        self.assertEqual(honesty["legacy_sqlite_backup"], "PARALLEL_NOT_PHASE7_AUTHORITY")
 
     def test_dependency_blocked_adapters_refuse(self):
         twin = self.svc.refuse_twin_site_loss_sim(
@@ -591,7 +593,7 @@ class Phase7Int005TransactionalOutboxTests(unittest.TestCase):
         self.assertEqual(result["published"], 2)
         self.assertTrue(result["fenced"])
         self.assertFalse(result["second_bus"])
-        self.assertEqual(result["event_bus_composition"], "WIRED")
+        self.assertEqual(result["event_bus_composition"], "UNWIRED")
         self.assertEqual(len(bus.published), 2)
         self.assertEqual(self.store.outbox_status_counts().get("published"), 2)
         self.assertNotIn("pending", self.store.outbox_status_counts())
@@ -987,6 +989,82 @@ class Phase7Int005TransactionalOutboxTests(unittest.TestCase):
         self.assertEqual(len(bus.published), len(pending))
         self.assertIn(planted_id, bus.published)
         self.assertEqual(self.store.outbox_status_counts().get("published"), len(pending))
+
+    def test_path_bearing_double_does_not_false_ack_planted_event_id(self):
+        class _PathBus:
+            def __init__(self, path):
+                self.path = path
+                self.published = []
+
+            def publish(self, event):
+                self.published.append(event["event_id"])
+                return {"ok": True, "status": "published", "published": True}
+
+        self.svc.record_hashed_backup(
+            artifact_id="art_path_double",
+            source_label="agent.sqlite",
+            content=b"path-double",
+            manifest=b"{}",
+            now=1_700_001_293.0,
+        )
+        pending = list(self.svc.drain_pending_events())
+        planted_id = pending[0]["event_id"]
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS infra_events (event_id TEXT NOT NULL UNIQUE, body TEXT)"
+            )
+            db.execute(
+                "INSERT INTO infra_events(event_id, body) VALUES (?, ?)",
+                (planted_id, '{"event_id":"%s"}' % planted_id),
+            )
+            db.commit()
+        bus = _PathBus(self.db)
+        result = self.store.publish_pending_to_bus(bus)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["event_bus_composition"], "UNWIRED")
+        self.assertEqual(len(bus.published), len(pending))
+        self.assertIn(planted_id, bus.published)
+
+    def test_already_on_bus_requires_matching_event_body(self):
+        from resolver.bootstrap.phase2_wiring import event_bus_factory, event_store_factory
+
+        self.svc.record_hashed_backup(
+            artifact_id="art_body_mismatch",
+            source_label="agent.sqlite",
+            content=b"body-mismatch",
+            manifest=b"{}",
+            now=1_700_001_294.0,
+        )
+        pending = list(self.svc.drain_pending_events())
+        target = pending[0]
+        bus = event_bus_factory(
+            self.db, event_store=event_store_factory(self.db), worker_id="eda-mismatch"
+        )
+        mutated = dict(target)
+        mutated["subject"] = "mutated-subject"
+        mutated["payload"] = {"tampered": True}
+        bus.publish(mutated)
+        store = SqliteDisasterRecoveryStore(self.db, max_attempts=1)
+        result = store.publish_pending_to_bus(bus)
+        self.assertFalse(result["ok"])
+        counts = store.outbox_status_counts()
+        self.assertNotEqual(counts.get("published"), len(pending))
+        self.assertTrue(counts.get("dlq") or counts.get("pending") or counts.get("failed"))
+
+    def test_legacy_parallel_dr_surfaces_are_not_phase7_authority(self):
+        report = self.svc.legacy_parallel_dr_surfaces()
+        self.assertFalse(report["phase7_replaces_legacy"])
+        self.assertEqual(report["authority"], "none")
+        self.assertEqual(
+            report["surfaces"]["resolver.cross_site_dr"],
+            "PARALLEL_NOT_PHASE7_AUTHORITY",
+        )
+        self.assertEqual(
+            report["surfaces"]["scripts.sqlite_backup"],
+            "PARALLEL_NOT_PHASE7_AUTHORITY",
+        )
+        with self.assertRaises(PermissionError):
+            self.svc.refuse_legacy_dr_authority_upgrade(surface="resolver.cross_site_dr")
 
     def test_dr_events_do_not_stick_bus_outbox_in_retry(self):
         from resolver.bootstrap.phase2_wiring import (
