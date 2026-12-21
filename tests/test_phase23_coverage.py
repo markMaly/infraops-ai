@@ -27,6 +27,37 @@ class Phase23CoverageTests(unittest.TestCase):
                 port=53,
             )
 
+    def test_isolated_dns_binds_tcp_and_udp_same_port(self):
+        import socket
+
+        held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        held.bind(("127.0.0.1", 0))
+        held.listen(1)
+        self.addCleanup(held.close)
+        held_port = held.getsockname()[1]
+        with dns_tx.IsolatedDnsResponder(name="bind.phase23.test.", answer="10.1.2.4") as responder:
+            self.assertIsNotNone(responder.port)
+            self.assertNotEqual(responder.port, held_port)
+            self.assertTrue(
+                dns_tx.dns_direct_query_port(
+                    address=responder.host,
+                    name="bind.phase23.test",
+                    expected_a="10.1.2.4",
+                    transport="udp",
+                    port=int(responder.port),
+                )
+            )
+            self.assertTrue(
+                dns_tx.dns_direct_query_port(
+                    address=responder.host,
+                    name="bind.phase23.test",
+                    expected_a="10.1.2.4",
+                    transport="tcp",
+                    port=int(responder.port),
+                )
+            )
+
     def test_dns_nxdomain_and_non_a_queries(self):
         import dns.message
         import dns.query

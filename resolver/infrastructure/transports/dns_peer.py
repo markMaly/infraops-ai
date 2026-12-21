@@ -117,24 +117,39 @@ class IsolatedDnsResponder:
                 continue
 
     def start(self) -> "IsolatedDnsResponder":
-        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        udp.bind((self.host, 0))
-        self.port = udp.getsockname()[1]
-        self._udp = udp
-
-        tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        tcp.bind((self.host, self.port))
-        tcp.listen(8)
-        self._tcp = tcp
-        self._serving = True
-
-        for target in (self._serve_udp, self._serve_tcp):
-            thread = threading.Thread(target=target, daemon=True)
-            thread.start()
-            self._threads.append(thread)
-        return self
+        # UDP port 0 and TCP port spaces are independent. Binding UDP first can
+        # yield a port whose TCP side is already taken (Errno 98). Bind TCP to
+        # an ephemeral port, then UDP on that same port; retry if UDP is busy.
+        last_error: OSError | None = None
+        for _ in range(16):
+            tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                tcp.bind((self.host, 0))
+                port = int(tcp.getsockname()[1])
+                udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                udp.bind((self.host, port))
+                tcp.listen(8)
+            except OSError as exc:
+                last_error = exc
+                for sock in (udp, tcp):
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+                continue
+            self.port = port
+            self._udp = udp
+            self._tcp = tcp
+            self._serving = True
+            for target in (self._serve_udp, self._serve_tcp):
+                thread = threading.Thread(target=target, daemon=True)
+                thread.start()
+                self._threads.append(thread)
+            return self
+        assert last_error is not None
+        raise last_error
 
     def stop(self) -> None:
         self._stop.set()
