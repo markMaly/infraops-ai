@@ -282,6 +282,17 @@ class LiveHealProbeCollector:
         self._base_url = base_url
         self._target = target
 
+    @property
+    def probe_url(self) -> str | None:
+        return self._url()
+
+    @property
+    def container_name(self) -> str | None:
+        if self._target is None:
+            return None
+        name = str(self._target.name or "").strip()
+        return name or None
+
     def _url(self) -> str | None:
         if self._target is not None and self._target.base_url:
             return self._target.base_url
@@ -321,14 +332,18 @@ class LiveHealProbeCollector:
                 health_value = "failed"
         elif reachable:
             health_value = "failed"
-        running = False
+        inspect_obtained = False
         if self._target is not None:
-            running = self._target.running()
-        elif reachable:
-            running = True
+            inspect_obtained = True
+            container_value = "ok" if self._target.running() else "failed"
+        else:
+            # HTTP reachability is not Docker inspect.
+            container_value = "not_inspected"
         observed["http_health"] = health_value
-        observed["container_running"] = "ok" if running else "failed"
-        observed["process_active"] = "ok" if running and health_value == "ok" else "failed"
+        observed["container_running"] = container_value
+        observed["process_active"] = (
+            "ok" if container_value == "ok" and health_value == "ok" else "failed"
+        )
         return {
             "source": COLLECTOR_SOURCE,
             "reachable": reachable,
@@ -340,5 +355,6 @@ class LiveHealProbeCollector:
             "reason": "live_probe_observed" if reachable else "live_probe_target_unreachable",
             "fabricated": False,
             "command_ok_ignored": True,
+            "inspect_obtained": inspect_obtained,
             "base_url": base,
         }

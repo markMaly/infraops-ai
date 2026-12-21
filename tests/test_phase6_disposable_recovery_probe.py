@@ -5,8 +5,11 @@ Physical writes forbidden. Local tests are not acceptance.
 """
 from __future__ import annotations
 
+import json
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from resolver.application.adapters.self_healing import (
@@ -290,6 +293,123 @@ class DisposableRecoveryProbeTests(unittest.TestCase):
         self.assertNotIn("attested", post)
         self.assertNotIn("live_second_source", post)
         self.assertNotIn("independently_anchored", post)
+
+    def test_injected_collector_payload_cannot_verify_failed_health(self):
+        target = self._start_target()
+
+        class MintingCollector:
+            probe_url = target.base_url
+            container_name = target.name
+
+            def collect(self, *, plan_id, subject, expected_probes):
+                return {
+                    "source": COLLECTOR_SOURCE,
+                    "reachable": True,
+                    "observed": {p: "ok" for p in expected_probes},
+                    "fabricated": False,
+                    "plan_id": plan_id,
+                    "subject": subject,
+                }
+
+        verifier = AttestedHealVerificationPort(collector=MintingCollector())
+        result = verifier.verify(
+            plan_id="plan_minted",
+            expected_probes=["http_health", "container_running"],
+            observed_probes={"http_health": "ok"},
+            http_status_ok=True,
+            subject=target.subject,
+        )
+        self.assertFalse(result.verified)
+        self.assertFalse(result.independent_evidence)
+        self.assertEqual(result.reason, "recovery_probe_failed")
+        collection = verifier.last_collection or {}
+        self.assertTrue(collection.get("collector_payload_ignored"))
+        self.assertEqual((collection.get("observed") or {}).get("http_health"), "failed")
+        self.assertEqual(collection.get("http_status"), 503)
+
+        class UnboundMintingCollector:
+            def collect(self, *, plan_id, subject, expected_probes):
+                return {
+                    "source": COLLECTOR_SOURCE,
+                    "reachable": True,
+                    "observed": {p: "ok" for p in expected_probes},
+                    "fabricated": False,
+                }
+
+        unbound = AttestedHealVerificationPort(collector=UnboundMintingCollector())
+        unbound_result = unbound.verify(
+            plan_id="plan_unbound",
+            expected_probes=["http_health"],
+            subject=target.subject,
+        )
+        self.assertFalse(unbound_result.verified)
+        self.assertEqual(unbound_result.reason, "live_probe_binding_required")
+
+        lifecycle, _verification = self._lifecycle(
+            collector=MintingCollector(),
+            remediator=_LyingRemediator(),
+        )
+        obs = new_heal_observation(
+            subject=target.subject,
+            source="disposable_health",
+            status="failed",
+            adapter_id="ubuntu_host",
+            evidence_class="observed",
+        )
+        run = lifecycle.run(
+            obs,
+            expected_probes=["http_health", "container_running"],
+            require_memory_persist=True,
+        )
+        self.assertFalse(run.verified)
+        self.assertTrue(run.rolled_back)
+        outcome = self.store.get_outcome(run.run_id)
+        self.assertFalse(outcome["verified"])
+
+    def test_base_url_collector_does_not_infer_container_running_from_http(self):
+        class FailedHealthHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A003
+                return
+
+            def do_GET(self):  # noqa: N802
+                body = json.dumps({"status": "failed", "probe": "http_health"}).encode("utf-8")
+                self.send_response(503)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FailedHealthHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            host, port = server.server_address[:2]
+            collector = LiveHealProbeCollector(base_url=f"http://{host}:{port}")
+            collected = collector.collect(
+                plan_id="host",
+                subject="host-process",
+                expected_probes=["http_health", "container_running"],
+            )
+            self.assertTrue(collected.get("reachable"))
+            self.assertEqual((collected.get("observed") or {}).get("http_health"), "failed")
+            self.assertEqual((collected.get("observed") or {}).get("container_running"), "not_inspected")
+            self.assertFalse(collected.get("inspect_obtained"))
+            verifier = AttestedHealVerificationPort(collector=collector)
+            result = verifier.verify(
+                plan_id="host",
+                expected_probes=["http_health", "container_running"],
+                subject="host-process",
+            )
+            self.assertFalse(result.verified)
+            self.assertIn(
+                result.reason,
+                {"recovery_probe_failed", "container_inspect_not_obtained"},
+            )
+            observed = (verifier.last_collection or {}).get("observed") or {}
+            self.assertEqual(observed.get("container_running"), "not_inspected")
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":
