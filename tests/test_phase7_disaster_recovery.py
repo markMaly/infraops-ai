@@ -950,6 +950,44 @@ class Phase7Int005TransactionalOutboxTests(unittest.TestCase):
                 ).fetchone()[0]
                 self.assertEqual(n, 1)
 
+    def test_planted_dr_db_event_id_does_not_false_ack_fake_bus(self):
+        class _FakeBus:
+            def __init__(self):
+                self.published = []
+
+            def publish(self, event):
+                self.published.append(event["event_id"])
+                return {"ok": True, "status": "published", "published": True}
+
+        self.svc.record_hashed_backup(
+            artifact_id="art_false_ack",
+            source_label="agent.sqlite",
+            content=b"false-ack",
+            manifest=b"{}",
+            now=1_700_001_292.0,
+        )
+        pending = list(self.svc.drain_pending_events())
+        planted_id = pending[0]["event_id"]
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS infra_events (
+                    event_id TEXT NOT NULL UNIQUE
+                )
+                """
+            )
+            db.execute(
+                "INSERT INTO infra_events(event_id) VALUES (?)",
+                (planted_id,),
+            )
+            db.commit()
+        bus = _FakeBus()
+        result = self.store.publish_pending_to_bus(bus)
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(bus.published), len(pending))
+        self.assertIn(planted_id, bus.published)
+        self.assertEqual(self.store.outbox_status_counts().get("published"), len(pending))
+
     def test_dr_events_do_not_stick_bus_outbox_in_retry(self):
         from resolver.bootstrap.phase2_wiring import (
             drain_disaster_recovery_outbox,

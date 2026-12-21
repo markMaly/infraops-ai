@@ -850,6 +850,12 @@ class SqliteDisasterRecoveryStore:
             self.renew_lease(outbox_id, fence)
 
     def _bus_sqlite_paths(self, bus: Any) -> list[str]:
+        """Sqlite files owned by the injected bus — never the DR store by itself.
+
+        Production bootstrap puts the DR outbox and the sole SqliteEventBus on the
+        same file, so the bus path still covers already-published event_ids.
+        A fake/non-SQLite bus must not inherit a planted DR-db event_id.
+        """
         paths: list[str] = []
         for attr in ("bus_path", "path"):
             raw = getattr(bus, attr, None)
@@ -859,7 +865,6 @@ class SqliteDisasterRecoveryStore:
         store_path = getattr(store, "path", None) if store is not None else None
         if store_path:
             paths.append(str(store_path))
-        paths.append(self.database)
         out: list[str] = []
         seen: set[str] = set()
         for path in paths:
