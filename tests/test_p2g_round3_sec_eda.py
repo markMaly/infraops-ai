@@ -365,6 +365,31 @@ class DrainBatchRenewFailClosedTests(unittest.TestCase):
         if lease_exp is not None and status == "processing":
             self.assertLessEqual(float(lease_exp), time.time())
 
+    def test_batch_renew_exception_does_not_dispatch_or_stay_processing(self):
+        pub = self._publish("batch-exc", "agg-exc")
+        oid = int(pub["outbox_id"])
+
+        def boom(outbox_id, fencing_token):
+            raise RuntimeError("forced_batch_renew_failure")
+
+        self.bus.renew_lease = boom  # type: ignore[method-assign]
+        drained = self.bus.drain_outbox()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(drained["delivered"], 0)
+        self.assertTrue(
+            any(r.get("dispatched") is False for r in (drained.get("results") or [])),
+            drained,
+        )
+        with sqlite3.connect(self.db) as db:
+            status = db.execute(
+                "SELECT status FROM bus_outbox WHERE outbox_id=?",
+                (oid,),
+            ).fetchone()[0]
+            receipts = db.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
+        self.assertNotEqual(status, "processing")
+        self.assertNotEqual(status, "done")
+        self.assertEqual(receipts, 0)
+
 
 class Eda011StrictFencingTests(unittest.TestCase):
     def setUp(self):

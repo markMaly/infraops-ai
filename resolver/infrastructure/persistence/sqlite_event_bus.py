@@ -2441,7 +2441,13 @@ class SqliteEventBus:
         for claimed_row in claimed:
             claimed_oid = int(claimed_row[0])
             claimed_tok = int(claimed_row[6])
-            batch_renew = self.renew_lease(claimed_oid, claimed_tok)
+            try:
+                batch_renew = self.renew_lease(claimed_oid, claimed_tok)
+            except Exception as exc:  # noqa: BLE001 — fail closed; do not leave processing
+                failed_batch_renew[claimed_oid] = (
+                    f"renew_exception:{type(exc).__name__}:{exc}"
+                )
+                continue
             if not batch_renew.get("renewed"):
                 failed_batch_renew[claimed_oid] = str(
                     batch_renew.get("reason") or "outbox_claim_renew_failed"
@@ -2488,7 +2494,19 @@ class SqliteEventBus:
                     with self._lock:
                         self._metrics.retries += 1
                 else:
+                    # Requeue failed (lost fence or DB error): recover this row
+                    # only. Sibling claimed rows must keep their own leases.
                     completion_rejected += 1
+                    sibling_ids = {
+                        int(row[0]) for row in claimed if int(row[0]) != int(outbox_id)
+                    }
+                    with self._lock:
+                        active = set(self._active_handler_claims)
+                    self.recover_inflight(
+                        only_expired=False,
+                        worker_id=self.worker_id,
+                        exclude_outbox_ids=sibling_ids | active,
+                    )
                 results.append(
                     {
                         "status": "error",
