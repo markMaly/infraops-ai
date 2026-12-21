@@ -264,6 +264,8 @@ class AcceptanceHarnessTests(unittest.TestCase):
                 "operations_authorized": {"opened": True},
                 "operations_unauth": {
                     "locked": True,
+                    "ui_asserted": True,
+                    "lock_text": "administrator_authorization_required",
                     "api_status": 403,
                     "error_id": "administrator_authorization_required",
                     "live_cards_absent": True,
@@ -279,6 +281,14 @@ class AcceptanceHarnessTests(unittest.TestCase):
             evidence.write_text(json.dumps(payload), encoding="utf-8")
             self.assertTrue(load_premium_ux_playwright_evidence(evidence))
             payload["runtime"] = "mock"
+            evidence.write_text(json.dumps(payload), encoding="utf-8")
+            self.assertFalse(load_premium_ux_playwright_evidence(evidence))
+            payload["runtime"] = "v2381-remount"
+            payload["operations_unauth"]["ui_asserted"] = False
+            evidence.write_text(json.dumps(payload), encoding="utf-8")
+            self.assertFalse(load_premium_ux_playwright_evidence(evidence))
+            payload["operations_unauth"]["ui_asserted"] = True
+            payload["operations_unauth"]["lock_text"] = "cloudflare_access_required"
             evidence.write_text(json.dumps(payload), encoding="utf-8")
             self.assertFalse(load_premium_ux_playwright_evidence(evidence))
 
@@ -684,6 +694,10 @@ class UiHonestySurfaceTests(unittest.TestCase):
         # Flattened /app/runtime/app.py must not IndexError on parents[3] at import.
         self.assertNotIn("_REPO_ROOT = Path(__file__).resolve().parents[3]", agent)
         self.assertIn("def resolve_premium_ux_repo_root(", agent)
+        access_idx = agent.index("hint':'Cf-Access-Jwt-Assertion'")
+        pux_idx = agent.index("JARVIS 3.0 Phase 10 — Premium UX honesty")
+        self.assertLess(access_idx, pux_idx)
+        self.assertIn("getattr(ident,'role',None)=='admin'", agent)
 
     def test_flattened_runtime_repo_root_does_not_indexerror(self):
         shallow = Path("/app/runtime/app.py")

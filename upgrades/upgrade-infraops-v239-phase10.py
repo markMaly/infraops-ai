@@ -135,9 +135,18 @@ def patch_source(source: str) -> str:
             import hmac
             admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')
             authorized=bool(self.valid() and len(admin)>=32 and hmac.compare_digest(self.headers.get('Authorization','').encode(),('Bearer '+admin).encode()))
+            _pux_ops=_pux_path.startswith('/api/premium-ux/operations') or _pux_path.startswith('/premium-ux/operations')
             if not authorized and hasattr(self,'application_admin_authorized'):
-                try: authorized=bool(self.application_admin_authorized())
-                except Exception: authorized=False
+                try: session_ok=bool(self.application_admin_authorized())
+                except Exception: session_ok=False
+                if session_ok and not _pux_ops:
+                    authorized=True
+                elif session_ok and _pux_ops:
+                    try:
+                        ident=resolve_request_identity(host_valid=self.valid(),authorization_values=self.headers.get_all('Authorization') or [],cookie_header=self.headers.get('Cookie'),csrf_header=self.headers.get('X-Jarvis-CSRF'),method=self.command,origin_header=self.headers.get('Origin'),host_header=self.headers.get('Host'),sec_fetch_site=self.headers.get('Sec-Fetch-Site'),trusted_hosts=[h.strip() for h in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if h.strip()],access_headers=self.headers) if 'resolve_request_identity' in globals() else None
+                    except Exception:
+                        ident=None
+                    authorized=bool(ident is not None and getattr(ident,'role',None)=='admin')
             try:
                 body=None
                 if self.command=='POST':
@@ -165,12 +174,21 @@ def patch_source(source: str) -> str:
 '''
 
     if "JARVIS 3.0 Phase 10 — Premium UX honesty" not in source:
-        # Insert at Handler.do_GET — never at first '/topology' (that string lives in UI HTML).
-        marker = "    def do_GET(self):\n"
-        if marker in source:
-            source = source.replace(marker, marker + route_block, 1)
-        elif "def do_GET(self):" in source and "INFRAOPS_INTEGRATION_ADMIN_TOKEN" in source:
-            raise SystemExit("no suitable insertion point for Phase 10 premium UX routes")
+        # Prefer insertion AFTER the Cloudflare Access gate so unauthenticated
+        # /api/premium-ux/* cannot 200 before Access. Stub fixtures without
+        # Access still insert at do_GET.
+        access_anchor = (
+            "            return self.respond(401,json.dumps("
+            "{'error':_access_err,'hint':'Cf-Access-Jwt-Assertion'}))\n"
+        )
+        if access_anchor in source:
+            source = source.replace(access_anchor, access_anchor + route_block, 1)
+        else:
+            marker = "    def do_GET(self):\n"
+            if marker in source:
+                source = source.replace(marker, marker + route_block, 1)
+            elif "def do_GET(self):" in source and "INFRAOPS_INTEGRATION_ADMIN_TOKEN" in source:
+                raise SystemExit("no suitable insertion point for Phase 10 premium UX routes")
 
     return source
 

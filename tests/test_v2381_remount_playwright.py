@@ -549,28 +549,55 @@ class V2381RemountPlaywrightTests(unittest.TestCase):
         anon_ctx, anon_page, _ = self._new_context(token=None)
         try:
             denied = anon_page.request.get(f"{self.base}/api/premium-ux/operations")
-            self.assertEqual(denied.status, 403)
+            self.assertIn(denied.status, (401, 403))
             denied_body = denied.json()
-            self.assertEqual(denied_body.get("error_id"), "administrator_authorization_required")
             self.assertNotIn("screens", denied_body)
-            anon_page.goto(f"{self.base}/#premiumuxops", wait_until="domcontentloaded")
-            anon_page.wait_for_timeout(800)
-            unauth_text = anon_page.locator("body").inner_text()
-            for leak in live_leaks:
-                self.assertNotIn(leak, unauth_text)
-            # Fail closed: lock token or access wall — never live operational cards.
-            locked = (
-                "administrator_authorization_required" in unauth_text
-                or "No sensitive rows shown" in unauth_text
-                or "Administrator authorization required" in unauth_text
-                or "cloudflare" in unauth_text.lower()
-                or "access" in unauth_text.lower()
-            )
-            self.assertTrue(locked, unauth_text[:500])
-            self._shot(anon_page, "desktop-premiumuxops-unauth")
+            status_anon = anon_page.request.get(f"{self.base}/api/premium-ux/status")
+            self.assertEqual(status_anon.status, 401)
+            self.assertEqual(status_anon.json().get("error"), "cloudflare_access_required")
         finally:
             anon_ctx.close()
 
+        # Enrolled non-admin must load the generated SPA and show the ops lock.
+        viewer_ctx, viewer_page, _ = self._new_context(token=self.viewer_token)
+        unauth_ui_asserted = False
+        lock_text = ""
+        try:
+            sess = viewer_page.request.get(f"{self.base}/auth/session")
+            self.assertEqual(sess.status, 200)
+            self._assert_strict_session(sess.json(), authenticated=True, role="viewer")
+            viewer_ops = viewer_page.request.get(f"{self.base}/api/premium-ux/operations")
+            self.assertEqual(viewer_ops.status, 403)
+            viewer_ops_body = viewer_ops.json()
+            self.assertEqual(
+                viewer_ops_body.get("error_id"), "administrator_authorization_required"
+            )
+            self.assertNotIn("screens", viewer_ops_body)
+            viewer_page.goto(f"{self.base}/#premiumuxops", wait_until="domcontentloaded")
+            viewer_page.wait_for_selector("#main", state="visible", timeout=8000)
+            self._navigate(viewer_page, "premiumuxops")
+            main = viewer_page.locator("#main")
+            expect(main).to_contain_text("Premium UX operations", timeout=8000)
+            unauth_text = main.inner_text()
+            self.assertNotIn("cloudflare_access_required", unauth_text)
+            for leak in live_leaks:
+                self.assertNotIn(leak, unauth_text)
+            if "administrator_authorization_required" in unauth_text:
+                lock_text = "administrator_authorization_required"
+            elif "No sensitive rows shown" in unauth_text:
+                lock_text = "No sensitive rows shown"
+            self.assertIn(
+                lock_text,
+                ("administrator_authorization_required", "No sensitive rows shown"),
+                unauth_text[:500],
+            )
+            expect(main).to_contain_text(lock_text)
+            unauth_ui_asserted = True
+            self._shot(viewer_page, "desktop-premiumuxops-unauth")
+        finally:
+            viewer_ctx.close()
+
+        self.assertTrue(unauth_ui_asserted)
         evidence = {
             "schema": "jarvis-premium-ux-playwright-evidence-v1",
             "runtime": "v2381-remount",
@@ -587,6 +614,8 @@ class V2381RemountPlaywrightTests(unittest.TestCase):
             },
             "operations_unauth": {
                 "locked": True,
+                "ui_asserted": True,
+                "lock_text": lock_text,
                 "api_status": 403,
                 "error_id": "administrator_authorization_required",
                 "live_cards_absent": True,

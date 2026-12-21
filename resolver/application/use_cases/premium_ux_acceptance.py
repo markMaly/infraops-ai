@@ -133,6 +133,17 @@ def load_premium_ux_playwright_evidence(path: Path | None = None) -> bool:
         return False
     if unauth.get("live_cards_absent") is not True:
         return False
+    if unauth.get("ui_asserted") is not True:
+        return False
+    lock_text = str(unauth.get("lock_text") or "")
+    if lock_text not in (
+        "administrator_authorization_required",
+        "No sensitive rows shown",
+    ):
+        return False
+    lowered = lock_text.lower()
+    if "cloudflare" in lowered or lowered == "access" or "cloudflare_access_required" in lowered:
+        return False
     shots = payload.get("screenshots")
     if not isinstance(shots, dict):
         return False
