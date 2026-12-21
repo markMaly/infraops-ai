@@ -714,23 +714,30 @@ raise SystemExit(1)
         if dns_responder is None or not getattr(dns_responder, "port", None):
             return "unknown"
         name = domain if domain.endswith(".") else domain + "."
-        try:
-            req = dns_message.make_query(name, dns_rdatatype.A)
-            resp = dns_query.udp(
-                req, dns_responder.host, port=int(dns_responder.port), timeout=1.5
-            )
-        except Exception:
-            return "unreachable"
-        try:
-            answers = []
-            for rrset in resp.answer:
-                for rr in rrset:
-                    answers.append(rr.to_text())
-            if resp.rcode() == 0 and answers and all(a == expected for a in answers):
-                return "healthy"
-            return "unhealthy"
-        except Exception:
-            return "unknown"
+        last = "unreachable"
+        # Restore watcher is asynchronous; retry live probes instead of inventing healthy.
+        for _attempt in range(8):
+            try:
+                req = dns_message.make_query(name, dns_rdatatype.A)
+                resp = dns_query.udp(
+                    req, dns_responder.host, port=int(dns_responder.port), timeout=1.5
+                )
+            except Exception:
+                last = "unreachable"
+                time.sleep(0.1)
+                continue
+            try:
+                answers = []
+                for rrset in resp.answer:
+                    for rr in rrset:
+                        answers.append(rr.to_text())
+                if resp.rcode() == 0 and answers and all(a == expected for a in answers):
+                    return "healthy"
+                last = "unhealthy"
+            except Exception:
+                last = "unknown"
+            time.sleep(0.1)
+        return last
 
     def _wait_phase_beyond_diagnosing(self, db: str, ident: str, timeout: float = 60.0):
         deadline = time.time() + timeout
