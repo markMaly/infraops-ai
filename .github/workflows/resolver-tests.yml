@@ -727,6 +727,10 @@ jobs:
           python -B -m unittest tests.test_v2381_remount_playwright -v
           test -d "${INFRAOPS_V2381_PLAYWRIGHT_SHOTS}"
           test "$(find "${INFRAOPS_V2381_PLAYWRIGHT_SHOTS}" -name '*.png' | wc -l)" -ge 3
+          test -f "${INFRAOPS_V2381_PLAYWRIGHT_SHOTS}/premium-ux-evidence.json"
+          test -f "${INFRAOPS_V2381_PLAYWRIGHT_SHOTS}/desktop-premiumux.png"
+          test -f "${INFRAOPS_V2381_PLAYWRIGHT_SHOTS}/desktop-premiumuxops.png"
+          test -f "${INFRAOPS_V2381_PLAYWRIGHT_SHOTS}/desktop-premiumuxops-unauth.png"
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:

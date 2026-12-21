@@ -216,8 +216,71 @@ class AcceptanceHarnessTests(unittest.TestCase):
         ):
             self.assertEqual(features[slice_id]["slice_status"], "ACCEPTED", slice_id)
             self.assertTrue(features[slice_id]["hermetic_only"], slice_id)
-        for slice_id in ("P10-A4", "P10-A5", "P10-A6", "P10-A8"):
+        self.assertEqual(features["P10-A4"]["detail"], "playwright_evidence_attached")
+        self.assertTrue(features["P10-A4"]["hermetic_only"])
+        self.assertFalse(features["P10-A4"]["operator_go"])
+        for slice_id in ("P10-A5", "P10-A6", "P10-A8"):
             self.assertEqual(features[slice_id]["slice_status"], "DEPENDENCY_BLOCKED", slice_id)
+
+    def test_default_pack_keeps_p10_a4_blocked_without_evidence(self):
+        pack = premium_ux_acceptance_pack(repo_root=ROOT, hermetic_ci_green=True)
+        features = {f["feature_id"]: f for f in pack["feature_status"]}
+        self.assertEqual(features["P10-A4"]["slice_status"], "DEPENDENCY_BLOCKED")
+        self.assertEqual(features["P10-A4"]["detail"], "playwright_evidence_missing")
+        self.assertIn("P10-A4", pack["criteria_failed"])
+        factory = default_pack_factory(ROOT, hermetic_ci_green=True)
+        body = factory()
+        features = {f["feature_id"]: f for f in body["feature_status"]}
+        self.assertEqual(features["P10-A4"]["detail"], "playwright_evidence_missing")
+
+    def test_playwright_evidence_loader_fail_closed_then_accepts_complete_file(self):
+        from resolver.application.use_cases.premium_ux_acceptance import (
+            load_premium_ux_playwright_evidence,
+        )
+
+        self.assertFalse(load_premium_ux_playwright_evidence(ROOT / "missing-p10-evidence.json"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            evidence = root / "premium-ux-evidence.json"
+            self.assertFalse(load_premium_ux_playwright_evidence(evidence))
+            evidence.write_text('{"schema":"nope"}', encoding="utf-8")
+            self.assertFalse(load_premium_ux_playwright_evidence(evidence))
+            for name in (
+                "desktop-premiumux.png",
+                "desktop-premiumuxops.png",
+                "desktop-premiumuxops-unauth.png",
+            ):
+                (root / name).write_bytes(b"\x89PNG" + b"x" * 900)
+            payload = {
+                "schema": "jarvis-premium-ux-playwright-evidence-v1",
+                "runtime": "v2381-remount",
+                "opened": ["premiumux", "premiumuxops", "premiumuxops_unauth"],
+                "honesty": {
+                    "opened": True,
+                    "nogo": True,
+                    "production_go_false": True,
+                    "final_acceptance_false": True,
+                },
+                "operations_authorized": {"opened": True},
+                "operations_unauth": {
+                    "locked": True,
+                    "api_status": 403,
+                    "error_id": "administrator_authorization_required",
+                    "live_cards_absent": True,
+                },
+                "screenshots": {
+                    "desktop-premiumux": "desktop-premiumux.png",
+                    "desktop-premiumuxops": "desktop-premiumuxops.png",
+                    "desktop-premiumuxops-unauth": "desktop-premiumuxops-unauth.png",
+                },
+                "physical_writes": False,
+                "production_go": False,
+            }
+            evidence.write_text(json.dumps(payload), encoding="utf-8")
+            self.assertTrue(load_premium_ux_playwright_evidence(evidence))
+            payload["runtime"] = "mock"
+            evidence.write_text(json.dumps(payload), encoding="utf-8")
+            self.assertFalse(load_premium_ux_playwright_evidence(evidence))
 
     def test_pack_stays_ready_without_hermetic_ci(self):
         pack = premium_ux_acceptance_pack(repo_root=ROOT, hermetic_ci_green=False)

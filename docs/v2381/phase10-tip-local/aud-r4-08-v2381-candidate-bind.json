@@ -9,7 +9,7 @@
   "tip_sha": null,
   "build_003": "NOT IMPLEMENTED",
   "build_003_path": "EXTERNAL_CI_ARTIFACT",
-  "build_003_note": "TIP-LOCAL ONLY for Phase 10 draft PR #37 AUD-R4-08. Does NOT supersede signed BUILD-003 PARTIAL on main tip 0e224e19 (agent 24a1031c\u2026). Authoritative release bind remains docs/v2381/aud-r4-08-v2381-candidate-bind.json. tip_sha stays null; Exact untouched; production NO-GO. Rebound after unauth ops UI lock + mock missing-credential fail-closed.",
+  "build_003_note": "TIP-LOCAL ONLY for Phase 10 draft PR #37 AUD-R4-08. Does NOT supersede signed BUILD-003 PARTIAL on main tip 0e224e19 (agent 24a1031c\u2026). Authoritative release bind remains docs/v2381/aud-r4-08-v2381-candidate-bind.json. tip_sha stays null; Exact untouched; production NO-GO. Rebound after remount Playwright Premium UX evidence path.",
   "external_evidence": {
     "schema": "build003_release_evidence_v1",
     "assembler": "scripts/build003_release_evidence.py",
@@ -52,9 +52,9 @@
     "requirements": "requirements-integrations.lock.txt",
     "requirements_sha256": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72",
     "app_py": "generated_upgrade_chain_v2381",
-    "app_py_sha256": "07eddda8f674ce826956d3500593a2258c2b84f1f95b1b9d9375357687aec485",
+    "app_py_sha256": "4c6aa5140fb129382bce66b76211298f41a1063168407ba422d1bd6d01b9bcc3",
     "executor_sha256": "9664cf656ba7fc5de44649cc6731bdd4af7c6f410601f3bd5501d0fc3d456d7e",
-    "release_content_sha256": "56f942dd0f46122a927a313ebc13c71e32c62ab0f396a0ec83c8785fd3c39a77",
+    "release_content_sha256": "4b578ced6f96d3b0bed196d4a9b84c0ebbc391ff797936446ff4f4cd0207d772",
     "provenance": {
       "kind": "generated_upgrade_chain",
       "route": "supported chain \u2192 2.37 \u2192 upgrade-infraops-v238.py \u2192 2.38 \u2192 upgrade-infraops-v2381.py \u2192 2.38.1 (Phase 10 premium UX routes folded)",

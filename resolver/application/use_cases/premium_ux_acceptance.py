@@ -6,6 +6,8 @@ the only path to ACCEPTED / GO — and this module never grants it.
 """
 from __future__ import annotations
 
+import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -58,6 +60,96 @@ def resolve_premium_ux_repo_root(anchor: Path | None = None) -> Path:
 
 
 _REPO_ROOT = resolve_premium_ux_repo_root()
+
+PREMIUM_UX_PLAYWRIGHT_EVIDENCE_SCHEMA = "jarvis-premium-ux-playwright-evidence-v1"
+_PREMIUM_UX_PLAYWRIGHT_REQUIRED_OPENED = (
+    "premiumux",
+    "premiumuxops",
+    "premiumuxops_unauth",
+)
+_PREMIUM_UX_PLAYWRIGHT_REQUIRED_SHOTS = (
+    "desktop-premiumux",
+    "desktop-premiumuxops",
+    "desktop-premiumuxops-unauth",
+)
+
+
+def premium_ux_playwright_evidence_path() -> Path | None:
+    """Resolve remount Playwright evidence. Missing path stays fail-closed."""
+    explicit = (os.environ.get("INFRAOPS_P10_PLAYWRIGHT_EVIDENCE") or "").strip()
+    if explicit:
+        return Path(explicit)
+    shots = (os.environ.get("INFRAOPS_V2381_PLAYWRIGHT_SHOTS") or "").strip()
+    if shots:
+        return Path(shots) / "premium-ux-evidence.json"
+    return None
+
+
+def load_premium_ux_playwright_evidence(path: Path | None = None) -> bool:
+    """True only when remount evidence file is present, complete, and screenshots exist.
+
+    Default factory stays fail-closed: no env path, missing file, mock-only
+    runtime, or incomplete observations all return False. Never invents PASS.
+    """
+    target = path if path is not None else premium_ux_playwright_evidence_path()
+    if target is None or not target.is_file():
+        return False
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("schema") != PREMIUM_UX_PLAYWRIGHT_EVIDENCE_SCHEMA:
+        return False
+    if payload.get("runtime") != "v2381-remount":
+        return False
+    if payload.get("production_go") is not False or payload.get("physical_writes") is not False:
+        return False
+    opened = payload.get("opened")
+    if not isinstance(opened, list) or not set(_PREMIUM_UX_PLAYWRIGHT_REQUIRED_OPENED).issubset(
+        {str(item) for item in opened}
+    ):
+        return False
+    honesty = payload.get("honesty")
+    if not isinstance(honesty, dict):
+        return False
+    if not (
+        honesty.get("opened") is True
+        and honesty.get("nogo") is True
+        and honesty.get("production_go_false") is True
+        and honesty.get("final_acceptance_false") is True
+    ):
+        return False
+    authorized = payload.get("operations_authorized")
+    if not isinstance(authorized, dict) or authorized.get("opened") is not True:
+        return False
+    unauth = payload.get("operations_unauth")
+    if not isinstance(unauth, dict):
+        return False
+    if unauth.get("api_status") != 403:
+        return False
+    if unauth.get("error_id") != "administrator_authorization_required":
+        return False
+    if unauth.get("live_cards_absent") is not True:
+        return False
+    shots = payload.get("screenshots")
+    if not isinstance(shots, dict):
+        return False
+    parent = target.parent
+    for name in _PREMIUM_UX_PLAYWRIGHT_REQUIRED_SHOTS:
+        rel = shots.get(name)
+        if not isinstance(rel, str) or not rel.strip():
+            return False
+        shot = Path(rel)
+        if not shot.is_absolute():
+            shot = parent / shot
+        try:
+            if not shot.is_file() or shot.stat().st_size <= 800:
+                return False
+        except OSError:
+            return False
+    return True
 
 
 def extract_device_catalog_ids(source: str) -> tuple[str, ...]:
@@ -247,6 +339,7 @@ def build_feature_status_surface(
     catalog_identical: bool,
     operator_go: bool = False,
     hermetic_ci_green: bool = False,
+    playwright_evidence: bool = False,
     phase_exits: Mapping[int, str] | None = None,
 ) -> list[FeatureStatusRecord]:
     """Feature-status records for Phase 10 + dependent phases.
@@ -336,9 +429,34 @@ def build_feature_status_surface(
             phase=10,
         )
     )
-    # Explicit DEPENDENCY_BLOCKED for live/evidence-gated criteria.
+    # P10-A4 elevates only when remount Playwright evidence validates.
+    # Missing evidence stays fail-closed. A5/A6/A8 remain dependency-blocked.
+    if playwright_evidence:
+        rows.append(
+            FeatureStatusRecord(
+                feature_id="P10-A4",
+                slice_status="ACCEPTED",
+                honesty_status="IMPLEMENTED_BUT_NOT_VERIFIED",
+                operator_go=False,
+                hermetic_only=True,
+                detail="playwright_evidence_attached",
+                blockers=("live_not_verified", "production_go_not_granted"),
+                phase=10,
+            )
+        )
+    else:
+        rows.append(
+            FeatureStatusRecord(
+                feature_id="P10-A4",
+                slice_status="DEPENDENCY_BLOCKED",
+                honesty_status="BLOCKED",
+                operator_go=False,
+                detail="playwright_evidence_missing",
+                blockers=("playwright_evidence_missing",),
+                phase=10,
+            )
+        )
     for slice_id, reason in (
-        ("P10-A4", "playwright_evidence_missing"),
         ("P10-A5", "extended_ci_frozen_tip_unverified"),
         ("P10-A6", "candidate_image_unbound"),
         ("P10-A8", "release_stop_requires_operator_go"),
@@ -507,6 +625,7 @@ def premium_ux_acceptance_pack(
         catalog_identical=catalog.identical,
         operator_go=False,
         hermetic_ci_green=hermetic_ci_green,
+        playwright_evidence=playwright_evidence,
         phase_exits=phase_exits,
     )
     checklist = evaluate_acceptance_checklist(

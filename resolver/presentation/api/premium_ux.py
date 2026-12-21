@@ -221,9 +221,19 @@ def default_pack_factory(
                 premium_ux_acceptance_pack as pack_fn,
             )
 
+        evidence_fn = globals().get("load_premium_ux_playwright_evidence")
+        if not callable(evidence_fn):
+            try:
+                from resolver.application.use_cases.premium_ux_acceptance import (
+                    load_premium_ux_playwright_evidence as evidence_fn,
+                )
+            except Exception:
+                evidence_fn = None
+        playwright_evidence = bool(evidence_fn()) if callable(evidence_fn) else False
         return pack_fn(
             repo_root=repo_root,
             hermetic_ci_green=hermetic_ci_green,
+            playwright_evidence=playwright_evidence,
         )
 
     return _factory
