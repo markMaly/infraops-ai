@@ -110,6 +110,7 @@ class SelfHealSandboxLifecycle:
         adapters: HealDeviceRouterPort | None = None,
         detector: HealDetectionService | None = None,
         disposable_remediator: HealDisposableRemediatorPort | None = None,
+        stop_check: Any | None = None,
     ):
         self._store = store
         self._policy = policy
@@ -123,6 +124,7 @@ class SelfHealSandboxLifecycle:
         self._adapters = adapters or HealDeviceAdapterRouter()
         self._detector = detector or HealDetectionService()
         self._disposable_remediator = disposable_remediator
+        self._stop_check = stop_check
 
     def _persist_stage(
         self,
@@ -323,11 +325,30 @@ class SelfHealSandboxLifecycle:
         if signal.disposition in {"halt", "escalate"}:
             return _halt("detection", signal.reason or signal.disposition, escalate=signal.disposition == "escalate")
 
-        # 2) RCA
+        # 2) RCA — use rca_assess when live context is present; never fabricate.
+        hypothesis = f"sandbox_rca:{signal.kind}:{signal.subject}"
+        confidence = 0.5 if signal.evidence_class in {"observed", "hermetic"} else 0.2
+        rca_assessment: Mapping[str, object] | None = None
+        attrs = observation.attributes if isinstance(observation.attributes, Mapping) else {}
+        rca_context = attrs.get("rca_context")
+        if isinstance(rca_context, Mapping) and rca_context:
+            from resolver.rca_engine import rca_assess
+
+            rca_assessment = rca_assess(
+                dict(rca_context),
+                list(attrs.get("drift") or []),
+                attrs.get("recurrence"),
+            )
+            hypotheses = list(rca_assessment.get("hypotheses") or [])
+            if hypotheses and isinstance(hypotheses[0], Mapping):
+                top = str(hypotheses[0].get("hypothesis") or "").strip()
+                if top:
+                    hypothesis = top
+                    confidence = 0.7 if hypotheses[0].get("confidence") == "supported_candidate" else 0.55
         diagnosis = new_heal_diagnosis(
             signal_id=signal.id,
-            hypothesis=f"sandbox_rca:{signal.kind}:{signal.subject}",
-            confidence=0.5 if signal.evidence_class in {"observed", "hermetic"} else 0.2,
+            hypothesis=hypothesis,
+            confidence=confidence,
             evidence_ids=(signal.observation_id,) if signal.observation_id else (),
         )
         diag_event = heal_diagnosed_event(
@@ -340,7 +361,12 @@ class SelfHealSandboxLifecycle:
             run_id,
             "rca",
             "ok",
-            {"diagnosis_id": diagnosis.id, "hypothesis": diagnosis.hypothesis, "fabricated": False},
+            {
+                "diagnosis_id": diagnosis.id,
+                "hypothesis": diagnosis.hypothesis,
+                "rca_assessment": dict(rca_assessment) if isinstance(rca_assessment, Mapping) else None,
+                "fabricated": False,
+            },
             completed,
             event=diag_event,
         )
@@ -443,6 +469,9 @@ class SelfHealSandboxLifecycle:
         if not verdict.allow:
             return _halt("policy_admission", verdict.halt_reason, escalate=verdict.escalate)
 
+        if self._stop_check is not None and bool(self._stop_check()):
+            return _halt("sandbox_execution", "emergency_stop")
+
         # 7) Sandbox execution — device adapters stay blocked. Disposable
         # remediator command success is recorded and never treated as recovery.
         adapter_exec = self._adapters.execute(signal=signal, plan_id=plan_id)
@@ -491,6 +520,19 @@ class SelfHealSandboxLifecycle:
         self._emit_after(attempt_event, emitted)
         if adapter_exec.status != "DEPENDENCY_BLOCKED":
             return _halt("sandbox_execution", "adapter_execute_must_remain_blocked")
+
+        stop_during_verify = bool(emergency_stop) or (
+            self._stop_check is not None and bool(self._stop_check())
+        )
+        if stop_during_verify and not emergency_stop:
+            restore = self._store.restore_sandbox_state(run_id=run_id)
+            rolled_back = bool(restore.get("rolled_back"))
+            if self._disposable_remediator is not None:
+                self._disposable_remediator.restore_pre_state(
+                    plan_id=plan_id,
+                    subject=signal.subject,
+                )
+            return _halt("independent_verification", "emergency_stop")
 
         # 8) Independent verification — caller maps and command success are claims only
         probes = list(expected_probes or ())

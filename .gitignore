@@ -10,6 +10,7 @@
 *$py.class
 *.pyc
 lab-evidence.json
+self-healing-lab-evidence.json
 lab/.runtime/
 
 # Local / CI UI gallery output (uploaded as Actions artifact)

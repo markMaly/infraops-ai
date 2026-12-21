@@ -25,6 +25,19 @@ A remediator command exiting 0 is never successful recovery. Recovery requires
 an independent observation (`http_observe`, `dns_query`, `prometheus_query`,
 or another observer source listed in `lab/honesty.py`).
 
+## JARVIS self-healing integration
+
+```bash
+docker compose -f lab/docker-compose.yml up -d
+python3 -B lab/self_healing_runner.py --evidence self-healing-lab-evidence.json
+docker compose -f lab/docker-compose.yml down -v
+```
+
+The lab runner injects failures and independently observes outcomes. JARVIS
+performs detection, RCA, policy, sandbox remediation, verification, rollback,
+and incident memory. `INTEGRATION_PASS` is not release PASS. Infrastructure
+`LAB_PASS` stays a separate result. `production_go=false`.
+
 ## Out of scope
 
 - Production, NUC, Exact, auth bind, executor

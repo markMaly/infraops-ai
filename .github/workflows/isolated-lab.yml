@@ -17,7 +17,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Honesty unit tests
-        run: python3 -B -m unittest tests.test_isolated_lab_honesty -v
+        run: python3 -B -m unittest tests.test_isolated_lab_honesty tests.test_self_healing_lab_honesty -v
       - name: Require Docker for compose lab
         run: |
           set -euo pipefail
@@ -49,12 +49,30 @@ jobs:
           assert report.get("result") == "LAB_PASS", report
           print("isolated_lab_executed", report.get("result"))
           PY
+      - name: Run JARVIS self-healing lab integration
+        run: |
+          set -euo pipefail
+          python3 -B lab/self_healing_runner.py --evidence self-healing-lab-evidence.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path("self-healing-lab-evidence.json").read_text(encoding="utf-8"))
+          assert report.get("executed") is True, report
+          assert report.get("acceptance_scope") == "self_healing_lab_integration", report
+          assert report.get("production_go") is False, report
+          assert report.get("production_pass") is False, report
+          assert report.get("release_pass") is False, report
+          assert report.get("result") == "INTEGRATION_PASS", report
+          print("self_healing_lab_executed", report.get("result"))
+          PY
       - name: Upload lab evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: isolated-lab-evidence
-          path: lab-evidence.json
+          path: |
+            lab-evidence.json
+            self-healing-lab-evidence.json
           if-no-files-found: ignore
       - name: Tear down lab
         if: always()
