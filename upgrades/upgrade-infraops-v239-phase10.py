@@ -173,10 +173,12 @@ def patch_source(source: str) -> str:
                 return self.respond(503,json.dumps({'ok':False,'error':'premium_ux_unavailable','error_id':'premium_ux_unavailable','authority':'none','physical_writes':False,'production_go':False,'final_acceptance':False}))
 '''
 
-    if "JARVIS 3.0 Phase 10 — Premium UX honesty" not in source:
-        # Prefer insertion AFTER the Cloudflare Access gate so unauthenticated
-        # /api/premium-ux/* cannot 200 before Access. Stub fixtures without
-        # Access still insert at do_GET.
+    # Prefer insertion AFTER the Cloudflare Access gate so unauthenticated
+    # /api/premium-ux/* cannot 200 before Access. Stub fixtures without
+    # Access still insert at do_GET / do_POST.
+    get_marker = "JARVIS 3.0 Phase 10 — Premium UX honesty"
+    post_marker = "JARVIS 3.0 Phase 10 — Premium UX POST dispatch"
+    if get_marker not in source:
         access_anchor = (
             "            return self.respond(401,json.dumps("
             "{'error':_access_err,'hint':'Cf-Access-Jwt-Assertion'}))\n"
@@ -189,6 +191,27 @@ def patch_source(source: str) -> str:
                 source = source.replace(marker, marker + route_block, 1)
             elif "def do_GET(self):" in source and "INFRAOPS_INTEGRATION_ADMIN_TOKEN" in source:
                 raise SystemExit("no suitable insertion point for Phase 10 premium UX routes")
+
+    # Wire the same dispatch into do_POST so GO/ACCEPTED mutations return
+    # final_acceptance_refused from premium_ux_http_dispatch rather than a
+    # generic POST allowlist 403.
+    if post_marker not in source and get_marker in source:
+        post_block = route_block.replace(get_marker, post_marker, 1)
+        post_access_anchor = (
+            "            return self.respond(401,json.dumps({'error':_access_err}))\n"
+            "        # UX-19 / SEC-07: Grafana Alertmanager webhook"
+        )
+        post_access_with_block = (
+            "            return self.respond(401,json.dumps({'error':_access_err}))\n"
+            + post_block
+            + "        # UX-19 / SEC-07: Grafana Alertmanager webhook"
+        )
+        if post_access_anchor in source:
+            source = source.replace(post_access_anchor, post_access_with_block, 1)
+        else:
+            post_marker_line = "    def do_POST(self):\n"
+            if post_marker_line in source:
+                source = source.replace(post_marker_line, post_marker_line + post_block, 1)
 
     return source
 

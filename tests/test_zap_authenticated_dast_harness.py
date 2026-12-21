@@ -30,6 +30,12 @@ class ZapAuthenticatedDastHarnessTests(unittest.TestCase):
         self.assertIn("admin_get_budget_functional", text)
         self.assertIn("admin-budget-authenticated", text)
         self.assertIn("/budget", text)
+        # Phase 10 operational surfaces must be on the authenticated ZAP route list.
+        self.assertIn("/api/premium-ux/operations", text)
+        self.assertIn("/wan-health", text)
+        self.assertIn("/recovery-readiness", text)
+        self.assertIn("unauth_get_api_premium_ux_operations", text)
+        self.assertIn("unauth_post_api_premium_ux_go_nogo", text)
         self.assertIn("login_no_user_enumeration", text)
         self.assertIn("unauth_post_auth_password", text)
         self.assertIn("access_jwt_missing_interactive_denied", text)

@@ -59,6 +59,10 @@ REQUIRED_AUTH_ZAP_ROUTES = (
     "/integrations",
     "/incident-center",
     "/auth/session",
+    "/wan-health",
+    "/recovery-readiness",
+    "/api/premium-ux/operations",
+    "/api/premium-ux/status",
 )
 REQUIRED_BOUNDARY_PROBES = (
     "public_health",
@@ -82,6 +86,10 @@ REQUIRED_BOUNDARY_PROBES = (
     "access_jwt_valid_accepts_inprocess",
     "unauth_get_budget",
     "unauth_get_integrations",
+    "unauth_get_wan_health",
+    "unauth_get_recovery_readiness",
+    "unauth_get_api_premium_ux_operations",
+    "unauth_post_api_premium_ux_go_nogo",
     "post_logout_admin_denied",
 )
 
@@ -873,6 +881,10 @@ def run_authenticated_probes(base: str, work: Path) -> list[dict[str, Any]]:
         "/incident-center",
         "/auth/session",
         "/health/inventory",
+        "/wan-health",
+        "/recovery-readiness",
+        "/api/premium-ux/status",
+        "/api/premium-ux/operations",
     )
     for path in admin_session_paths:
         code, _, body = _http(
@@ -1017,8 +1029,12 @@ def run_authenticated_probes(base: str, work: Path) -> list[dict[str, Any]]:
         ("GET", "/integrations"),
         ("GET", "/operator-config"),
         ("GET", "/incident-center"),
+        ("GET", "/wan-health"),
+        ("GET", "/recovery-readiness"),
+        ("GET", "/api/premium-ux/operations"),
         ("POST", "/emergency-stop"),
         ("POST", "/resolver"),
+        ("POST", "/api/premium-ux/go-nogo"),
     ):
         code, _, _ = _http(
             method,
@@ -1495,6 +1511,46 @@ def run_zap(out: Path, *, session: str, csrf: str) -> dict[str, Any]:
         headers:
           - "Cookie: {cookie}"
           - "X-Jarvis-CSRF: {csrf}"
+      - url: http://127.0.0.1:8090/wan-health
+        method: GET
+        name: admin-wan-health-authenticated
+        headers:
+          - "Cookie: {cookie}"
+          - "X-Jarvis-CSRF: {csrf}"
+          - "Authorization: Bearer {ADMIN_TOKEN}"
+          - "Accept: application/json"
+          - "Origin: http://127.0.0.1:8090"
+          - "Sec-Fetch-Site: same-origin"
+      - url: http://127.0.0.1:8090/recovery-readiness
+        method: GET
+        name: admin-recovery-readiness-authenticated
+        headers:
+          - "Cookie: {cookie}"
+          - "X-Jarvis-CSRF: {csrf}"
+          - "Authorization: Bearer {ADMIN_TOKEN}"
+          - "Accept: application/json"
+          - "Origin: http://127.0.0.1:8090"
+          - "Sec-Fetch-Site: same-origin"
+      - url: http://127.0.0.1:8090/api/premium-ux/status
+        method: GET
+        name: admin-premium-ux-status-authenticated
+        headers:
+          - "Cookie: {cookie}"
+          - "X-Jarvis-CSRF: {csrf}"
+          - "Authorization: Bearer {ADMIN_TOKEN}"
+          - "Accept: application/json"
+          - "Origin: http://127.0.0.1:8090"
+          - "Sec-Fetch-Site: same-origin"
+      - url: http://127.0.0.1:8090/api/premium-ux/operations
+        method: GET
+        name: admin-premium-ux-operations-authenticated
+        headers:
+          - "Cookie: {cookie}"
+          - "X-Jarvis-CSRF: {csrf}"
+          - "Authorization: Bearer {ADMIN_TOKEN}"
+          - "Accept: application/json"
+          - "Origin: http://127.0.0.1:8090"
+          - "Sec-Fetch-Site: same-origin"
 """
     marker = "      # AUTH_REQUESTS_INJECTED_BY_SCRIPT\n"
     if marker not in text:

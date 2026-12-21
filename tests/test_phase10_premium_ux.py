@@ -659,7 +659,12 @@ class UiHonestySurfaceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / "runtime.py"
             target.write_text(
-                "import os\nimport json\nclass Handler:\n    def do_GET(self):\n        if self.path=='/topology':\n            return None\n",
+                "import os\nimport json\nclass Handler:\n"
+                "    def do_GET(self):\n"
+                "        if self.path=='/topology':\n"
+                "            return None\n"
+                "    def do_POST(self):\n"
+                "        return None\n",
                 encoding="utf-8",
             )
             mod.apply(target)
@@ -668,6 +673,8 @@ class UiHonestySurfaceTests(unittest.TestCase):
             self.assertIn("/api/premium-ux", out)
             self.assertIn("operations_factory", out)
             self.assertIn("default_operations_factory", out)
+            self.assertIn("JARVIS 3.0 Phase 10 — Premium UX honesty", out)
+            self.assertIn("JARVIS 3.0 Phase 10 — Premium UX POST dispatch", out)
 
     def test_generated_v2381_agent_wires_premium_ux_routes(self):
         import sys
@@ -698,6 +705,14 @@ class UiHonestySurfaceTests(unittest.TestCase):
         pux_idx = agent.index("JARVIS 3.0 Phase 10 — Premium UX honesty")
         self.assertLess(access_idx, pux_idx)
         self.assertIn("getattr(ident,'role',None)=='admin'", agent)
+        # POST dispatch must be wired after Access so GO mutations refuse via dispatch.
+        self.assertIn("JARVIS 3.0 Phase 10 — Premium UX POST dispatch", agent)
+        post_deny = agent.index(
+            "return self.respond(401,json.dumps({'error':_access_err}))",
+            agent.index("def do_POST(self):"),
+        )
+        post_pux = agent.index("JARVIS 3.0 Phase 10 — Premium UX POST dispatch")
+        self.assertLess(post_deny, post_pux)
 
     def test_flattened_runtime_repo_root_does_not_indexerror(self):
         shallow = Path("/app/runtime/app.py")
