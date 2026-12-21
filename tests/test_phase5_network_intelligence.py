@@ -47,6 +47,33 @@ class _CountingMutateProbe:
 
 
 @dataclass
+class HermeticNetworkCollector:
+    """Test-only collector — attests identities; never mutates."""
+
+    attested: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def collect(self, *, target: str) -> Mapping[str, Any]:
+        row = self.attested.get(str(target))
+        if not row:
+            return {"status": "unavailable", "evidence": False, "attested": False}
+        return dict(row)
+
+
+def _collector_for(*identities: str, enrolled: bool = True) -> HermeticNetworkCollector:
+    return HermeticNetworkCollector(
+        attested={
+            ident: {
+                "status": "observed",
+                "evidence": True,
+                "attested": True,
+                "enrolled": enrolled,
+            }
+            for ident in identities
+        }
+    )
+
+
+@dataclass
 class _CountingRestoreProbe:
     calls: list[Mapping[str, Any]] = field(default_factory=list)
 
@@ -367,7 +394,8 @@ class Phase5NetworkIntelligenceTests(unittest.TestCase):
         self.db.touch()
         os.chmod(self.db, 0o600)
         self.store = SqliteEventStore(self.db)
-        self.svc = NetworkIntelligenceService(event_store=self.store)
+        self.collector = _collector_for("ccr2004", "crs310", "unknown-site-box")
+        self.svc = NetworkIntelligenceService(event_store=self.store, collector=self.collector)
         self.mutate = _CountingMutateProbe()
         self.restore = _CountingRestoreProbe()
 
@@ -853,7 +881,8 @@ class Phase5AuditRemediaTests(unittest.TestCase):
         self.db.touch()
         os.chmod(self.db, 0o600)
         self.store = SqliteEventStore(self.db)
-        self.svc = NetworkIntelligenceService(event_store=self.store)
+        self.collector = _collector_for("ccr2004")
+        self.svc = NetworkIntelligenceService(event_store=self.store, collector=self.collector)
 
     def test_invent_refuse_unflagged_string_and_dangling(self):
         composed = self.svc.compose_topology(
@@ -922,16 +951,15 @@ class Phase5AuditRemediaTests(unittest.TestCase):
             ],
             now=1_700_000_810.0,
         )
-        self.assertTrue(bad["ok"])
-        self.assertEqual(bad["appended"], 1)
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["appended"], 0)
+        self.assertGreaterEqual(bad["rejected"], 3)
         rebuilt = [
             e
             for e in self.store.iter_since(sequence=0)
             if str(e.get("type") or "") in {"network.collector_observation", "wan.health_observation", "drift.observe"}
         ]
-        self.assertEqual(len(rebuilt), 1)
-        self.assertEqual(rebuilt[0]["evidence_class"], "observed")
-        self.assertNotEqual(rebuilt[0].get("evidence_class"), "totally_made_up")
+        self.assertEqual(rebuilt, [])
 
     def test_repeated_compose_is_idempotent(self):
         kwargs = dict(
@@ -957,44 +985,68 @@ class Phase5AuditRemediaTests(unittest.TestCase):
         self.assertEqual(len(topology_events), 1)
 
     def test_independent_mutate_intercept(self):
-        wan_calls: list[str] = []
-        restore_calls: list[str] = []
-
-        def intercept_wan(*_a: Any, **_k: Any) -> None:
-            wan_calls.append("wan_controller_helper.apply")
-            raise RuntimeError("wan_mutate_intercepted")
-
-        def intercept_restore(*_a: Any, **_k: Any) -> None:
-            restore_calls.append("device_fencing.compare_and_write")
-            raise RuntimeError("restore_intercepted")
-
-        with patch("resolver.wan_controller_helper.apply", side_effect=intercept_wan), patch(
-            "resolver.wan_controller_helper.enable", side_effect=intercept_wan
-        ), patch(
+        census = (
+            "resolver.wan_controller_helper.apply",
+            "resolver.wan_controller_helper.enable",
+            "resolver.wan_controller_helper.write_accepted",
+            "resolver.wan_controller_helper.ssh",
             "resolver.device_fencing.DeviceFence.compare_and_write",
-            side_effect=intercept_restore,
-        ):
-            brief = self.svc.wan_brief(
-                enrollment=[
-                    {
-                        "id": "starlink_primary",
-                        "role": "primary",
-                        "wan_health_id": "starlink",
-                        "interface": "ether1",
-                        "marks": ["0x1"],
-                    }
-                ],
-                probes={"probes": [{"name": "starlink", "ok": True, "latency": 30}]},
-                now=1_700_000_830.0,
-            )
-            advisories = self.svc.drift_advisories(
-                enrollment=_drift_enrollment(),
-                observed={"dns_servers": "1.1.1.1", "fw_wan_in": "drop"},
-                approved={"dns_servers": "8.8.8.8", "fw_wan_in": "accept"},
-                now=1_700_000_831.0,
-            )
-        self.assertEqual(wan_calls, [])
-        self.assertEqual(restore_calls, [])
+            "resolver.fibaro_restart_helper.apply",
+            "resolver.personal_automation.apply_infrastructure_profile",
+        )
+        calls: list[str] = []
+
+        def _interceptor(name: str):
+            def _inner(*_a: Any, **_k: Any) -> None:
+                calls.append(name)
+                raise RuntimeError("mutate_intercepted:" + name)
+
+            return _inner
+
+        patches = [patch(target, side_effect=_interceptor(target)) for target in census]
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        # Direct trip proves each census symbol is interceptable.
+        import resolver.wan_controller_helper as wan_helper
+
+        with self.assertRaises(RuntimeError):
+            wan_helper.apply({})
+        self.assertIn("resolver.wan_controller_helper.apply", calls)
+        calls.clear()
+        brief = self.svc.wan_brief(
+            enrollment=[
+                {
+                    "id": "starlink_primary",
+                    "role": "primary",
+                    "wan_health_id": "starlink",
+                    "interface": "ether1",
+                    "marks": ["0x1"],
+                }
+            ],
+            probes={"probes": [{"name": "starlink", "ok": True, "latency": 30}]},
+            now=1_700_000_830.0,
+        )
+        advisories = self.svc.drift_advisories(
+            enrollment=_drift_enrollment(),
+            observed={"dns_servers": "1.1.1.1", "fw_wan_in": "drop"},
+            approved={"dns_servers": "8.8.8.8", "fw_wan_in": "accept"},
+            now=1_700_000_831.0,
+        )
+        self.svc.compose_topology(
+            sites=_sites_enrollment(),
+            observations=[
+                {
+                    "identity": "ccr2004",
+                    "site_id": "bernolakovo",
+                    "kind": "router",
+                    "enrolled": True,
+                    "evidence_class": "observed",
+                }
+            ],
+            now=1_700_000_832.0,
+        )
+        self.assertEqual(calls, [])
         self.assertIs(brief.overwrites_multiwan_v10, False)
         self.assertIs(brief.physical_writes, False)
         self.assertTrue(all(a.automatic_restore is False for a in advisories))
@@ -1010,6 +1062,103 @@ class Phase5AuditRemediaTests(unittest.TestCase):
         self.assertEqual(
             unwired.historical_wan_incidents(fingerprint="fp").readiness, "unavailable"
         )
+
+    def test_caller_asserted_provenance_is_not_observed(self):
+        composed = self.svc.compose_topology(
+            sites=_sites_enrollment(),
+            observations=[
+                {
+                    "identity": "claimed-box",
+                    "site_id": "bernolakovo",
+                    "kind": "router",
+                    "status": "observed",
+                    "enrolled": True,
+                },
+                {
+                    "identity": "class-claim",
+                    "site_id": "bernolakovo",
+                    "kind": "switch",
+                    "status": "observed",
+                    "evidence_class": "observed",
+                },
+            ],
+            now=1_700_000_840.0,
+        )
+        ids = {n.identity for n in composed.nodes}
+        self.assertNotIn("claimed-box", ids)
+        self.assertNotIn("class-claim", ids)
+        self.assertEqual(composed.nodes, ())
+
+    def test_fake_evidence_ids_are_not_observed(self):
+        result = self.svc.project_and_rebuild(
+            events=[
+                {
+                    "type": "network.collector_observation",
+                    "subject": "ccr2004",
+                    "evidence_class": "observed",
+                    "payload": {"evidence_ids": ["fake-ev"], "observed": True},
+                    "idempotency_key": "fake-ev",
+                }
+            ],
+            now=1_700_000_850.0,
+        )
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["rejected"], 1)
+        stored = [
+            e
+            for e in self.store.iter_since(sequence=0)
+            if e.get("type") == "network.collector_observation"
+        ]
+        self.assertEqual(stored, [])
+
+    def test_live_projection_does_not_stamp_observed_without_collector(self):
+        bare = NetworkIntelligenceService(event_store=self.store)
+        bare.wan_brief(
+            enrollment=[
+                {
+                    "id": "starlink_primary",
+                    "role": "primary",
+                    "wan_health_id": "starlink",
+                    "interface": "ether1",
+                    "marks": ["0x1"],
+                }
+            ],
+            probes={"probes": [{"name": "starlink", "ok": True, "latency": 30}]},
+            now=1_700_000_860.0,
+        )
+        bare.drift_advisories(
+            enrollment=_drift_enrollment(),
+            observed={"dns_servers": "1.1.1.1"},
+            approved={"dns_servers": "8.8.8.8"},
+            now=1_700_000_861.0,
+        )
+        bare.hidden_problems(
+            grafana_available=True,
+            collector_available=True,
+            snapshot={"status": "ok", "problems": [], "fabricated": False},
+            now=1_700_000_862.0,
+        )
+        for event in self.store.iter_since(sequence=0):
+            if event.get("type") in {
+                "wan.policy_brief",
+                "drift.property_advisory",
+                "hidden.problem_snapshot",
+            }:
+                self.assertNotEqual(event.get("evidence_class"), "observed")
+
+    def test_bootstrap_wires_honest_unwired_network(self):
+        from resolver.bootstrap.wiring import bootstrap_application
+
+        boot = bootstrap_application(environ={"INFRAOPS_DEPLOYMENT": "test"})
+        self.assertIsNotNone(boot.network)
+        self.assertIsNotNone(boot.network_wiring)
+        self.assertFalse(boot.network_wiring["twin_package_present"])
+        self.assertFalse(boot.network_wiring["memory_package_present"])
+        self.assertEqual(
+            boot.network.path_loss_context(wan_path="starlink").readiness,
+            "unavailable",
+        )
+        self.assertIs(boot.network_wiring["production_go"], False)
 
 
 class Phase5ComposeEdgeTests(unittest.TestCase):

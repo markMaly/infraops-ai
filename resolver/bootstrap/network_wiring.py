@@ -22,6 +22,7 @@ def wire_network_intelligence(
     twin_graph: Any | None = None,
     twin_registry: Any | None = None,
     memory_store: Any | None = None,
+    collector: Any | None = None,
     probe_fingerprints: Sequence[str] | None = None,
     probe_correlation_keys: Sequence[str] | None = None,
 ) -> NetworkIntelligenceService:
@@ -40,6 +41,7 @@ def wire_network_intelligence(
         event_store=event_store,
         twin=twin,
         memory=memory,
+        collector=collector,
     )
 
 

@@ -15,6 +15,7 @@ from typing import Any, Mapping, Sequence
 
 from resolver.application.ports.network_intelligence import (
     MemoryNetworkRetrievePort,
+    NetworkCollectorPort,
     NetworkEventStorePort,
     TwinNetworkContextPort,
 )
@@ -61,36 +62,41 @@ def _invented_flag(value: Any) -> bool:
     return False
 
 
-def _observation_provenance(row: Mapping[str, Any]) -> str | None:
-    """Require explicit enrolled/observed provenance — unflagged rows are not observed."""
+def _collector_attestation(
+    collector: NetworkCollectorPort | None, identity: str
+) -> str | None:
+    """Promote only collector-attested identities. Caller flags are never enough."""
+    if collector is None:
+        return None
+    try:
+        row = collector.collect(target=str(identity))
+    except Exception:
+        return None
+    if not isinstance(row, Mapping):
+        return None
+    if row.get("evidence") is not True and row.get("attested") is not True:
+        return None
     if row.get("enrolled") is True:
         return "enrolled"
-    if row.get("observed") is True:
-        return "observed"
-    evidence = row.get("evidence_class")
-    if evidence in ("observed", "enrolled"):
-        return str(evidence)
-    return None
+    status = str(row.get("status") or "observed").lower()
+    if status in {"unavailable", "missing", "unknown"}:
+        return None
+    return "observed"
 
 
-def _payload_has_observed_evidence(payload: Mapping[str, Any] | None) -> bool:
-    data = payload or {}
-    if data.get("observed") is True or data.get("evidence") is True:
-        return True
-    ids = data.get("evidence_ids")
-    if isinstance(ids, (list, tuple)) and any(str(x).strip() for x in ids):
-        return True
-    return False
+_CALLER_EVIDENCE = frozenset(("synthetic", "hermetic", "unavailable", "policy", "unknown"))
 
 
-def _require_project_evidence_class(
-    raw: Any, payload: Mapping[str, Any] | None
-) -> str:
+def _require_project_evidence_class(raw: Any, payload: Mapping[str, Any] | None) -> str:
     value = str(raw or "hermetic")
     if value not in _ALLOWED_EVIDENCE:
         raise ValueError("evidence_class_invalid")
-    if value == "observed" and not _payload_has_observed_evidence(payload):
-        raise ValueError("observed_evidence_required")
+    # Caller-asserted observed/enrolled is never promoted, even with fake evidence_ids.
+    if value in {"observed", "enrolled"}:
+        raise ValueError("caller_asserted_observed_forbidden")
+    if value not in _CALLER_EVIDENCE:
+        raise ValueError("evidence_class_invalid")
+    _ = payload
     return value
 
 
@@ -103,10 +109,12 @@ class NetworkIntelligenceService:
         event_store: NetworkEventStorePort | None = None,
         twin: TwinNetworkContextPort | None = None,
         memory: MemoryNetworkRetrievePort | None = None,
+        collector: NetworkCollectorPort | None = None,
     ) -> None:
         self._store = event_store
         self._twin = twin
         self._memory = memory
+        self._collector = collector
         self._projected = 0
 
     def compose_topology(
@@ -181,9 +189,9 @@ class NetworkIntelligenceService:
             identity = row.get("identity") or row.get("device_id") or row.get("id")
             if not identity:
                 continue
-            evidence = _observation_provenance(row)
+            evidence = _collector_attestation(self._collector, str(identity))
             if evidence is None:
-                # Unflagged / ghost identities are not accepted as observed.
+                # Caller-asserted enrolled/observed/evidence_class is not provenance.
                 continue
             status = str(row.get("status") or "unknown").lower()
             if status in {"unavailable", "missing", "unknown"}:
@@ -265,11 +273,14 @@ class NetworkIntelligenceService:
         )
         node_ids = tuple(sorted(n.identity for n in result.nodes))
         link_ids = tuple(sorted(f"{lnk.source}->{lnk.target}" for lnk in result.links))
+        attested = any(n.evidence_class in {"observed", "enrolled"} for n in result.nodes)
         compose_evidence = (
             "unavailable"
             if status == "unavailable"
             else "observed"
-            if any(n.evidence_class in {"observed", "enrolled"} for n in result.nodes)
+            if attested and any(n.evidence_class == "observed" for n in result.nodes)
+            else "enrolled"
+            if attested
             else "unknown"
         )
         self._project_event(
@@ -287,6 +298,7 @@ class NetworkIntelligenceService:
                 "invented_data": False,
                 "authority": "none",
                 "observed": compose_evidence == "observed",
+                "collector_attested": attested,
                 "evidence_ids": list(node_ids),
             },
             idempotency_key=(
@@ -346,7 +358,7 @@ class NetworkIntelligenceService:
             source="network_intelligence",
             subject=str(advisory.active_wan or advisory.preferred_wan or "wan"),
             observed_at=stamp,
-            evidence_class="hermetic" if advisory.invented_data else "observed",
+            evidence_class="hermetic" if advisory.invented_data else "policy",
             payload={
                 "feature": "JI-06",
                 "overwrites_multiwan_v10": False,
@@ -421,7 +433,7 @@ class NetworkIntelligenceService:
                 source="network_intelligence",
                 subject=f"{adv.device}:{adv.property_id}",
                 observed_at=stamp,
-                evidence_class="observed",
+                evidence_class="policy",
                 payload={
                     "feature": "JI-07",
                     "kind": adv.kind,
@@ -654,7 +666,7 @@ class NetworkIntelligenceService:
             source="network_intelligence",
             subject="hidden_problems",
             observed_at=stamp,
-            evidence_class="unavailable" if surface.status.endswith("unavailable") else "observed",
+            evidence_class="unavailable" if surface.status.endswith("unavailable") else "unknown",
             payload={
                 "feature": "JI-08",
                 "status": surface.status,
@@ -699,6 +711,7 @@ class NetworkIntelligenceService:
             }
         stamp = time.time() if now is None else float(now)
         appended = 0
+        rejected = 0
         for raw in events:
             etype = str(raw.get("type") or "")
             if etype not in NETWORK_EVENT_TYPES:
@@ -709,7 +722,8 @@ class NetworkIntelligenceService:
                     raw.get("evidence_class") or "hermetic", payload
                 )
             except ValueError:
-                # Fail closed: invalid or unattested observed claims are not stored.
+                # Fail closed: invalid or caller-asserted observed claims are not stored.
+                rejected += 1
                 continue
             event = infrastructure_event(
                 type=etype,
@@ -738,9 +752,11 @@ class NetworkIntelligenceService:
                 rebuilt += 1
 
         return {
-            "ok": True,
+            "ok": rejected == 0,
             "appended": appended,
+            "rejected": rejected,
             "rebuilt": rebuilt,
+            "reason": "" if rejected == 0 else "evidence_rejected",
             "authority": "none",
             "execution_authorization": False,
             "physical_writes": False,
@@ -811,6 +827,9 @@ class NetworkIntelligenceService:
             raise ValueError("network_event_type_unsupported")
         if evidence_class not in _ALLOWED_EVIDENCE:
             raise ValueError("evidence_class_invalid")
+        if evidence_class in {"observed", "enrolled"} and payload.get("collector_attested") is not True:
+            # Never promote unknown / caller-asserted evidence to observed.
+            evidence_class = "unknown"
         event = infrastructure_event(
             type=type,
             source=source,
