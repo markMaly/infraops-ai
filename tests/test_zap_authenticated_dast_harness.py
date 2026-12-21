@@ -36,6 +36,14 @@ class ZapAuthenticatedDastHarnessTests(unittest.TestCase):
         self.assertIn("/recovery-readiness", text)
         self.assertIn("unauth_get_api_premium_ux_operations", text)
         self.assertIn("unauth_post_api_premium_ux_go_nogo", text)
+        # V2.38 WAN/recovery stay Bearer-probed (cookie-only admin_session would 403).
+        bearer_idx = text.index("# Bearer admin")
+        self.assertIn('"/wan-health"', text[bearer_idx : bearer_idx + 500])
+        self.assertIn('"/recovery-readiness"', text[bearer_idx : bearer_idx + 500])
+        session_idx = text.index("admin_session_paths = (")
+        session_block = text[session_idx : session_idx + 450]
+        self.assertNotIn('"/wan-health"', session_block)
+        self.assertNotIn('"/recovery-readiness"', session_block)
         self.assertIn("login_no_user_enumeration", text)
         self.assertIn("unauth_post_auth_password", text)
         self.assertIn("access_jwt_missing_interactive_denied", text)

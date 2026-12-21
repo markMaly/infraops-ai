@@ -875,14 +875,16 @@ def run_authenticated_probes(base: str, work: Path) -> list[dict[str, Any]]:
 
     # --- Admin APIs (session + CSRF) ---
     # Session-auth UI/API surfaces (integrations may still re-check Bearer in-route).
+    # V2.38 ZAP RC keeps /wan-health and /recovery-readiness Bearer-gated in-route;
+    # do not cookie-probe them here (they are covered by the Bearer loop below).
+    # Premium UX honesty/ops may 404 on V2.38 (Phase 10 is v2381); still listed so
+    # session probes fail closed on 401/403 if the route exists.
     admin_session_paths = (
         "/",
         "/budget",
         "/incident-center",
         "/auth/session",
         "/health/inventory",
-        "/wan-health",
-        "/recovery-readiness",
         "/api/premium-ux/status",
         "/api/premium-ux/operations",
     )
@@ -928,7 +930,15 @@ def run_authenticated_probes(base: str, work: Path) -> list[dict[str, Any]]:
             )
 
     # Bearer admin (covers integrations' residual Bearer re-check + budget M2M).
-    for path in ("/budget", "/integrations", "/incident-center"):
+    # Include wan-health / recovery-readiness: V2.38 in-route gate is Bearer, and
+    # tip RBAC also requires api.write (admin/machine Bearer holds it; viewer does not).
+    for path in (
+        "/budget",
+        "/integrations",
+        "/incident-center",
+        "/wan-health",
+        "/recovery-readiness",
+    ):
         code, _, body = _http(
             "GET",
             f"{base}{path}",
