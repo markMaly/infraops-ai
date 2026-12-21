@@ -157,9 +157,15 @@ class FullConfigRestorePort(Protocol):
 
 
 class NetworkCollectorPort(Protocol):
-    """Read-only collector observations — live adapters only in tests/dev inject paths."""
+    """Read-only collector observations — live adapters only in tests/dev inject paths.
+
+    Admission uses independent inventory from ``list_observed``. ``collect`` alone
+    must not attest a caller-named identity.
+    """
 
     def collect(self, *, target: str) -> Mapping[str, Any]: ...
+
+    def list_observed(self) -> Sequence[Mapping[str, Any]]: ...
 
 
 class NetworkIntelligencePort(Protocol):

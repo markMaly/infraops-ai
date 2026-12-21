@@ -824,6 +824,22 @@ class EvidenceMemoryNetworkAdapter:
         )
 
 
+class UnavailableNetworkCollector:
+    """Honest empty collector — lists no identities; never invents devices."""
+
+    def collect(self, *, target: str) -> Mapping[str, Any]:
+        return {
+            "identity": str(target),
+            "status": "unavailable",
+            "evidence": False,
+            "attested": False,
+            "invented_data": False,
+        }
+
+    def list_observed(self) -> tuple[Mapping[str, Any], ...]:
+        return ()
+
+
 def twin_adapter_for(graph: Any | None, *, registry: Any | None = None) -> Any:
     """Return Evidence twin adapter when the #31 graph contract is satisfied."""
     if graph is None or not twin_graph_contract_satisfied(graph):

@@ -79,7 +79,10 @@ def bootstrap_application(*, environ: Mapping[str, str] | None = None) -> Applic
     runtime_ports = wire_phase2_runtime_ports()
     event_bus_stack = bootstrap_production_event_bus(environ=environ)
     # Isolated Phase 5 branch has no Twin/Memory packages — wire honest-unwired.
-    network = wire_network_intelligence()
+    event_store = None
+    if isinstance(event_bus_stack, dict):
+        event_store = event_bus_stack.get("event_store")
+    network = wire_network_intelligence(event_store=event_store)
     return ApplicationContainer(
         config=config,
         freeze=freeze,

@@ -62,19 +62,43 @@ def _invented_flag(value: Any) -> bool:
     return False
 
 
-def _collector_attestation(
-    collector: NetworkCollectorPort | None, identity: str
-) -> str | None:
-    """Promote only collector-attested identities. Caller flags are never enough."""
+def _collector_inventory(
+    collector: NetworkCollectorPort | None,
+) -> dict[str, Mapping[str, Any]]:
+    """Independent collector inventory. Never treat collect(target=caller) as proof."""
     if collector is None:
-        return None
+        return {}
+    listing = getattr(collector, "list_observed", None)
+    if not callable(listing):
+        return {}
     try:
-        row = collector.collect(target=str(identity))
+        rows = listing()
     except Exception:
+        return {}
+    inventory: dict[str, Mapping[str, Any]] = {}
+    for row in rows or ():
+        if not isinstance(row, Mapping):
+            continue
+        ident = str(row.get("identity") or row.get("id") or "").strip()
+        if not ident:
+            continue
+        if row.get("invented_data") is True:
+            continue
+        if row.get("evidence") is not True and row.get("attested") is not True:
+            continue
+        inventory[ident] = row
+    return inventory
+
+
+def _collector_attestation(
+    inventory: Mapping[str, Mapping[str, Any]], identity: str
+) -> str | None:
+    """Admit only identities the collector independently listed."""
+    row = inventory.get(str(identity))
+    if row is None:
         return None
-    if not isinstance(row, Mapping):
-        return None
-    if row.get("evidence") is not True and row.get("attested") is not True:
+    observed_id = str(row.get("identity") or row.get("id") or "").strip()
+    if observed_id != str(identity):
         return None
     if row.get("enrolled") is True:
         return "enrolled"
@@ -180,6 +204,7 @@ class NetworkIntelligenceService:
 
         nodes: list[NetworkNode] = []
         pending_links: list[tuple[str, str, str, str, str]] = []
+        inventory = _collector_inventory(self._collector)
         for row in observations:
             if not isinstance(row, Mapping):
                 continue
@@ -189,9 +214,9 @@ class NetworkIntelligenceService:
             identity = row.get("identity") or row.get("device_id") or row.get("id")
             if not identity:
                 continue
-            evidence = _collector_attestation(self._collector, str(identity))
+            evidence = _collector_attestation(inventory, str(identity))
             if evidence is None:
-                # Caller-asserted enrolled/observed/evidence_class is not provenance.
+                # Caller-named identities are not observed merely because collect() echoes evidence=True.
                 continue
             status = str(row.get("status") or "unknown").lower()
             if status in {"unavailable", "missing", "unknown"}:

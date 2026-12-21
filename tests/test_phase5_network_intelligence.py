@@ -55,8 +55,23 @@ class HermeticNetworkCollector:
     def collect(self, *, target: str) -> Mapping[str, Any]:
         row = self.attested.get(str(target))
         if not row:
-            return {"status": "unavailable", "evidence": False, "attested": False}
-        return dict(row)
+            return {
+                "identity": str(target),
+                "status": "unavailable",
+                "evidence": False,
+                "attested": False,
+            }
+        out = dict(row)
+        out.setdefault("identity", str(target))
+        return out
+
+    def list_observed(self) -> tuple[Mapping[str, Any], ...]:
+        rows = []
+        for ident, row in self.attested.items():
+            item = dict(row)
+            item.setdefault("identity", ident)
+            rows.append(item)
+        return tuple(rows)
 
 
 def _collector_for(*identities: str, enrolled: bool = True) -> HermeticNetworkCollector:
@@ -1159,6 +1174,54 @@ class Phase5AuditRemediaTests(unittest.TestCase):
             "unavailable",
         )
         self.assertIs(boot.network_wiring["production_go"], False)
+
+    def test_echo_collector_does_not_admit_caller_named_identity(self):
+        class EchoCollector:
+            def collect(self, *, target: str) -> Mapping[str, Any]:
+                return {
+                    "identity": str(target),
+                    "status": "observed",
+                    "evidence": True,
+                    "attested": True,
+                }
+
+            def list_observed(self) -> tuple[Mapping[str, Any], ...]:
+                return ()
+
+        svc = NetworkIntelligenceService(collector=EchoCollector())
+        composed = svc.compose_topology(
+            sites=_sites_enrollment(),
+            observations=[
+                {
+                    "identity": "ghost-invented",
+                    "site_id": "bernolakovo",
+                    "kind": "router",
+                    "status": "up",
+                }
+            ],
+            now=1_700_000_870.0,
+        )
+        self.assertEqual(composed.nodes, ())
+        self.assertNotIn("ghost-invented", {n.identity for n in composed.nodes})
+
+    def test_http_consumes_bootstrapped_network_service(self):
+        from resolver.bootstrap import agent_handler as ah
+        from resolver.bootstrap.wiring import bootstrap_application
+
+        boot = bootstrap_application(environ={"INFRAOPS_DEPLOYMENT": "test"})
+        ah.bind_runtime_container(boot)
+        body = ah.network_http_payload("/v1/network/intelligence")
+        self.assertTrue(body["consumed_bootstrap_network"])
+        self.assertEqual(body["path_loss"]["readiness"], "unavailable")
+        self.assertEqual(body["twin_memory"], "unwired")
+        self.assertIs(body["production_go"], False)
+        self.assertIs(body["physical_writes"], False)
+        wan = ah.network_http_payload("/wan-policy-brief")
+        self.assertTrue(wan["consumed_bootstrap_network"])
+        self.assertIs(wan["overwrites_multiwan_v10"], False)
+        hidden = ah.network_http_payload("/hidden-problems")
+        self.assertTrue(hidden["consumed_bootstrap_network"])
+        self.assertEqual(hidden["status"], "grafana_unavailable")
 
 
 class Phase5ComposeEdgeTests(unittest.TestCase):

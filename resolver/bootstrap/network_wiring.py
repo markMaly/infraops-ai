@@ -11,6 +11,7 @@ from typing import Any, Sequence
 
 from resolver.application.use_cases.network_intelligence import NetworkIntelligenceService
 from resolver.infrastructure.adapters.network_integration import (
+    UnavailableNetworkCollector,
     memory_adapter_for,
     twin_adapter_for,
 )
@@ -41,7 +42,7 @@ def wire_network_intelligence(
         event_store=event_store,
         twin=twin,
         memory=memory,
-        collector=collector,
+        collector=collector if collector is not None else UnavailableNetworkCollector(),
     )
 
 
