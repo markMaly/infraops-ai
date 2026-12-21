@@ -931,6 +931,32 @@ class Phase4MemoryTwinCompatTests(unittest.TestCase):
                 now=400.0,
             )
 
+    def test_store_upsert_rejects_fingerprint_mutation(self):
+        from dataclasses import replace
+
+        first = self.svc.remember_incident(
+            incident_id="inc_store_fp",
+            fingerprint="fp-store",
+            status="open",
+            evidence_ids=("ev_s",),
+            now=50.0,
+        )
+        mutated = replace(
+            first,
+            id="imem_forged",
+            fingerprint="fp-mutated",
+            updated_at=60.0,
+        )
+        with self.assertRaises(ValueError) as ctx:
+            self.store.upsert_incident(mutated)
+        self.assertIn("incident_fingerprint_immutable", str(ctx.exception))
+        loaded = self.store.get_incident("inc_store_fp")
+        self.assertIsNotNone(loaded)
+        assert loaded is not None
+        self.assertEqual(loaded.id, first.id)
+        self.assertEqual(loaded.fingerprint, "fp-store")
+        self.assertEqual(self.store.list_by_fingerprint("fp-mutated"), [])
+
     def test_persistence_survives_restart(self):
         saved = self.svc.remember_incident(
             incident_id="inc_restart",

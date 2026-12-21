@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -180,14 +180,24 @@ class SqliteMemoryStore:
         if record.authority != "none" or record.authorizes_physical_execution:
             raise ValueError("memory_physical_execution_forbidden")
         self.ensure_schema()
-        existing = self.get_incident(record.incident_id)
-        if existing is not None and existing.id != record.id:
-            # Replay must not remint the durable memory identity.
-            from dataclasses import replace
-
-            record = replace(record, id=existing.id, opened_at=existing.opened_at)
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT payload FROM jarvis_incident_memory WHERE incident_id=?",
+                (record.incident_id,),
+            ).fetchone()
+            if row is not None:
+                existing = _decode(IncidentMemoryRecord, row["payload"])
+                if existing is None:
+                    db.rollback()
+                    raise ValueError("incident_memory_corrupt")
+                if existing.fingerprint != record.fingerprint:
+                    db.rollback()
+                    raise ValueError("incident_fingerprint_immutable")
+                if existing.id != record.id or existing.opened_at != record.opened_at:
+                    record = replace(
+                        record, id=existing.id, opened_at=existing.opened_at
+                    )
             db.execute(
                 """
                 INSERT INTO jarvis_incident_memory
