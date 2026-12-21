@@ -13,7 +13,7 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
-from .adapter_honesty import TRUSTED_LIVE_PROVENANCE, annotate_honesty, stamp_collector_honesty
+from .adapter_honesty import TRUSTED_LIVE_PROVENANCE, annotate_honesty
 from .multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
 from .production_device_adapters import PHYSICAL_RECOVERY_CONTRACTS, physical_recovery_capabilities
 from .rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
@@ -230,6 +230,7 @@ def collect_wan_paths(
         "authority": "none",
         "automatic_write": False,
         "observed": stamp,
+        "provenance": "database",
     }
 
 
@@ -376,6 +377,7 @@ def collect_zyxel(*, database: str | None = None, now: float | None = None) -> d
         "authority": "none",
         "automatic_write": False,
         "observed": stamp,
+        "provenance": "database",
     }
 
 
@@ -428,6 +430,7 @@ def collect_qnap(
             "authority": "none",
             "automatic_write": False,
             "observed": stamp,
+            "provenance": "bound",
         }
 
     if not isinstance(session, dict):
@@ -469,6 +472,7 @@ def collect_qnap(
         "authority": "none",
         "automatic_write": False,
         "observed": stamp,
+        "provenance": "injected",
     }
 
 
@@ -602,6 +606,7 @@ def collect_raspberry_pi(*, database: str | None = None, now: float | None = Non
         "status": "ok" if devices else "Unknown",
         "authority": "none",
         "automatic_write": False,
+        "provenance": "database",
         "observed": stamp,
     }
 
@@ -678,17 +683,30 @@ def collect_fibaro(*, database: str | None = None, now: float | None = None) -> 
     from .fibaro_health import fibaro_health_snapshot
 
     snap = fibaro_health_snapshot(database, now=stamp)
+    controllers = snap.get("controllers") if isinstance(snap, dict) else []
+    has_controllers = isinstance(controllers, list) and bool(controllers)
+    stale = has_controllers and any(
+        isinstance(row, dict) and row.get("controller") == "stale" for row in controllers
+    )
+    if stale:
+        status = "stale"
+    elif has_controllers:
+        status = "ok"
+    else:
+        status = "Unknown"
     return {
         "adapter_id": "fibaro",
         "collector": "fibaro_health",
         "snapshot": snap,
-        "controller_ok": bool(snap),
+        "controller_ok": has_controllers and not stale,
         "noncritical": True,
         "unsafe_actuator_ops": False,
-        "status": "ok" if snap else "Unknown",
+        "status": status,
         "authority": "none",
         "automatic_write": False,
         "observed": stamp,
+        "provenance": "database",
+        "freshness": "stale" if stale else None,
     }
 
 
@@ -753,16 +771,29 @@ def collect_malachov(*, database: str | None = None, now: float | None = None) -
     from .malachov_integration import malachov_snapshot
 
     snap = malachov_snapshot(database, now=stamp)
+    devices = snap.get("devices") if isinstance(snap, dict) else []
+    has_devices = isinstance(devices, list) and bool(devices)
+    stale = has_devices and any(
+        isinstance(row, dict) and row.get("status") == "stale" for row in devices
+    )
+    if stale:
+        status = "stale"
+    elif has_devices:
+        status = "ok"
+    else:
+        status = "Unknown"
     return {
         "adapter_id": "malachov",
         "collector": "malachov_integration",
         "snapshot": snap,
         "observe_only": True,
         "writes_disabled": True,
-        "status": "ok" if snap else "Unknown",
+        "status": status,
         "authority": "none",
         "automatic_write": False,
         "observed": stamp,
+        "provenance": "database",
+        "freshness": "stale" if stale else None,
     }
 
 
@@ -1237,7 +1268,16 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
         established = out.get("provenance")
         if established not in TRUSTED_LIVE_PROVENANCE:
             established = None
-        return stamp_collector_honesty(out, now=stamp, collector_established=established)
+        stamped = annotate_honesty(out, now=stamp)
+        # Dispatch-only: observed after this collector actually established trusted provenance.
+        if (
+            established in TRUSTED_LIVE_PROVENANCE
+            and stamped.get("provenance") == established
+            and stamped.get("honesty_class") == "inferred"
+            and stamped.get("status") in ("ok", "healthy", "observed", "warning")
+        ):
+            stamped["honesty_class"] = "observed"
+        return stamped
 
     def _safe(fn):
         try:

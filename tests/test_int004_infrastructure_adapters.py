@@ -6,7 +6,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from resolver.adapter_honesty import HONESTY_CLASSES, annotate_honesty, classify_honesty
+from resolver.adapter_honesty import (
+    HONESTY_CLASSES,
+    annotate_honesty,
+    classify_honesty,
+    stamp_collector_honesty,
+)
 from resolver.adapter_priority import ADAPTER_PRIORITY, supported_adapter_inventory
 from resolver.architecture.device_catalog import DEVICE_CATALOG
 from resolver.production_adapter_runtime import (
@@ -164,6 +169,29 @@ class HonestyClassTests(unittest.TestCase):
         )
         self.assertNotEqual(docker_like["honesty_class"], "observed")
         self.assertEqual(docker_like["honesty_class"], "inferred")
+
+    def test_f_honesty_5h_public_stamp_and_seal_not_observed(self):
+        import resolver.adapter_honesty as honesty_mod
+
+        payload = {
+            "status": "ok",
+            "parsed": {"identity": "x"},
+            "provenance": "bound",
+        }
+        stamped = stamp_collector_honesty(payload, collector_established="bound")
+        self.assertNotEqual(stamped["honesty_class"], "observed")
+        self.assertEqual(stamped["honesty_class"], "inferred")
+        self.assertFalse(hasattr(honesty_mod, "_COLLECTOR_SEAL"))
+        forged = honesty_mod._stamp_honesty(
+            payload, collector_established="bound", collector_seal=object()
+        )
+        self.assertNotEqual(forged["honesty_class"], "observed")
+        self.assertEqual(forged["honesty_class"], "inferred")
+        forged_true = honesty_mod._stamp_honesty(
+            payload, collector_established="bound", collector_seal=True
+        )
+        self.assertNotEqual(forged_true["honesty_class"], "observed")
+        self.assertEqual(forged_true["honesty_class"], "inferred")
 
 
 class InventoryAuditTests(unittest.TestCase):
@@ -458,6 +486,134 @@ class ReusedCollectorHonestyTests(unittest.TestCase):
             "unavailable",
         )
         self.assertEqual(run_real_adapter_collection("fibaro", {})["honesty_class"], "unavailable")
+
+    def test_f_honesty_obs_qnap_auth_probe_observed(self):
+        calls = {"n": 0}
+
+        def auth_probe(profile):
+            calls["n"] += 1
+            return True
+
+        out = run_real_adapter_collection(
+            "qnap",
+            {
+                "auth_probe": auth_probe,
+                "profile": {"host": "qnap.local", "username": "ro"},
+                "now": 10.0,
+            },
+        )
+        self.assertEqual(calls["n"], 1)
+        self.assertEqual(out["status"], "ok")
+        self.assertEqual(out.get("provenance"), "bound")
+        self.assertEqual(out["honesty_class"], "observed")
+
+        unused = run_real_adapter_collection(
+            "qnap", {"auth_probe": auth_probe, "now": 10.0}
+        )
+        self.assertEqual(calls["n"], 1)
+        self.assertEqual(unused["honesty_class"], "unavailable")
+
+        session = run_real_adapter_collection(
+            "qnap",
+            {
+                "session": {
+                    "session_id": "abc123sid",
+                    "issued_at": 10.0,
+                    "transport": "https",
+                },
+                "now": 10.0,
+            },
+        )
+        self.assertEqual(session.get("provenance"), "injected")
+        self.assertNotEqual(session["honesty_class"], "observed")
+        self.assertEqual(session["honesty_class"], "inferred")
+
+    def test_f_honesty_obs_fibaro_malachov_sqlite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = str(Path(tmp) / "empty.sqlite")
+            fibaro_empty = run_real_adapter_collection(
+                "fibaro", {"database": empty, "now": 11.0}
+            )
+            self.assertEqual(fibaro_empty.get("provenance"), "database")
+            self.assertNotEqual(fibaro_empty["honesty_class"], "observed")
+            self.assertIn(fibaro_empty["honesty_class"], ("inferred", "unavailable"))
+
+            mal_empty = run_real_adapter_collection(
+                "malachov", {"database": empty, "now": 11.0}
+            )
+            self.assertEqual(mal_empty.get("provenance"), "database")
+            self.assertNotEqual(mal_empty["honesty_class"], "observed")
+
+            fib_db = str(Path(tmp) / "fibaro.sqlite")
+            import sqlite3
+            from contextlib import closing
+
+            with closing(sqlite3.connect(fib_db)) as db, db:
+                db.execute(
+                    "CREATE TABLE fibaro_health_latest (device TEXT, observed REAL, result TEXT)"
+                )
+                db.execute(
+                    "INSERT INTO fibaro_health_latest VALUES (?,?,?)",
+                    ("hc3", 11.0, json.dumps({"controller": "ok", "resources": []})),
+                )
+                db.execute(
+                    "CREATE TABLE fibaro_health_history (seq INTEGER PRIMARY KEY, device TEXT, resource TEXT, status TEXT, observed REAL)"
+                )
+            fibaro = run_real_adapter_collection("fibaro", {"database": fib_db, "now": 11.0})
+            self.assertEqual(fibaro["status"], "ok")
+            self.assertEqual(fibaro.get("provenance"), "database")
+            self.assertEqual(fibaro["honesty_class"], "observed")
+
+            mal_db = str(Path(tmp) / "mal.sqlite")
+            with closing(sqlite3.connect(mal_db)) as db, db:
+                db.execute(
+                    "CREATE TABLE malachov_latest (device TEXT, observed REAL, result TEXT)"
+                )
+                db.execute(
+                    "INSERT INTO malachov_latest VALUES (?,?,?)",
+                    ("sensor-1", 11.0, json.dumps({"status": "ok"})),
+                )
+            mal = run_real_adapter_collection("malachov", {"database": mal_db, "now": 11.0})
+            self.assertEqual(mal["status"], "ok")
+            self.assertEqual(mal.get("provenance"), "database")
+            self.assertEqual(mal["honesty_class"], "observed")
+
+            missing_fibaro = run_real_adapter_collection("fibaro", {})
+            self.assertEqual(missing_fibaro["honesty_class"], "unavailable")
+            missing_mal = run_real_adapter_collection("malachov", {})
+            self.assertEqual(missing_mal["honesty_class"], "unavailable")
+
+    def test_f_honesty_obs_wan_live_path_observed(self):
+        def reader(probe, now):
+            return (1.0, now)
+
+        enrollment = [
+            {
+                "id": "starlink",
+                "family": "starlink",
+                "expected_active": True,
+                "probes": ["sl-a", "sl-b", "sl-c"],
+                "dns_probe": "sl-dns",
+                "management_probe": "sl-mgmt",
+            }
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            database = str(Path(tmp) / "wan.sqlite")
+            out = run_real_adapter_collection(
+                "wan",
+                {
+                    "database": database,
+                    "enrollment": enrollment,
+                    "reader": reader,
+                    "management_reader": reader,
+                    "now": 12.0,
+                },
+            )
+            self.assertEqual(out["status"], "ok")
+            self.assertEqual(out.get("provenance"), "database")
+            self.assertEqual(out["honesty_class"], "observed")
+        omitted = run_real_adapter_collection("wan", {})
+        self.assertEqual(omitted["honesty_class"], "unavailable")
 
     def test_systemd_from_observation(self):
         out = run_real_adapter_collection(
