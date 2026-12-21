@@ -120,6 +120,28 @@ class HonestyClassTests(unittest.TestCase):
             self.assertNotEqual(out["honesty_class"], "observed", label)
             self.assertEqual(out["honesty_class"], "inferred", label)
 
+    def test_f_honesty_5e_kwarg_cannot_override_injected_provenance(self):
+        out = annotate_honesty(
+            {
+                "status": "ok",
+                "parsed": {"identity": "x"},
+                "provenance": "injected",
+            },
+            collector_established="bound",
+        )
+        self.assertNotEqual(out["honesty_class"], "observed")
+        self.assertEqual(out["honesty_class"], "inferred")
+        mismatched = annotate_honesty(
+            {
+                "status": "ok",
+                "parsed": {"identity": "x"},
+                "provenance": "runner",
+            },
+            collector_established="bound",
+        )
+        self.assertNotEqual(mismatched["honesty_class"], "observed")
+        self.assertEqual(mismatched["honesty_class"], "inferred")
+
 
 class InventoryAuditTests(unittest.TestCase):
     def test_mandate_adapters_enrolled(self):

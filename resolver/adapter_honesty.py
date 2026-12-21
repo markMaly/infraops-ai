@@ -99,13 +99,24 @@ def _provenance_value(payload: Mapping[str, Any]) -> str | None:
 def _injected_provenance(
     payload: Mapping[str, Any], *, collector_established: str | None = None
 ) -> bool:
-    """True unless the collector/dispatch established trusted live provenance."""
+    """True unless collector-established provenance matches the payload.
+
+    F-HONESTY-5d: payload provenance labels alone never authorize observed.
+    F-HONESTY-5e: a public collector_established kwarg cannot override injected
+    or mismatched payload provenance.
+    """
     if payload.get("injected") is True:
         return True
+    payload_prov = _provenance_value(payload)
+    if payload_prov in INJECTED_PROVENANCE:
+        return True
     established = collector_established if isinstance(collector_established, str) else None
-    if established in TRUSTED_LIVE_PROVENANCE:
+    if (
+        established in TRUSTED_LIVE_PROVENANCE
+        and payload_prov == established
+        and payload_prov in TRUSTED_LIVE_PROVENANCE
+    ):
         return False
-    # Caller-supplied payload provenance is never enough for observed (F-HONESTY-5d).
     return True
 
 
@@ -182,7 +193,8 @@ def annotate_honesty(
 
     ``collector_established`` is set only by dispatch/collectors after they
     themselves established live provenance. Payload ``provenance`` labels are
-    informational and cannot authorize ``observed`` (F-HONESTY-5d).
+    informational and cannot authorize ``observed`` (F-HONESTY-5d). The kwarg
+    also cannot override injected or mismatched payload provenance (F-HONESTY-5e).
     """
     out = dict(payload or {})
     status = out.get("status")
