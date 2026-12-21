@@ -844,5 +844,130 @@ class Phase4ArchitectureDynamicImportTests(unittest.TestCase):
         self.assertEqual(boundaries.main(), 0)
 
 
+class Phase4MemoryTwinCompatTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-p4-compat-")
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Path(self.tmp.name) / "memory.sqlite"
+        self.db.touch()
+        os.chmod(self.db, 0o600)
+        self.store = SqliteMemoryStore(self.db)
+        self.store.ensure_schema()
+        self.svc = MemoryIntelligenceService(self.store)
+
+    def test_store_exposes_twin_predictive_memory_reads(self):
+        for name in ("list_by_fingerprint", "list_correlations", "get_capacity_forecast"):
+            self.assertTrue(callable(getattr(self.store, name)))
+        self.assertTrue(callable(getattr(self.svc, "fingerprint_recurrence")))
+
+    def test_empty_database_is_honest_unavailable(self):
+        from resolver.application.use_cases.memory_evidence import MemoryEvidenceService
+        from resolver.application.use_cases.twin_predictive_adapters import (
+            TwinPredictiveAdapter,
+            assert_no_fabricated_twin_forecast,
+            wire_twin_predictive_adapter,
+        )
+
+        evidence = MemoryEvidenceService(self.store)
+        self.assertEqual(evidence.historical_correlation("missing", now=1.0).status, "unavailable")
+        self.assertEqual(evidence.recurrence_evidence("fp-empty", now=1.0).status, "insufficient")
+        self.assertEqual(
+            evidence.capacity_history("asset", "cpu", now=1.0).status, "unavailable"
+        )
+        adapter = wire_twin_predictive_adapter(store=self.store)
+        for surface in (
+            "live_twin_recurrence_prediction",
+            "capacity_impact_via_twin_graph",
+            "historical_incident_correlation",
+        ):
+            row = adapter.invoke(
+                surface,
+                now=2.0,
+                fingerprint="fp-empty",
+                asset_id="asset",
+                metric="cpu",
+                key="missing",
+            )
+            self.assertEqual(row.status, "unavailable")
+            self.assertIsNone(row.forecast)
+            self.assertIsNone(row.confidence)
+            assert_no_fabricated_twin_forecast(row)
+
+        missing = TwinPredictiveAdapter()
+        row = missing.live_twin_recurrence_prediction("fp-empty", now=3.0)
+        self.assertEqual(row.status, "unavailable")
+        self.assertIsNone(row.forecast)
+        assert_no_fabricated_twin_forecast(row)
+
+    def test_duplicate_ingest_and_replay_preserve_identity(self):
+        first = self.svc.remember_incident(
+            incident_id="inc_replay",
+            fingerprint="fp-replay",
+            status="open",
+            evidence_ids=("ev_1",),
+            now=100.0,
+        )
+        replay = self.svc.remember_incident(
+            incident_id="inc_replay",
+            fingerprint="fp-replay",
+            status="open",
+            evidence_ids=("ev_1",),
+            now=200.0,
+        )
+        self.assertEqual(replay.id, first.id)
+        self.assertEqual(replay.opened_at, first.opened_at)
+        rows = self.store.list_by_fingerprint("fp-replay")
+        self.assertEqual(len(rows), 1)
+        observed = self.svc.fingerprint_recurrence("fp-replay", now=300.0)
+        self.assertEqual(observed.status, "insufficient")
+        self.assertEqual(observed.occurrence_count, 1)
+        self.assertEqual(observed.evidence_ids, (first.id,))
+
+        with self.assertRaises(ValueError):
+            self.svc.remember_incident(
+                incident_id="inc_replay",
+                fingerprint="fp-other",
+                status="open",
+                now=400.0,
+            )
+
+    def test_persistence_survives_restart(self):
+        saved = self.svc.remember_incident(
+            incident_id="inc_restart",
+            fingerprint="fp-restart",
+            status="open",
+            evidence_ids=("ev_r",),
+            now=10.0,
+        )
+        self.svc.record_correlation(
+            left_key="inc_restart",
+            right_key="peer",
+            relation="co_occur",
+            support_count=2,
+            evidence_ids=("ev_c",),
+            confidence=0.4,
+            first_seen_at=10.0,
+            last_seen_at=11.0,
+        )
+        reopened = SqliteMemoryStore(self.db)
+        loaded = reopened.get_incident("inc_restart")
+        self.assertIsNotNone(loaded)
+        assert loaded is not None
+        self.assertEqual(loaded.id, saved.id)
+        self.assertEqual(loaded.opened_at, saved.opened_at)
+        facts = reopened.list_correlations("inc_restart")
+        self.assertEqual(len(facts), 1)
+        self.assertEqual(facts[0].confidence, 0.4)
+        intel = MemoryIntelligenceService(reopened)
+        again = intel.remember_incident(
+            incident_id="inc_restart",
+            fingerprint="fp-restart",
+            status="closed",
+            now=20.0,
+        )
+        self.assertEqual(again.id, saved.id)
+        self.assertEqual(again.status, "closed")
+
+
 if __name__ == "__main__":
     unittest.main()

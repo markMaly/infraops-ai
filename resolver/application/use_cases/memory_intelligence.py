@@ -107,6 +107,31 @@ class MemoryIntelligenceService:
         correlation_ids: Sequence[str] | None = None,
         now: float | None = None,
     ) -> IncidentMemoryRecord:
+        existing = self._store.get_incident(incident_id)
+        if existing is not None:
+            # Replay / duplicate ingest: keep durable id + opened_at.
+            if fingerprint and fingerprint != existing.fingerprint:
+                raise ValueError("incident_fingerprint_immutable")
+            stamp = time.time() if now is None else float(now)
+            record = IncidentMemoryRecord(
+                id=existing.id,
+                incident_id=existing.incident_id,
+                fingerprint=existing.fingerprint,
+                status=status or existing.status,
+                severity=severity or existing.severity,
+                summary=summary if summary else existing.summary,
+                lifecycle=existing.lifecycle,
+                opened_at=existing.opened_at,
+                updated_at=stamp,
+                evidence_ids=tuple(evidence_ids)
+                if evidence_ids is not None
+                else existing.evidence_ids,
+                correlation_ids=tuple(correlation_ids)
+                if correlation_ids is not None
+                else existing.correlation_ids,
+                evidence_class=existing.evidence_class,
+            )
+            return self._store.upsert_incident(record)
         record = new_incident_memory(
             incident_id=incident_id,
             fingerprint=fingerprint,

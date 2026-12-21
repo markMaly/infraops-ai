@@ -180,6 +180,12 @@ class SqliteMemoryStore:
         if record.authority != "none" or record.authorizes_physical_execution:
             raise ValueError("memory_physical_execution_forbidden")
         self.ensure_schema()
+        existing = self.get_incident(record.incident_id)
+        if existing is not None and existing.id != record.id:
+            # Replay must not remint the durable memory identity.
+            from dataclasses import replace
+
+            record = replace(record, id=existing.id, opened_at=existing.opened_at)
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute(
