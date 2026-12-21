@@ -3,7 +3,7 @@
 | Field | Value |
 |-------|-------|
 | **Status** | **PARTIAL** — hermetic ACCEPTED + INT-005 transactional outbox |
-| **Tip** | `bb0755789f1c1ab73a5d8da6765114b07db49b49` |
+| **Tip** | `c86d0a49166c37c2b1ef2ec1adb16d1ba2721432` |
 | **Workstream** | F / INT-005 Durable Disaster Recovery |
 | **Base** | `main` (Phase 2 Final PASS / ACCEPTED @ `0e224e19…`) |
 | **Production** | **NO-GO** — no physical failover, prod restore, Exact, or NUC writes |
