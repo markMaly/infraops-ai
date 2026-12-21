@@ -3,7 +3,7 @@
 | Field | Value |
 |-------|-------|
 | **Status** | **PARTIAL** — hermetic ACCEPTED + INT-005 transactional outbox |
-| **Tip** | bind after remedia commit (see PR #33 HEAD) |
+| **Tip** | `267701ef3b04fc94819d5227b2c47a9caeead5ac` remedia; PR #33 HEAD after docs bind |
 | **Workstream** | F / INT-005 Durable Disaster Recovery |
 | **Base** | `main` (Phase 2 Final PASS / ACCEPTED @ `0e224e19…`) |
 | **Production** | **NO-GO** — no physical failover, prod restore, Exact, or NUC writes |
