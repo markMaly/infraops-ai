@@ -13,7 +13,7 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
-from .adapter_honesty import TRUSTED_LIVE_PROVENANCE, annotate_honesty
+from .adapter_honesty import TRUSTED_LIVE_PROVENANCE, annotate_honesty, stamp_collector_honesty
 from .multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
 from .production_device_adapters import PHYSICAL_RECOVERY_CONTRACTS, physical_recovery_capabilities
 from .rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
@@ -136,6 +136,7 @@ def collect_ccr2004(*, transport: Callable | None = None, enrollment: list | Non
         "automatic_write": False,
         "observed": stamp,
         "freshness_seconds": 0,
+        "provenance": "bound",
     }
 
 
@@ -1110,6 +1111,8 @@ def collect_docker(
             "authority": "none",
             "automatic_write": False,
             "observed": stamp,
+            # List enrollment without container_id never inspects; unused runner is not live.
+            "provenance": "injected",
         }
 
     running = sum(1 for c in containers if c.get("State") == "running")
@@ -1219,25 +1222,10 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
             ctx.get(key) not in (None, {}, [])
             for key in ("observation", "observations", "probes", "host_probes")
         ) or (isinstance(ctx.get("probe"), dict) and bool(ctx.get("probe")))
-        live = any(
-            callable(ctx.get(key))
-            for key in (
-                "transport",
-                "runner",
-                "docker_runner",
-                "systemd_runner",
-                "opener",
-                "reader",
-                "http_get",
-                "management_reader",
-                "auth_probe",
-            )
-        ) or callable(ctx.get("probe")) or bool(ctx.get("database")) or bool(ctx.get("session"))
-        # Injected payloads win over an unused live hook (F-HONESTY-5b).
+        # Unused live hooks must not invent bound provenance (F-HONESTY-5g).
+        # Collectors that actually ran I/O set provenance themselves.
         if injected:
             return "injected"
-        if live:
-            return "bound"
         return None
 
     def _finish(payload: dict) -> dict:
@@ -1249,7 +1237,7 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
         established = out.get("provenance")
         if established not in TRUSTED_LIVE_PROVENANCE:
             established = None
-        return annotate_honesty(out, now=stamp, collector_established=established)
+        return stamp_collector_honesty(out, now=stamp, collector_established=established)
 
     def _safe(fn):
         try:
@@ -1423,6 +1411,7 @@ def run_real_adapter_collection(adapter_id: str, context: dict | None = None) ->
                     "authority": "none",
                     "automatic_write": False,
                     "observed": stamp,
+                    "provenance": "bound",
                 }
             )
         return _finish(

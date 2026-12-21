@@ -142,6 +142,29 @@ class HonestyClassTests(unittest.TestCase):
         self.assertNotEqual(mismatched["honesty_class"], "observed")
         self.assertEqual(mismatched["honesty_class"], "inferred")
 
+    def test_f_honesty_5f_matching_public_pair_not_observed(self):
+        for label in ("bound", "runner", "database"):
+            out = annotate_honesty(
+                {
+                    "status": "ok",
+                    "parsed": {"identity": "x"},
+                    "provenance": label,
+                },
+                collector_established=label,
+            )
+            self.assertNotEqual(out["honesty_class"], "observed", label)
+            self.assertEqual(out["honesty_class"], "inferred", label)
+        docker_like = annotate_honesty(
+            {
+                "status": "ok",
+                "containers": [{"Id": "c" * 64, "State": "running"}],
+                "provenance": "runner",
+            },
+            collector_established="runner",
+        )
+        self.assertNotEqual(docker_like["honesty_class"], "observed")
+        self.assertEqual(docker_like["honesty_class"], "inferred")
+
 
 class InventoryAuditTests(unittest.TestCase):
     def test_mandate_adapters_enrolled(self):
@@ -275,6 +298,34 @@ class DockerCollectorTests(unittest.TestCase):
         # enrollment alone without container_id → Unknown, not invented healthy
         out = annotate_honesty(collect_docker(enrollment=enrollment, runner=runner, now=2.0))
         self.assertEqual(out["status"], "Unknown")
+        self.assertEqual(out["honesty_class"], "inferred")
+
+    def test_f_honesty_5g_unused_runner_list_enrollment_not_bound(self):
+        calls = {"n": 0}
+
+        def runner(argv):
+            calls["n"] += 1
+            raise AssertionError("runner must not run without container_id")
+
+        out = run_real_adapter_collection(
+            "docker",
+            {
+                "enrollment": [
+                    {
+                        "instance": "loki:3100",
+                        "service": "loki",
+                        "probe": "http://loki:3100/ready",
+                    }
+                ],
+                "runner": runner,
+                "now": 2.0,
+            },
+        )
+        self.assertEqual(calls["n"], 0)
+        self.assertEqual(out["status"], "Unknown")
+        self.assertNotEqual(out.get("provenance"), "bound")
+        self.assertEqual(out.get("provenance"), "injected")
+        self.assertNotEqual(out["honesty_class"], "observed")
         self.assertEqual(out["honesty_class"], "inferred")
 
 

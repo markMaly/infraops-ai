@@ -23,9 +23,8 @@ INJECTED_PROVENANCE: frozenset[str] = frozenset(
     }
 )
 
-# Observed is allowed only when dispatch/collectors pass collector_established.
-# Payload provenance strings — including bound/runner/database — are never
-# sufficient on a direct annotate_honesty call (F-HONESTY-5c/5d).
+# Observed is allowed only on the private collector stamp path after a real
+# collector ran. Public annotate_honesty never stamps observed (F-HONESTY-5f).
 TRUSTED_LIVE_PROVENANCE: frozenset[str] = frozenset(
     {
         "bound",
@@ -33,6 +32,9 @@ TRUSTED_LIVE_PROVENANCE: frozenset[str] = frozenset(
         "runner",
     }
 )
+
+# Unforgeable by casual public callers; only dispatch/collectors should import it.
+_COLLECTOR_SEAL = object()
 
 _UNAVAILABLE_STATUSES = frozenset(
     {
@@ -183,19 +185,13 @@ def classify_honesty(
     return "unavailable"
 
 
-def annotate_honesty(
+def _stamp_honesty(
     payload: Mapping[str, Any] | None,
     *,
     now: float | None = None,
     collector_established: str | None = None,
+    collector_seal: object | None = None,
 ) -> dict:
-    """Stamp honesty_class and force-clear write authority flags.
-
-    ``collector_established`` is set only by dispatch/collectors after they
-    themselves established live provenance. Payload ``provenance`` labels are
-    informational and cannot authorize ``observed`` (F-HONESTY-5d). The kwarg
-    also cannot override injected or mismatched payload provenance (F-HONESTY-5e).
-    """
     out = dict(payload or {})
     status = out.get("status")
     observed_at = out.get("observed")
@@ -216,6 +212,7 @@ def annotate_honesty(
     else:
         evidence_arg = None
 
+    sealed = collector_seal is _COLLECTOR_SEAL
     honesty = classify_honesty(
         status=status,
         reason=out.get("reason"),
@@ -224,13 +221,19 @@ def annotate_honesty(
         now=now,
         evidence_present=evidence_arg,
         observe_stub=observe_stub,
-        injected=_injected_provenance(out, collector_established=collector_established),
+        injected=_injected_provenance(
+            out,
+            collector_established=collector_established if sealed else None,
+        ),
     )
     # Explicit unavailable statuses always win even if residual keys exist.
     if status in _UNAVAILABLE_STATUSES:
         honesty = "unavailable"
     if observe_stub:
         honesty = "unavailable"
+    # F-HONESTY-5f: public helper cannot stamp observed, even with matching labels.
+    if honesty == "observed" and not sealed:
+        honesty = "inferred"
 
     out["honesty_class"] = honesty
     out["authority"] = "none"
@@ -239,3 +242,33 @@ def annotate_honesty(
     out["physical_writes"] = False
     out["production_go"] = False
     return out
+
+
+def annotate_honesty(
+    payload: Mapping[str, Any] | None,
+    *,
+    now: float | None = None,
+    collector_established: str | None = None,
+) -> dict:
+    """Public honesty stamp. Never authorizes observed without a real collector.
+
+    Matching payload provenance plus collector_established is not sufficient
+    (F-HONESTY-5f). Dispatch uses ``stamp_collector_honesty`` after a collector ran.
+    """
+    del collector_established  # public kwarg cannot authorize observed
+    return _stamp_honesty(payload, now=now, collector_established=None, collector_seal=None)
+
+
+def stamp_collector_honesty(
+    payload: Mapping[str, Any] | None,
+    *,
+    now: float | None = None,
+    collector_established: str | None = None,
+) -> dict:
+    """Dispatch-only stamp after a collector established live provenance."""
+    return _stamp_honesty(
+        payload,
+        now=now,
+        collector_established=collector_established,
+        collector_seal=_COLLECTOR_SEAL,
+    )
