@@ -96,12 +96,11 @@ class FleetAdapterProbe:
                 "authority": "none",
                 "automatic_write": False,
                 "physical_writes": False,
-                "observed": stamp,
                 "honesty_class": "PARTIAL" if adapter_id in ("ubuntu_nuc", "docker") else "unknown",
             }
         result.setdefault("adapter_id", adapter_id)
         result["runtime_id"] = runtime_id
-        result.setdefault("observed", stamp)
+        # Never invent observation time when the collector omitted `observed`.
         result["authority"] = "none"
         result["automatic_write"] = False
         result["physical_writes"] = False

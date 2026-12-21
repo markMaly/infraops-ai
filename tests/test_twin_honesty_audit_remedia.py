@@ -237,14 +237,11 @@ class TwinHonestyAuditRemediaTests(unittest.TestCase):
         stale = platform.registry.get_by_name("node-stale")
         missing = platform.registry.get_by_name("node-missing")
         assert fresh and stale and missing
-        # Mapping port is not an independent observer.
-        self.assertEqual(fresh.confidence, "inferred")
-        self.assertEqual(fresh.last_observed_at, now - 10)
-        self.assertNotEqual(stale.confidence, "observed")
-        self.assertIn(stale.confidence, ("stale", "unknown", "inferred"))
-        self.assertNotEqual(stale.confidence, "inferred")
-        self.assertEqual(missing.confidence, "unknown")
-        self.assertIsNone(missing.last_observed_at)
+        # Mapping port is not an independent observer; last_seen is not observation.
+        for state in (fresh, stale, missing):
+            self.assertEqual(state.confidence, "unknown")
+            self.assertIsNone(state.last_observed_at)
+            self.assertEqual(state.health, "unknown")
 
     def test_mapping_port_fresh_last_seen_is_not_observed(self):
         now = 1_000_000.0
@@ -258,7 +255,8 @@ class TwinHonestyAuditRemediaTests(unittest.TestCase):
         state = platform.registry.get_by_name("node-fresh")
         assert state is not None
         self.assertNotEqual(state.confidence, "observed")
-        self.assertEqual(state.confidence, "inferred")
+        self.assertEqual(state.confidence, "unknown")
+        self.assertIsNone(state.last_observed_at)
 
     def test_edge_missing_last_seen_does_not_use_ingest_stamp(self):
         stamp = 1_000_000.0
@@ -386,6 +384,73 @@ class TwinHonestyAuditRemediaTests(unittest.TestCase):
             "starlink", scope="connectivity"
         )
         self.assertEqual(result.status, "unavailable")
+
+    def test_fleet_probe_does_not_invent_observed_stamp(self):
+        from pathlib import Path
+
+        from resolver.infrastructure.twin.adapter_probes import FleetAdapterProbe
+
+        src = Path(__file__).resolve().parents[1].joinpath(
+            "resolver/infrastructure/twin/adapter_probes.py"
+        ).read_text()
+        self.assertNotIn('setdefault("observed"', src)
+        self.assertNotIn("setdefault('observed'", src)
+
+        probe = FleetAdapterProbe(
+            collector=lambda adapter_id, ctx: {
+                "adapter_id": adapter_id,
+                "status": "ok",
+                "authority": "none",
+                "automatic_write": False,
+            }
+        )
+        row = probe.probe("technitium_dns", now=12345.0)
+        self.assertNotIn("observed", row)
+        self.assertNotEqual(row.get("observed"), 12345.0)
+
+        kept = FleetAdapterProbe(
+            collector=lambda adapter_id, ctx: {
+                "adapter_id": adapter_id,
+                "status": "ok",
+                "observed": 99.0,
+            }
+        ).probe("technitium_dns", now=12345.0)
+        self.assertEqual(kept.get("observed"), 99.0)
+
+        def _boom(adapter_id, ctx=None):
+            raise RuntimeError("collector failed")
+
+        failed = FleetAdapterProbe(collector=_boom).probe("technitium_dns", now=12345.0)
+        self.assertNotIn("observed", failed)
+        self.assertEqual(failed.get("status"), "Unknown")
+
+        platform = DigitalTwinPlatform(probes=probe)
+        platform.collect_health(now=12345.0)
+        state = platform.registry.get_by_adapter("technitium_dns")
+        assert state is not None
+        self.assertIsNone(state.last_observed_at)
+        self.assertNotEqual(state.confidence, "observed")
+        self.assertNotEqual(state.health, "healthy")
+
+    def test_mapping_caller_last_seen_is_not_observation(self):
+        now = 1_000_000.0
+        platform = DigitalTwinPlatform(
+            topology=_EdgeTopology(
+                [],
+                nodes=[
+                    {"id": "node-fresh", "confidence": "observed", "last_seen": now - 10},
+                    {"id": "node-obs-at", "confidence": "inferred", "observed_at": now - 5},
+                    {"id": "node-obs", "confidence": "inferred", "observed": now - 3},
+                ],
+            )
+        )
+        platform.ingest_topology(now=now)
+        for name in ("node-fresh", "node-obs-at", "node-obs"):
+            state = platform.registry.get_by_name(name)
+            assert state is not None
+            self.assertEqual(state.confidence, "unknown")
+            self.assertIsNone(state.last_observed_at)
+            self.assertEqual(state.health, "unknown")
 
     def test_ih04b_upsert_refuses_healthy_unknown(self):
         reg = UnifiedAssetRegistry()
