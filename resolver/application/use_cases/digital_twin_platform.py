@@ -101,23 +101,16 @@ class DigitalTwinPlatform:
                 kind = str(row.get("device_class") or row.get("category") or row.get("kind") or "unknown")
                 if not name:
                     continue
-                conf = str(row.get("confidence_class") or "unknown")
-                if conf not in ("observed", "inferred", "stale", "unknown"):
-                    conf = "unknown"
-                raw_observed = row.get("observed")
-                observed_at = float(raw_observed) if raw_observed is not None else None
-                if observed_at is None and conf in ("observed", "inferred"):
-                    conf = "unknown"
-                # IH-03: discovery/enrollment is inventory, not a health probe.
-                # Never invent healthy until collect_health observes the asset.
+                # DISC-CALLER-OBS: discovery is inventory, not an independent observer.
+                # Caller confidence_class=observed + timestamp is not observation evidence.
                 health = "unknown"
                 self.registry.ensure_from_catalog(
                     kind=kind,
                     name=name,
                     adapter_id=adapter_id or None,
                     health=health,
-                    confidence=conf,  # type: ignore[arg-type]
-                    observed_at=observed_at,
+                    confidence="unknown",
+                    observed_at=None,
                     attributes={k: v for k, v in row.items() if k not in ("confidence",)},
                     now=stamp,
                 )
@@ -166,20 +159,14 @@ class DigitalTwinPlatform:
                 if state is None:
                     continue
                 status = str(row.get("status") or "unknown")
-                raw_observed = row.get("observed")
-                observed_at = float(raw_observed) if raw_observed is not None else None
-                conf = "observed"
-                if status.lower() in ("not configured", "unknown", "unavailable"):
-                    conf = "unknown"
-                if observed_at is None:
-                    # Probe without an observation timestamp is incomplete evidence.
-                    conf = "unknown"
+                # HEALTH-WITH-TS: probe/caller status + timestamp is not independent
+                # observation. Never promote to observed+healthy from caller labels.
                 observations.append(
                     new_twin_observation(
                         asset_id=state.asset.id,
                         kind="health",
-                        confidence=conf,  # type: ignore[arg-type]
-                        observed_at=observed_at,
+                        confidence="unknown",
+                        observed_at=None,
                         source=str(row.get("collector") or "adapter_probe"),
                         value={
                             "status": status,
@@ -312,25 +299,24 @@ class DigitalTwinPlatform:
                 subject = str(event.get("subject") or "")
                 state = self.registry.get_by_name(subject) or self.registry.get_by_adapter(subject)
                 if state is None and subject:
-                    raw_event_at = event.get("observed_at")
+                    # EVENT-CALLER-OBS: caller event labels/timestamps are not observation.
                     state = self.registry.ensure_from_catalog(
                         kind=str(event.get("type") or "event_subject"),
                         name=subject,
                         confidence="unknown",
-                        observed_at=float(raw_event_at) if raw_event_at is not None else None,
+                        observed_at=None,
                         now=stamp,
                     )
                 if state is None:
                     continue
-                evidence = str(event.get("evidence_class") or "unknown")
-                conf = evidence if evidence in ("observed", "inferred", "stale", "unknown") else "unknown"
-                raw_event_at = event.get("observed_at")
+                # EVENT-CALLER-OBS: never treat evidence_class=observed + timestamp as
+                # observed+healthy. Event store rows are caller evidence, not probes.
                 observations.append(
                     new_twin_observation(
                         asset_id=state.asset.id,
                         kind=str(event.get("type") or "infrastructure_event"),
-                        confidence=conf,  # type: ignore[arg-type]
-                        observed_at=float(raw_event_at) if raw_event_at is not None else None,
+                        confidence="unknown",
+                        observed_at=None,
                         source=str(event.get("source") or "event_store"),
                         value=dict(event.get("payload") or {}),
                     )

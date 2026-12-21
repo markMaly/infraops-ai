@@ -28,8 +28,12 @@ class DiscoveryBridge:
                 for row in self._inventory_fn() or []:
                     if isinstance(row, Mapping):
                         payload = dict(row)
-                        # Never fabricate observation time or promote missing class.
-                        payload.setdefault("confidence_class", "unknown")
+                        # DISC-CALLER-OBS: inventory is not an observer. Strip caller
+                        # observed labels/timestamps; never promote missing class.
+                        payload["confidence_class"] = "unknown"
+                        payload.pop("observed", None)
+                        payload.pop("observed_at", None)
+                        payload.pop("last_seen", None)
                         rows.append(payload)
                 if rows:
                     return rows
@@ -76,13 +80,19 @@ class DiscoveryBridge:
                     for asset in inv.get("assets") or inv.get("inventory") or inv.get("rows") or []:
                         if isinstance(asset, Mapping):
                             payload = dict(asset)
-                            payload.setdefault("confidence_class", "unknown")
+                            payload["confidence_class"] = "unknown"
+                            payload.pop("observed", None)
+                            payload.pop("observed_at", None)
+                            payload.pop("last_seen", None)
                             rows.append(payload)
                 elif isinstance(inv, list):
                     for asset in inv:
                         if isinstance(asset, Mapping):
                             payload = dict(asset)
-                            payload.setdefault("confidence_class", "unknown")
+                            payload["confidence_class"] = "unknown"
+                            payload.pop("observed", None)
+                            payload.pop("observed_at", None)
+                            payload.pop("last_seen", None)
                             rows.append(payload)
         except Exception:
             return rows
@@ -95,6 +105,9 @@ class DiscoveryBridge:
             for row in snap.get(key) or []:
                 if isinstance(row, Mapping):
                     payload = dict(row)
-                    payload.setdefault("confidence_class", "unknown")
+                    payload["confidence_class"] = "unknown"
+                    payload.pop("observed", None)
+                    payload.pop("observed_at", None)
+                    payload.pop("last_seen", None)
                     out.append(payload)
         return out

@@ -48,15 +48,20 @@ def compute_blast_radius(
 
     critical_hit = tuple(sorted(set(affected) & critical_ids))
     enrolled = target_asset_id in graph.nodes
+    target_state = registry.get(target_asset_id)
+    twin_conf: TwinConfidence = (
+        target_state.confidence if target_state is not None else "unknown"
+    )
     # Descendants include the root; real cascade needs at least one other node.
     has_dependents = any(aid != target_asset_id for aid in affected)
     if not enrolled:
         risk = "unknown"
         confidence: TwinConfidence = "unknown"
     elif not has_dependents:
-        # Self-only / depth-0 — scope alone must not invent elevated cascade confidence.
+        # BLAST-ENROLLED: self-only enrolled blast must not invent observed when
+        # the twin asset is unknown / not independently observed.
         risk = "limited" if enrolled else "unknown"
-        confidence = "observed" if enrolled else "unknown"
+        confidence = twin_conf if twin_conf in ("observed", "inferred", "stale") else "unknown"
     elif critical_hit:
         risk = "critical"
         confidence = "inferred"
@@ -65,7 +70,7 @@ def compute_blast_radius(
         confidence = "inferred"
     else:
         risk = "limited"
-        confidence = "observed"
+        confidence = "unknown"
 
     return BlastRadiusResult(
         target_asset_id=target_asset_id,

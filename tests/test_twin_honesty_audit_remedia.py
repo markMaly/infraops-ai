@@ -205,7 +205,7 @@ class TwinHonestyAuditRemediaTests(unittest.TestCase):
             "resolver/infrastructure/twin/discovery_bridge.py"
         ).read_text()
         self.assertNotIn('setdefault("confidence_class", "observed")', src)
-        self.assertIn('setdefault("confidence_class", "unknown")', src)
+        self.assertIn('payload["confidence_class"] = "unknown"', src)
 
     def test_h6_topology_nodes_not_hardcoded_observed(self):
         now = time.time()
@@ -589,6 +589,108 @@ class TwinHonestyAuditRemediaTests(unittest.TestCase):
         self.assertNotEqual(unknown["fidelity_score"], 1.0)
         self.assertGreaterEqual(int(missing["diverged"]), 1)
         self.assertGreaterEqual(int(unknown["diverged"]), 1)
+
+    def test_disc_caller_obs_not_trusted(self):
+        now = 1_000_000_000.0
+
+        class _Disc:
+            def discover(self, *, now: float | None = None):
+                return [
+                    {
+                        "id": "disc-a",
+                        "hostname": "disc-a",
+                        "adapter_id": "disc-a",
+                        "confidence_class": "observed",
+                        "observed": now - 10,
+                        "status": "observed",
+                    }
+                ]
+
+        platform = DigitalTwinPlatform(discovery=_Disc())
+        platform.discover(now=now)
+        state = platform.registry.get_by_name("disc-a")
+        assert state is not None
+        self.assertEqual(state.confidence, "unknown")
+        self.assertIsNone(state.last_observed_at)
+        self.assertEqual(state.health, "unknown")
+
+        bridge = DiscoveryBridge(
+            inventory_fn=lambda: [
+                {
+                    "id": "inv-b",
+                    "hostname": "inv-b",
+                    "confidence_class": "observed",
+                    "observed": now - 10,
+                }
+            ]
+        )
+        rows = bridge.discover(now=now)
+        self.assertEqual(rows[0].get("confidence_class"), "unknown")
+        self.assertNotIn("observed", rows[0])
+
+    def test_health_with_ts_does_not_promote_observed_healthy(self):
+        now = 1_000_000_000.0
+
+        class _Pr:
+            def probe_all(self, *, now: float | None = None):
+                return [
+                    {
+                        "adapter_id": "technitium_dns",
+                        "status": "ok",
+                        "observed": now - 10,
+                        "collector": "fake",
+                    }
+                ]
+
+            def probe(self, adapter_id: str, *, now: float | None = None):
+                return self.probe_all(now=now)[0]
+
+        platform = DigitalTwinPlatform(probes=_Pr())
+        platform.collect_health(now=now)
+        state = platform.registry.get_by_adapter("technitium_dns")
+        assert state is not None
+        self.assertNotEqual(state.confidence, "observed")
+        self.assertEqual(state.confidence, "unknown")
+        self.assertNotEqual(state.health, "healthy")
+        self.assertIsNone(state.last_observed_at)
+
+    def test_event_caller_obs_not_trusted(self):
+        now = 1_000_000_000.0
+
+        class _Ev:
+            def high_water(self) -> int:
+                return 1
+
+            def iter_since(self, sequence: int = 0, *, batch_size: int = 500):
+                yield {
+                    "sequence": 1,
+                    "type": "device.health",
+                    "source": "caller",
+                    "subject": "starlink",
+                    "observed_at": now - 10,
+                    "evidence_class": "observed",
+                    "payload": {"status": "ok"},
+                }
+
+        platform = DigitalTwinPlatform(events=_Ev())
+        platform.rebuild_from_events(now=now)
+        state = platform.registry.get_by_name("starlink") or platform.registry.get_by_adapter(
+            "starlink"
+        )
+        assert state is not None
+        self.assertNotEqual(state.confidence, "observed")
+        self.assertEqual(state.confidence, "unknown")
+        self.assertNotEqual(state.health, "healthy")
+        self.assertIsNone(state.last_observed_at)
+
+    def test_blast_enrolled_unknown_twin_not_observed(self):
+        platform = DigitalTwinPlatform()
+        state = platform.registry.get_by_adapter("starlink")
+        assert state is not None
+        self.assertEqual(state.confidence, "unknown")
+        blast = platform.blast_radius("starlink")
+        self.assertNotEqual(blast.get("confidence"), "observed")
+        self.assertEqual(blast.get("confidence"), "unknown")
 
     def test_ih04b_upsert_refuses_healthy_unknown(self):
         reg = UnifiedAssetRegistry()
