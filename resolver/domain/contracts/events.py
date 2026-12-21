@@ -8,7 +8,6 @@ execution).
 from __future__ import annotations
 
 import re
-import time
 from typing import Any, Literal, Mapping, MutableMapping, NotRequired, TypedDict
 
 EventAuthority = Literal["none", "admission"]
@@ -38,7 +37,7 @@ class InfrastructureEvent(TypedDict):
     type: str
     source: str
     subject: str
-    observed_at: float
+    observed_at: float | None
     evidence_class: EvidenceClass
     authority: EventAuthority
     # P2-C durable identity / causality (optional for backward-compatible projections)
@@ -100,7 +99,7 @@ def infrastructure_event(
         "type": str(type or "unknown").strip() or "unknown",
         "source": str(source or "unknown").strip() or "unknown",
         "subject": str(subject or "unknown").strip() or "unknown",
-        "observed_at": float(time.time() if observed_at is None else observed_at),
+        "observed_at": None if observed_at is None else float(observed_at),
         "evidence_class": evidence_class,
         "authority": auth,
         "event_id": str(event_id or uuid.uuid4().hex),

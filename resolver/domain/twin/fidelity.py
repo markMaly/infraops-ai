@@ -86,6 +86,22 @@ def divergence_score(
             )
             continue
 
+        # DT-FIDELITY-CONF: missing/unknown telemetry confidence is not a match.
+        # Health agreement with unknown confidence must not score fidelity 1.0.
+        if tel_conf == "unknown":
+            diverged += 1
+            details.append(
+                {
+                    "asset_id": state.asset.id,
+                    "reason": "telemetry_confidence_unknown",
+                    "twin_health": state.health,
+                    "telemetry_health": tel_health,
+                    "twin_confidence": state.confidence,
+                    "telemetry_confidence": tel_conf,
+                }
+            )
+            continue
+
         if state.health == tel_health or (
             state.confidence in ("stale", "unknown") and tel_health in ("stale", "unknown")
         ):

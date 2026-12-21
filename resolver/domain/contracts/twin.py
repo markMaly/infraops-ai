@@ -276,7 +276,7 @@ class TopologyChangeEvent:
     change_type: str
     asset_id: str
     confidence: TwinConfidence
-    observed_at: float = field(default_factory=time.time)
+    observed_at: float | None = None
     before: Mapping[str, Any] = field(default_factory=dict)
     after: Mapping[str, Any] = field(default_factory=dict)
     authority: TwinAuthority = "none"
@@ -286,7 +286,8 @@ class TopologyChangeEvent:
         object.__setattr__(self, "change_type", _require_nonempty("change_type", self.change_type))
         object.__setattr__(self, "asset_id", _require_nonempty("asset_id", self.asset_id))
         object.__setattr__(self, "confidence", _require_confidence(self.confidence))
-        object.__setattr__(self, "observed_at", _ts(self.observed_at))
+        # Missing link/event observation time stays missing. Never fabricate wall clock.
+        object.__setattr__(self, "observed_at", _optional_ts(self.observed_at))
         if self.authority != "none":
             raise ValueError("twin_authority_must_be_none")
 

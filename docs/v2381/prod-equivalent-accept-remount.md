@@ -31,9 +31,9 @@ Exact `f98a2ed9` is never overwritten. Production remains **NO-GO**; no NUC appl
 
 | Digest | Authoritative (main / BUILD-003 Final PASS @ `0e224e19`) | Tip-local (`docs/v2381/phase3-tip-local/`, CPython 3.12.3) |
 |--------|------------------------------------------------------|-------------------------------------------|
-| `app_py_sha256` | `24a1031c…` | `f039bbec…` |
+| `app_py_sha256` | `24a1031c…` | `d0332106…` |
 | `executor_sha256` | `9664cf65…` | `9664cf65…` |
-| `release_content_sha256` | `aa8ef34e…` | `f7ae5034…` |
+| `release_content_sha256` | `aa8ef34e…` | `8fc5ca7d…` |
 
 BUILD-003 evidence on main tip stays authoritative. Tip-local bind is draft-PR CI only; do not merge tip-local digests over release-bind artifacts.
 

@@ -322,6 +322,11 @@ class TwinHonestyAuditRemediaTests(unittest.TestCase):
         out = platform.run_scenarios(kind="loss_of_path")
         self.assertEqual(out.get("evidence_class"), "synthetic")
         self.assertFalse(out.get("physical_writes"))
+        envelope = platform.run_scenarios()
+        self.assertEqual(envelope.get("evidence_class"), "synthetic")
+        self.assertFalse(envelope.get("physical_writes"))
+        for row in envelope.get("scenarios") or []:
+            self.assertEqual(row.get("evidence_class"), "synthetic")
 
     def test_original_ih01_ih02_ih03_ih04_dth1(self):
         now = time.time()
@@ -451,6 +456,113 @@ class TwinHonestyAuditRemediaTests(unittest.TestCase):
             self.assertEqual(state.confidence, "unknown")
             self.assertIsNone(state.last_observed_at)
             self.assertEqual(state.health, "unknown")
+
+    def test_dt_change_stamp_missing_observed_at_stays_missing(self):
+        import tempfile
+        from pathlib import Path
+
+        from resolver.domain.contracts.events import infrastructure_event
+        from resolver.domain.contracts.twin import new_topology_change
+        from resolver.infrastructure.persistence.event_store import SqliteEventStore
+        from resolver.infrastructure.twin.event_projection import EventStoreTwinSource
+
+        stamp = 1_000_000.0
+        platform = DigitalTwinPlatform(
+            topology=_EdgeTopology(
+                [
+                    {
+                        "kind": "neighbor",
+                        "source": "crs328-core",
+                        "target": "ccr2004-edge",
+                        "confidence": "reciprocal",
+                        "protocols": ["lldp"],
+                    }
+                ]
+            )
+        )
+        platform.ingest_topology(now=stamp)
+        links = platform.registry.links()
+        self.assertTrue(links)
+        self.assertIsNone(links[0].observed_at)
+        changes = platform.topology_changes(limit=20)
+        rows = [c for c in (changes.get("changes") or []) if c.get("change_type") == "link_upsert"]
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertIsNone(row.get("observed_at"))
+            self.assertNotAlmostEqual(float(row.get("observed_at") or 0.0), stamp)
+
+        change = new_topology_change(
+            change_type="link_upsert",
+            asset_id="asset-a",
+            confidence="unknown",
+            observed_at=None,
+        )
+        self.assertIsNone(change.observed_at)
+
+        built = infrastructure_event(
+            type="twin.topology_change",
+            source="digital_twin",
+            subject="crs328-core",
+            observed_at=None,
+            evidence_class="unknown",
+        )
+        self.assertIsNone(built.get("observed_at"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SqliteEventStore(Path(tmp) / "twin-stamp.db")
+            source = EventStoreTwinSource(store)
+            published = source.publish_topology_changes(
+                [
+                    {
+                        "id": change.id,
+                        "change_type": "link_upsert",
+                        "asset_id": "crs328-core",
+                        "confidence": "unknown",
+                        "observed_at": None,
+                    }
+                ]
+            )
+            self.assertEqual(published, 1)
+            events = list(source.iter_since(0, batch_size=10))
+            self.assertEqual(len(events), 1)
+            self.assertIsNone(events[0].get("observed_at"))
+            payload = events[0].get("payload") or {}
+            self.assertIsNone(payload.get("source_observed_at"))
+
+            rebuild = DigitalTwinPlatform(events=source)
+            rebuild.rebuild_from_events(now=stamp)
+            state = rebuild.registry.get_by_name("crs328-core")
+            assert state is not None
+            self.assertIsNone(state.last_observed_at)
+            self.assertEqual(state.confidence, "unknown")
+            self.assertNotEqual(state.last_observed_at, stamp)
+
+    def test_dt_fidelity_unknown_confidence_is_not_perfect(self):
+        from resolver.domain.twin.fidelity import divergence_score
+
+        now = time.time()
+        platform = DigitalTwinPlatform()
+        created = platform.registry.ensure_from_catalog(
+            kind="dns",
+            name="dns-a",
+            adapter_id="technitium_dns",
+            health="healthy",
+            confidence="observed",
+            observed_at=now,
+            now=now,
+        )
+        missing = divergence_score(
+            [created],
+            {"technitium_dns": {"status": "healthy"}},
+        )
+        unknown = divergence_score(
+            [created],
+            {"technitium_dns": {"status": "healthy", "confidence": "unknown"}},
+        )
+        self.assertNotEqual(missing["fidelity_score"], 1.0)
+        self.assertNotEqual(unknown["fidelity_score"], 1.0)
+        self.assertGreaterEqual(int(missing["diverged"]), 1)
+        self.assertGreaterEqual(int(unknown["diverged"]), 1)
 
     def test_ih04b_upsert_refuses_healthy_unknown(self):
         reg = UnifiedAssetRegistry()

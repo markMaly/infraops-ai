@@ -229,4 +229,5 @@ def run_all_scenarios(
         "authority": "none",
         "admission_auto_granted": False,
         "execution_authorization": False,
+        "evidence_class": "synthetic",
     }
