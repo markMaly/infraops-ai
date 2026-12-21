@@ -115,7 +115,9 @@ class TwinHonestyAuditRemediaTests(unittest.TestCase):
         platform.ingest_topology(now=now)
         links = platform.registry.links()
         self.assertTrue(links)
-        self.assertIn(links[0].confidence, ("stale", "unknown"))
+        # Mapping edges do not trust caller last_seen as observation.
+        self.assertEqual(links[0].confidence, "unknown")
+        self.assertIsNone(links[0].observed_at)
         self.assertNotEqual(links[0].confidence, "observed")
 
         link = physical_link_from_neighbor(
@@ -456,6 +458,30 @@ class TwinHonestyAuditRemediaTests(unittest.TestCase):
             self.assertEqual(state.confidence, "unknown")
             self.assertIsNone(state.last_observed_at)
             self.assertEqual(state.health, "unknown")
+
+    def test_dt_map_edge_reciprocal_fresh_last_seen_is_not_observed(self):
+        now = 1_000_000.0
+        platform = DigitalTwinPlatform(
+            topology=_EdgeTopology(
+                [
+                    {
+                        "kind": "neighbor",
+                        "source": "crs328-core",
+                        "target": "ccr2004-edge",
+                        "confidence": "reciprocal",
+                        "protocols": ["lldp"],
+                        "last_seen": now - 10,
+                    }
+                ]
+            )
+        )
+        platform.ingest_topology(now=now)
+        links = platform.registry.links()
+        self.assertTrue(links)
+        self.assertNotEqual(links[0].confidence, "observed")
+        self.assertEqual(links[0].confidence, "unknown")
+        self.assertIsNone(links[0].observed_at)
+        self.assertNotEqual(links[0].observed_at, now - 10)
 
     def test_dt_change_stamp_missing_observed_at_stays_missing(self):
         import tempfile

@@ -19,7 +19,6 @@ from resolver.domain.contracts.twin import (
     TwinConfidence,
     TwinGraphSnapshot,
     TwinObservation,
-    confidence_from_age,
     new_twin_observation,
     new_twin_link,
 )
@@ -248,32 +247,13 @@ class DigitalTwinPlatform:
                 dst = self.registry.get_by_name(dst_name)
                 if src is None or dst is None:
                     continue
-                # DT-H2: missing/invalid edge confidence → unknown (never default observed).
-                raw_conf = edge.get("confidence")
-                if raw_conf is None or str(raw_conf).strip() == "":
-                    twin_conf: TwinConfidence = "unknown"
-                else:
-                    conf = str(raw_conf).strip()
-                    if conf in ("reciprocal", "single_sided", "observed_mapping"):
-                        twin_conf = "observed" if conf == "reciprocal" else "inferred"
-                    elif conf in ("observed", "inferred", "stale", "unknown"):
-                        twin_conf = conf  # type: ignore[assignment]
-                    else:
-                        twin_conf = "unknown"
+                # DT-MAP-EDGE-TRUST: mapping port is not an independent observer.
+                # Caller reciprocal/observed + fresh last_seen is not observation evidence.
                 protocols = edge.get("protocols") or []
                 protocol = protocols[0] if isinstance(protocols, list) and protocols else "unknown"
                 kind = str(edge.get("kind") or "neighbor")
-                # Missing last_seen is incomplete evidence — never invent a fresh observed stamp.
-                if "last_seen" in edge and edge.get("last_seen") is not None:
-                    observed_at: float | None = float(edge.get("last_seen"))
-                else:
-                    observed_at = None
-                    twin_conf = "unknown"
-                # DT-H3: age-downgrade stale last_seen on ingest (never upgrade unknown).
-                if twin_conf != "unknown":
-                    twin_conf = confidence_from_age(
-                        observed_at, now=stamp, base=twin_conf
-                    )
+                twin_conf: TwinConfidence = "unknown"
+                observed_at: float | None = None
                 if kind == "neighbor":
                     links.append(
                         physical_link_from_neighbor(
