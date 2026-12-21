@@ -127,6 +127,8 @@ class DisposableHealTarget:
             self.name,
             "--publish",
             "127.0.0.1::8080",
+            "--label",
+            f"infraops.heal.subject={self.subject}",
             "--volume",
             f"{_SERVER_PATH}:/target/server.py:ro",
             self.image,
@@ -138,6 +140,8 @@ class DisposableHealTarget:
             "8080",
             "--initial",
             initial,
+            "--subject",
+            self.subject,
             timeout=40,
         )
         if run.returncode != 0:

@@ -108,7 +108,7 @@ class HealDisposableRemediatorPort(Protocol):
     def restore_pre_state(self, *, plan_id: str, subject: str) -> Mapping[str, object]: ...
 
     def probe_binding(self) -> Mapping[str, object]:
-        """Return subject-locked probe binding for the remediated target."""
+        """Return a probe binding claim. Verifier must confirm target identity."""
         ...
 
 

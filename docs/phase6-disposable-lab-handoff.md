@@ -17,15 +17,18 @@ lab. Until the lab lands, Phase 6 starts a local disposable container.
 - Image: `python:3.12-alpine` (override with `PHASE6_DISPOSABLE_IMAGE`)
 - Server: `resolver/infrastructure/adapters/disposable_heal_target_server.py`
 - Bind: `127.0.0.1` published port only
-- `GET /health` — independent probe surface (`http_health`)
+- `GET /health` — independent probe surface (`http_health` + `subject`)
 - `POST /recover` — remediator command surface
 - `POST /fail` — restore the failed pre-state after a failed verify
+- Docker label `infraops.heal.subject` binds the container to the recovery subject
 
 The remediator records `command_ok`. Verification ignores that result.
 Recovery is verified only when the verification port itself probes
-`GET /health` on the remediator subject-locked binding. Collector
-`probe_url` / `container_name` / `probe_binding` redirects are ignored so a
-healthy decoy cannot stand in for a failed recovery subject. An injected
+`GET /health` on a binding whose URL/target identity matches the recovery
+subject. Subject-string equality alone is not enough: a remediator that
+keeps the primary subject while pointing `probe_url` at a healthy decoy
+fails closed (`probe_target_unbound`). Collector `probe_url` /
+`container_name` / `probe_binding` redirects are ignored. An injected
 collector payload is ignored even when `source` is
 `verifier_owned_live_collector`.
 
@@ -44,9 +47,10 @@ from HTTP reachability. Without a bound container name, inspect is
 `not_inspected` and a `container_running` claim fails closed.
 
 Unreachable targets, failed health, remediator HTTP 200 alone, caller probe
-maps, injected collector payloads, decoy `probe_url` redirects, subject
-mismatches, and self-asserted `attested` / `live_second_source` /
-`independently_anchored` flags all fail closed.
+maps, injected collector payloads, decoy `probe_url` redirects, primary
+subject + decoy URL bindings, subject mismatches, and self-asserted
+`attested` / `live_second_source` / `independently_anchored` flags all
+fail closed.
 
 ## Lab handoff (when the isolated compose lab is on main)
 

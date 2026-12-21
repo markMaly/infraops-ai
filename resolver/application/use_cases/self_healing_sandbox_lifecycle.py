@@ -493,8 +493,8 @@ class SelfHealSandboxLifecycle:
             return _halt("sandbox_execution", "adapter_execute_must_remain_blocked")
 
         # 8) Independent verification — caller maps and command success are claims only.
-        # Probe binding is remediator-owned and subject-locked; collector redirects
-        # (probe_url / container_name / collector.probe_binding) are ignored.
+        # Remediator probe_binding is a claim: verifier confirms URL/container
+        # identity belongs to the recovery subject. Collector redirects are ignored.
         probes = list(expected_probes or ())
         remediator_binding: Mapping[str, object] | None = None
         if self._disposable_remediator is not None:

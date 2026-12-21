@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 import uuid
 from typing import Mapping, Sequence
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from resolver.application.ports.self_healing import (
     HealAdapterRegistryPort,
@@ -311,6 +311,100 @@ def _docker_inspect_running(container_name: str) -> bool | None:
     return None
 
 
+def _probe_url_port(probe_url: str) -> tuple[str | None, int | None]:
+    parsed = urlparse(probe_url)
+    host = (parsed.hostname or "").strip().lower() or None
+    if parsed.port:
+        return host, int(parsed.port)
+    if parsed.scheme == "https":
+        return host, 443
+    if parsed.scheme == "http":
+        return host, 80
+    return host, None
+
+
+def _docker_inspect_target_identity(container_name: str) -> dict[str, object] | None:
+    """Inspect container subject label and published host port. None = inspect missing."""
+    binary = shutil.which("docker")
+    if not binary or not container_name:
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                binary,
+                "inspect",
+                "--format",
+                '{{index .Config.Labels "infraops.heal.subject"}}|'
+                '{{(index (index .NetworkSettings.Ports "8080/tcp") 0).HostPort}}',
+                container_name,
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return {"obtained": False, "subject": "", "host_port": None}
+    text = (proc.stdout or "").strip()
+    label, _, port_text = text.partition("|")
+    host_port = None
+    try:
+        host_port = int(port_text.strip())
+    except ValueError:
+        host_port = None
+    return {
+        "obtained": True,
+        "subject": str(label or "").strip(),
+        "host_port": host_port,
+    }
+
+
+def _bind_probe_target_to_subject(
+    *,
+    probe_url: str,
+    container_name: str | None,
+    expected_subject: str,
+    health_payload: Mapping[str, object] | None,
+) -> tuple[bool, str, dict[str, object]]:
+    """Confirm the live URL/container belongs to the recovery subject."""
+    evidence: dict[str, object] = {
+        "expected_subject": expected_subject,
+        "health_subject": None,
+        "container_subject": None,
+        "probe_url_port": None,
+        "container_host_port": None,
+        "target_identity_bound": False,
+    }
+    health_subject = ""
+    if isinstance(health_payload, Mapping):
+        health_subject = str(health_payload.get("subject") or "").strip()
+    evidence["health_subject"] = health_subject or None
+    if not expected_subject:
+        return False, "probe_target_unbound", evidence
+    if health_subject != expected_subject:
+        return False, "probe_target_unbound", evidence
+    host, port = _probe_url_port(probe_url)
+    evidence["probe_url_port"] = port
+    if container_name:
+        identity = _docker_inspect_target_identity(container_name)
+        if identity is None or identity.get("obtained") is not True:
+            return False, "probe_target_unbound", evidence
+        container_subject = str(identity.get("subject") or "").strip()
+        host_port = identity.get("host_port")
+        evidence["container_subject"] = container_subject or None
+        evidence["container_host_port"] = host_port
+        if container_subject != expected_subject:
+            return False, "probe_target_unbound", evidence
+        if host not in {"127.0.0.1", "localhost", "::1"}:
+            return False, "probe_target_unbound", evidence
+        if not isinstance(host_port, int) or port != host_port:
+            return False, "probe_target_unbound", evidence
+    evidence["target_identity_bound"] = True
+    return True, "probe_target_bound", evidence
+
+
 def _verifier_live_probe(
     *,
     probe_url: str,
@@ -334,6 +428,12 @@ def _verifier_live_probe(
             health_value = "failed"
     elif reachable:
         health_value = "failed"
+    identity_ok, identity_reason, identity_evidence = _bind_probe_target_to_subject(
+        probe_url=probe_url,
+        container_name=container_name,
+        expected_subject=str(subject or "").strip(),
+        health_payload=health_payload if isinstance(health_payload, Mapping) else None,
+    )
     inspect_running = _docker_inspect_running(container_name) if container_name else None
     if inspect_running is True:
         container_value = "ok"
@@ -363,9 +463,14 @@ def _verifier_live_probe(
         "fabricated": False,
         "command_ok_ignored": True,
         "collector_payload_ignored": True,
+        "target_identity": identity_evidence,
+        "target_identity_bound": bool(identity_ok),
     }
     if not reachable:
         return False, "live_probe_target_unreachable", collection
+    if not identity_ok:
+        collection["reason"] = identity_reason
+        return False, identity_reason, collection
     if health_value not in _HEALTHY_PROBE_VALUES:
         return False, "recovery_probe_failed", collection
     if "container_running" in expected:
