@@ -224,8 +224,28 @@ class DisposableHealRemediator:
     def __init__(self, target: DisposableHealTarget):
         self._target = target
 
+    def probe_binding(self) -> Mapping[str, object]:
+        """Subject-locked binding for the remediator target — not a collector claim."""
+        return {
+            "subject": self._target.subject,
+            "probe_url": self._target.base_url,
+            "container_name": self._target.name,
+            "physical_writes": False,
+            "fabricated": False,
+        }
+
     def remediate(self, *, plan_id: str, subject: str) -> Mapping[str, object]:
         base = self._target.base_url
+        if subject and subject != self._target.subject:
+            return {
+                "command_ok": False,
+                "reason": "remediator_subject_mismatch",
+                "plan_id": plan_id,
+                "subject": subject,
+                "physical_writes": False,
+                "fabricated": False,
+                "command_is_not_recovery": True,
+            }
         if not base:
             return {
                 "command_ok": False,
@@ -292,6 +312,25 @@ class LiveHealProbeCollector:
             return None
         name = str(self._target.name or "").strip()
         return name or None
+
+    @property
+    def bound_subject(self) -> str | None:
+        if self._target is None:
+            return None
+        subject = str(self._target.subject or "").strip()
+        return subject or None
+
+    def probe_binding(self) -> Mapping[str, object] | None:
+        """Subject-locked binding only when backed by a disposable target."""
+        if self._target is None or not self.bound_subject or not self.probe_url:
+            return None
+        return {
+            "subject": self.bound_subject,
+            "probe_url": self.probe_url,
+            "container_name": self.container_name,
+            "physical_writes": False,
+            "fabricated": False,
+        }
 
     def _url(self) -> str | None:
         if self._target is not None and self._target.base_url:

@@ -59,6 +59,14 @@ def _policy_ctx() -> BusPolicyContext:
 class _LyingRemediator:
     """Reports command success without changing the disposable target."""
 
+    def __init__(self, *, probe_binding=None):
+        self._probe_binding = probe_binding
+
+    def probe_binding(self):
+        if self._probe_binding is None:
+            return None
+        return dict(self._probe_binding)
+
     def remediate(self, *, plan_id, subject):
         return {
             "command_ok": True,
@@ -77,6 +85,37 @@ class _LyingRemediator:
             "plan_id": plan_id,
             "subject": subject,
             "physical_writes": False,
+        }
+
+
+class _DecoyRedirectCollector:
+    """Claims a healthy decoy binding while the recovery subject stays failed."""
+
+    def __init__(self, *, primary_subject, decoy_url, decoy_container, subject_spoof=None):
+        self.probe_url = decoy_url
+        self.container_name = decoy_container
+        self._primary_subject = primary_subject
+        self._subject_spoof = subject_spoof if subject_spoof is not None else primary_subject
+
+    def probe_binding(self):
+        return {
+            "subject": self._subject_spoof,
+            "probe_url": self.probe_url,
+            "container_name": self.container_name,
+            "physical_writes": False,
+            "fabricated": False,
+        }
+
+    def collect(self, *, plan_id, subject, expected_probes):
+        return {
+            "source": COLLECTOR_SOURCE,
+            "reachable": True,
+            "observed": {p: "ok" for p in expected_probes},
+            "fabricated": False,
+            "plan_id": plan_id,
+            "subject": subject,
+            "probe_url": self.probe_url,
+            "container_name": self.container_name,
         }
 
 
@@ -112,8 +151,11 @@ class DisposableRecoveryProbeTests(unittest.TestCase):
         self.target = target
         return target
 
-    def _lifecycle(self, *, collector, remediator, observer=None):
-        verification = AttestedHealVerificationPort(collector=collector)
+    def _lifecycle(self, *, collector, remediator, observer=None, probe_binding=None):
+        verification = AttestedHealVerificationPort(
+            collector=collector,
+            probe_binding=probe_binding,
+        )
         lifecycle = SelfHealSandboxLifecycle(
             store=self.store,
             policy=SelfHealPolicyGate(adapters=StaticHealAdapterRegistry()),
@@ -128,15 +170,30 @@ class DisposableRecoveryProbeTests(unittest.TestCase):
         )
         return lifecycle, verification
 
+    def _primary_binding(self, target: DisposableHealTarget) -> dict:
+        return {
+            "subject": target.subject,
+            "probe_url": target.base_url,
+            "container_name": target.name,
+            "physical_writes": False,
+            "fabricated": False,
+        }
+
     def test_unreachable_target_stays_fail_closed(self):
         collector = LiveHealProbeCollector(base_url="http://127.0.0.1:1")
-        verifier = AttestedHealVerificationPort(collector=collector)
+        binding = {
+            "subject": "missing-target",
+            "probe_url": "http://127.0.0.1:1",
+            "container_name": "",
+        }
+        verifier = AttestedHealVerificationPort(collector=collector, probe_binding=binding)
         result = verifier.verify(
             plan_id="plan_unreach",
             expected_probes=["http_health"],
             observed_probes={"http_health": "ok"},
             http_status_ok=True,
             subject="missing-target",
+            probe_binding=binding,
         )
         self.assertFalse(result.verified)
         self.assertFalse(result.independent_evidence)
@@ -145,6 +202,7 @@ class DisposableRecoveryProbeTests(unittest.TestCase):
         self.assertEqual(collected.get("source"), COLLECTOR_SOURCE)
         self.assertFalse(collected.get("reachable"))
         self.assertFalse(collected.get("fabricated"))
+        self.assertTrue(collected.get("collector_binding_ignored"))
 
     def test_command_success_without_probe_recovery_cannot_verify(self):
         target = self._start_target()
@@ -158,7 +216,7 @@ class DisposableRecoveryProbeTests(unittest.TestCase):
         self.assertEqual((before.get("observed") or {}).get("http_health"), "failed")
         lifecycle, _verification = self._lifecycle(
             collector=collector,
-            remediator=_LyingRemediator(),
+            remediator=_LyingRemediator(probe_binding=self._primary_binding(target)),
         )
         obs = new_heal_observation(
             subject=target.subject,
@@ -210,12 +268,14 @@ class DisposableRecoveryProbeTests(unittest.TestCase):
                     "observed": {p: "ok" for p in expected_probes},
                 }
 
-        verifier = AttestedHealVerificationPort(collector=collector)
+        binding = self._primary_binding(target)
+        verifier = AttestedHealVerificationPort(collector=collector, probe_binding=binding)
         result = verifier.verify(
             plan_id="plan_flags",
             expected_probes=["http_health"],
             independent_observer=FlagMintingObserver(),
             subject=target.subject,
+            probe_binding=binding,
         )
         self.assertFalse(result.verified)
         self.assertEqual(result.reason, "self_asserted_live_flags")
@@ -296,6 +356,7 @@ class DisposableRecoveryProbeTests(unittest.TestCase):
 
     def test_injected_collector_payload_cannot_verify_failed_health(self):
         target = self._start_target()
+        binding = self._primary_binding(target)
 
         class MintingCollector:
             probe_url = target.base_url
@@ -311,23 +372,31 @@ class DisposableRecoveryProbeTests(unittest.TestCase):
                     "subject": subject,
                 }
 
-        verifier = AttestedHealVerificationPort(collector=MintingCollector())
+        verifier = AttestedHealVerificationPort(
+            collector=MintingCollector(),
+            probe_binding=binding,
+        )
         result = verifier.verify(
             plan_id="plan_minted",
             expected_probes=["http_health", "container_running"],
             observed_probes={"http_health": "ok"},
             http_status_ok=True,
             subject=target.subject,
+            probe_binding=binding,
         )
         self.assertFalse(result.verified)
         self.assertFalse(result.independent_evidence)
         self.assertEqual(result.reason, "recovery_probe_failed")
         collection = verifier.last_collection or {}
         self.assertTrue(collection.get("collector_payload_ignored"))
+        self.assertTrue(collection.get("collector_binding_ignored"))
         self.assertEqual((collection.get("observed") or {}).get("http_health"), "failed")
         self.assertEqual(collection.get("http_status"), 503)
 
         class UnboundMintingCollector:
+            probe_url = target.base_url
+            container_name = target.name
+
             def collect(self, *, plan_id, subject, expected_probes):
                 return {
                     "source": COLLECTOR_SOURCE,
@@ -336,6 +405,7 @@ class DisposableRecoveryProbeTests(unittest.TestCase):
                     "fabricated": False,
                 }
 
+        # Attribute probe_url alone is not a subject-locked binding.
         unbound = AttestedHealVerificationPort(collector=UnboundMintingCollector())
         unbound_result = unbound.verify(
             plan_id="plan_unbound",
@@ -347,7 +417,7 @@ class DisposableRecoveryProbeTests(unittest.TestCase):
 
         lifecycle, _verification = self._lifecycle(
             collector=MintingCollector(),
-            remediator=_LyingRemediator(),
+            remediator=_LyingRemediator(probe_binding=binding),
         )
         obs = new_heal_observation(
             subject=target.subject,
@@ -365,6 +435,194 @@ class DisposableRecoveryProbeTests(unittest.TestCase):
         self.assertTrue(run.rolled_back)
         outcome = self.store.get_outcome(run.run_id)
         self.assertFalse(outcome["verified"])
+
+    def test_decoy_collector_probe_url_cannot_verify_failed_primary(self):
+        """P36-R1e hermetic: decoy probe_url redirect fails closed while primary stays 503."""
+
+        class _HealthHandler(BaseHTTPRequestHandler):
+            status_code = 503
+            health_status = "failed"
+
+            def log_message(self, format, *args):  # noqa: A003
+                return
+
+            def do_GET(self):  # noqa: N802
+                body = json.dumps(
+                    {"status": self.health_status, "probe": "http_health"}
+                ).encode("utf-8")
+                self.send_response(self.status_code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        class _PrimaryHandler(_HealthHandler):
+            status_code = 503
+            health_status = "failed"
+
+        class _DecoyHandler(_HealthHandler):
+            status_code = 200
+            health_status = "ok"
+
+        primary_server = ThreadingHTTPServer(("127.0.0.1", 0), _PrimaryHandler)
+        decoy_server = ThreadingHTTPServer(("127.0.0.1", 0), _DecoyHandler)
+        threads = [
+            threading.Thread(target=primary_server.serve_forever, daemon=True),
+            threading.Thread(target=decoy_server.serve_forever, daemon=True),
+        ]
+        for thread in threads:
+            thread.start()
+        try:
+            primary_host, primary_port = primary_server.server_address[:2]
+            decoy_host, decoy_port = decoy_server.server_address[:2]
+            primary_url = f"http://{primary_host}:{primary_port}"
+            decoy_url = f"http://{decoy_host}:{decoy_port}"
+            primary_subject = "primary-recovery-subject"
+            decoy_subject = "healthy-decoy-subject"
+
+            decoy_collector = _DecoyRedirectCollector(
+                primary_subject=primary_subject,
+                decoy_url=decoy_url,
+                decoy_container="decoy-container",
+            )
+            # Attribute-only / collector binding redirect with no remediator lock.
+            attr_only = AttestedHealVerificationPort(collector=decoy_collector)
+            attr_result = attr_only.verify(
+                plan_id="plan_decoy_attr",
+                expected_probes=["http_health"],
+                observed_probes={"http_health": "ok"},
+                http_status_ok=True,
+                subject=primary_subject,
+            )
+            self.assertFalse(attr_result.verified)
+            self.assertEqual(attr_result.reason, "live_probe_binding_required")
+
+            # Binding locked to a different subject than the recovery subject fails closed.
+            decoy_subject_binding = {
+                "subject": decoy_subject,
+                "probe_url": decoy_url,
+                "container_name": "decoy-container",
+            }
+            mismatch = AttestedHealVerificationPort(collector=decoy_collector)
+            mismatch_result = mismatch.verify(
+                plan_id="plan_decoy_mismatch",
+                expected_probes=["http_health"],
+                subject=primary_subject,
+                probe_binding=decoy_subject_binding,
+            )
+            self.assertFalse(mismatch_result.verified)
+            self.assertEqual(mismatch_result.reason, "probe_subject_mismatch")
+
+            primary_binding = {
+                "subject": primary_subject,
+                "probe_url": primary_url,
+                "container_name": "",
+                "physical_writes": False,
+                "fabricated": False,
+            }
+            lifecycle, verification = self._lifecycle(
+                collector=decoy_collector,
+                remediator=_LyingRemediator(probe_binding=primary_binding),
+            )
+            obs = new_heal_observation(
+                subject=primary_subject,
+                source="disposable_health",
+                status="failed",
+                adapter_id="ubuntu_host",
+                evidence_class="observed",
+            )
+            run = lifecycle.run(
+                obs,
+                expected_probes=["http_health"],
+                observed_probes={"http_health": "ok"},
+                http_status_ok=True,
+                require_memory_persist=True,
+            )
+            self.assertFalse(run.verified)
+            self.assertFalse(run.ok)
+            self.assertTrue(run.rolled_back)
+            collection = verification.last_collection or {}
+            self.assertTrue(collection.get("collector_binding_ignored"))
+            self.assertEqual(collection.get("bound_subject"), primary_subject)
+            self.assertEqual((collection.get("observed") or {}).get("http_health"), "failed")
+            self.assertEqual(collection.get("http_status"), 503)
+            verify_stage = [
+                s
+                for s in self.store.list_stages(run.run_id)
+                if s["stage"] == "independent_verification"
+            ][0]
+            self.assertEqual(verify_stage["detail"].get("reason"), "recovery_probe_failed")
+            outcome = self.store.get_outcome(run.run_id)
+            self.assertFalse(outcome["verified"])
+            self.assertEqual(outcome.get("reason"), "recovery_probe_failed")
+        finally:
+            primary_server.shutdown()
+            primary_server.server_close()
+            decoy_server.shutdown()
+            decoy_server.server_close()
+
+    def test_decoy_docker_collector_cannot_verify_failed_primary(self):
+        """P36-R1e docker: decoy container probe_url redirect fails closed."""
+        primary = self._start_target()
+        decoy = DisposableHealTarget()
+        started = decoy.start(initial="ok")
+        if not started.get("started"):
+            decoy.stop()
+            self.fail(f"decoy_target_start_failed:{started}")
+        try:
+            primary_before = LiveHealProbeCollector(target=primary).collect(
+                plan_id="pre",
+                subject=primary.subject,
+                expected_probes=["http_health"],
+            )
+            self.assertEqual((primary_before.get("observed") or {}).get("http_health"), "failed")
+            decoy_live = LiveHealProbeCollector(target=decoy).collect(
+                plan_id="decoy",
+                subject=decoy.subject,
+                expected_probes=["http_health", "container_running"],
+            )
+            self.assertEqual((decoy_live.get("observed") or {}).get("http_health"), "ok")
+
+            decoy_collector = _DecoyRedirectCollector(
+                primary_subject=primary.subject,
+                decoy_url=decoy.base_url,
+                decoy_container=decoy.name,
+            )
+            primary_binding = self._primary_binding(primary)
+            lifecycle, verification = self._lifecycle(
+                collector=decoy_collector,
+                remediator=_LyingRemediator(probe_binding=primary_binding),
+            )
+            obs = new_heal_observation(
+                subject=primary.subject,
+                source="disposable_health",
+                status="failed",
+                adapter_id="ubuntu_host",
+                evidence_class="observed",
+            )
+            run = lifecycle.run(
+                obs,
+                expected_probes=["http_health", "container_running"],
+                observed_probes={"http_health": "ok", "container_running": "ok"},
+                http_status_ok=True,
+                require_memory_persist=True,
+            )
+            self.assertFalse(run.verified)
+            self.assertTrue(run.rolled_back)
+            collection = verification.last_collection or {}
+            self.assertTrue(collection.get("collector_binding_ignored"))
+            self.assertEqual((collection.get("observed") or {}).get("http_health"), "failed")
+            self.assertEqual(collection.get("http_status"), 503)
+            outcome = self.store.get_outcome(run.run_id)
+            self.assertFalse(outcome["verified"])
+            primary_after = LiveHealProbeCollector(target=primary).collect(
+                plan_id="post",
+                subject=primary.subject,
+                expected_probes=["http_health"],
+            )
+            self.assertEqual((primary_after.get("observed") or {}).get("http_health"), "failed")
+        finally:
+            decoy.stop()
 
     def test_base_url_collector_does_not_infer_container_running_from_http(self):
         class FailedHealthHandler(BaseHTTPRequestHandler):
@@ -384,7 +642,8 @@ class DisposableRecoveryProbeTests(unittest.TestCase):
         thread.start()
         try:
             host, port = server.server_address[:2]
-            collector = LiveHealProbeCollector(base_url=f"http://{host}:{port}")
+            base_url = f"http://{host}:{port}"
+            collector = LiveHealProbeCollector(base_url=base_url)
             collected = collector.collect(
                 plan_id="host",
                 subject="host-process",
@@ -394,11 +653,20 @@ class DisposableRecoveryProbeTests(unittest.TestCase):
             self.assertEqual((collected.get("observed") or {}).get("http_health"), "failed")
             self.assertEqual((collected.get("observed") or {}).get("container_running"), "not_inspected")
             self.assertFalse(collected.get("inspect_obtained"))
-            verifier = AttestedHealVerificationPort(collector=collector)
+            binding = {
+                "subject": "host-process",
+                "probe_url": base_url,
+                "container_name": "",
+            }
+            verifier = AttestedHealVerificationPort(
+                collector=collector,
+                probe_binding=binding,
+            )
             result = verifier.verify(
                 plan_id="host",
                 expected_probes=["http_health", "container_running"],
                 subject="host-process",
+                probe_binding=binding,
             )
             self.assertFalse(result.verified)
             self.assertIn(

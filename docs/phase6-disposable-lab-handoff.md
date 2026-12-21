@@ -23,8 +23,11 @@ lab. Until the lab lands, Phase 6 starts a local disposable container.
 
 The remediator records `command_ok`. Verification ignores that result.
 Recovery is verified only when the verification port itself probes
-`GET /health` on the bound target. An injected collector payload is ignored
-even when `source` is `verifier_owned_live_collector`.
+`GET /health` on the remediator subject-locked binding. Collector
+`probe_url` / `container_name` / `probe_binding` redirects are ignored so a
+healthy decoy cannot stand in for a failed recovery subject. An injected
+collector payload is ignored even when `source` is
+`verifier_owned_live_collector`.
 
 ## Probe observations
 
@@ -41,8 +44,9 @@ from HTTP reachability. Without a bound container name, inspect is
 `not_inspected` and a `container_running` claim fails closed.
 
 Unreachable targets, failed health, remediator HTTP 200 alone, caller probe
-maps, injected collector payloads, and self-asserted `attested` /
-`live_second_source` / `independently_anchored` flags all fail closed.
+maps, injected collector payloads, decoy `probe_url` redirects, subject
+mismatches, and self-asserted `attested` / `live_second_source` /
+`independently_anchored` flags all fail closed.
 
 ## Lab handoff (when the isolated compose lab is on main)
 

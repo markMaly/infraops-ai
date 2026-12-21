@@ -107,6 +107,10 @@ class HealDisposableRemediatorPort(Protocol):
 
     def restore_pre_state(self, *, plan_id: str, subject: str) -> Mapping[str, object]: ...
 
+    def probe_binding(self) -> Mapping[str, object]:
+        """Return subject-locked probe binding for the remediated target."""
+        ...
+
 
 class HealVerificationPort(Protocol):
     """Independent verification (P6-A4). HTTP 200 and caller maps must not verify."""
@@ -121,6 +125,7 @@ class HealVerificationPort(Protocol):
         emergency_stop: bool = False,
         independent_observer: HealIndependentProbePort | None = None,
         subject: str = "",
+        probe_binding: Mapping[str, object] | None = None,
     ) -> HealVerifyResult: ...
 
 

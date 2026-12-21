@@ -249,6 +249,24 @@ def _bound_text(collector: object, name: str) -> str | None:
     return text or None
 
 
+def _normalize_probe_binding(raw: Mapping[str, object] | None) -> dict[str, str] | None:
+    """Accept only subject-locked probe_url bindings. Free-floating URLs are rejected."""
+    if not isinstance(raw, Mapping):
+        return None
+    subject = str(raw.get("subject") or "").strip()
+    probe_url = str(raw.get("probe_url") or "").strip()
+    container_name = str(raw.get("container_name") or "").strip()
+    if not subject or not probe_url:
+        return None
+    if raw.get("fabricated") is True:
+        return None
+    return {
+        "subject": subject,
+        "probe_url": probe_url,
+        "container_name": container_name,
+    }
+
+
 def _http_health(url: str, *, timeout: float = 2.0) -> tuple[int | None, dict[str, object] | None, str]:
     req = urllib.request.Request(url, method="GET")
     try:
@@ -366,10 +384,11 @@ def _verifier_live_probe(
 
 
 class AttestedHealVerificationPort:
-    """Verify only against a verifier-owned live probe of the bound target.
+    """Verify only against a verifier-owned live probe of the bound subject.
 
-    Injected collector payloads, caller maps, remediator HTTP 200, injected
-    observers, and self-asserted flags never verify a run.
+    Injected collector payloads, collector probe_url redirects, caller maps,
+    remediator HTTP 200, injected observers, and self-asserted flags never
+    verify a run. Probe binding must be subject-locked to the recovery subject.
     """
 
     def __init__(
@@ -378,10 +397,25 @@ class AttestedHealVerificationPort:
         *,
         probe_url: str | None = None,
         container_name: str | None = None,
+        bound_subject: str | None = None,
+        probe_binding: Mapping[str, object] | None = None,
     ):
         self._collector = collector
-        self._probe_url = str(probe_url).strip() if probe_url else None
-        self._container_name = str(container_name).strip() if container_name else None
+        # Collector probe_url / container_name / probe_binding are never trusted:
+        # a decoy collector can redirect the live probe off the recovery subject.
+        # Binding must be subject-locked via constructor or verify(probe_binding=).
+        self._binding = _normalize_probe_binding(
+            probe_binding
+            or (
+                {
+                    "subject": bound_subject,
+                    "probe_url": probe_url,
+                    "container_name": container_name,
+                }
+                if bound_subject and probe_url
+                else None
+            )
+        )
         self.last_collection: Mapping[str, object] | None = None
 
     def verify(
@@ -394,6 +428,7 @@ class AttestedHealVerificationPort:
         emergency_stop: bool = False,
         independent_observer: HealIndependentProbePort | None = None,
         subject: str = "",
+        probe_binding: Mapping[str, object] | None = None,
     ) -> HealVerifyResult:
         # Caller-supplied maps are claims only — never independent evidence.
         _ = observed_probes
@@ -452,12 +487,9 @@ class AttestedHealVerificationPort:
                 http_status_ok=http_status_ok,
                 independent_evidence=False,
             )
-        probe_url = self._probe_url
-        container_name = self._container_name
-        if self._collector is not None:
-            probe_url = probe_url or _bound_text(self._collector, "probe_url")
-            container_name = container_name or _bound_text(self._collector, "container_name")
-        if not probe_url:
+        # Remediator subject binding wins. Collector attribute redirects are ignored.
+        binding = _normalize_probe_binding(probe_binding) or self._binding
+        if binding is None:
             if self._collector is None and independent_observer is None:
                 reason = (
                     "http_200_is_not_verification"
@@ -478,20 +510,36 @@ class AttestedHealVerificationPort:
                 http_status_ok=http_status_ok,
                 independent_evidence=False,
             )
-        # Collector.collect() payloads are claims. Verification re-probes the target.
+        recovery_subject = str(subject or "").strip()
+        if recovery_subject and binding["subject"] != recovery_subject:
+            return HealVerifyResult(
+                id=f"hver_{uuid.uuid4().hex}",
+                plan_id=plan_id,
+                verified=False,
+                reason="probe_subject_mismatch",
+                http_status_ok=http_status_ok,
+                independent_evidence=False,
+            )
+        # Collector.collect() payloads and probe_url attributes are claims only.
         if self._collector is not None:
             _ = self._collector.collect(
                 plan_id=plan_id,
-                subject=subject or plan_id,
+                subject=recovery_subject or binding["subject"],
                 expected_probes=expected,
             )
+            # Ignore any collector.probe_url / container_name claim at verify time.
+            _ = _bound_text(self._collector, "probe_url")
+            _ = _bound_text(self._collector, "container_name")
         ok, reason, collection = _verifier_live_probe(
-            probe_url=probe_url,
-            container_name=container_name,
+            probe_url=binding["probe_url"],
+            container_name=binding["container_name"] or None,
             expected=expected,
             plan_id=plan_id,
-            subject=subject or plan_id,
+            subject=recovery_subject or binding["subject"],
         )
+        collection = dict(collection)
+        collection["bound_subject"] = binding["subject"]
+        collection["collector_binding_ignored"] = True
         self.last_collection = collection
         return HealVerifyResult(
             id=f"hver_{uuid.uuid4().hex}",

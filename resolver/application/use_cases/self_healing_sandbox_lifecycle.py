@@ -492,8 +492,18 @@ class SelfHealSandboxLifecycle:
         if adapter_exec.status != "DEPENDENCY_BLOCKED":
             return _halt("sandbox_execution", "adapter_execute_must_remain_blocked")
 
-        # 8) Independent verification — caller maps and command success are claims only
+        # 8) Independent verification — caller maps and command success are claims only.
+        # Probe binding is remediator-owned and subject-locked; collector redirects
+        # (probe_url / container_name / collector.probe_binding) are ignored.
         probes = list(expected_probes or ())
+        remediator_binding: Mapping[str, object] | None = None
+        if self._disposable_remediator is not None:
+            binder = getattr(self._disposable_remediator, "probe_binding", None)
+            if callable(binder):
+                try:
+                    remediator_binding = binder()
+                except Exception:
+                    remediator_binding = None
         verify = self._verification.verify(
             plan_id=plan_id,
             expected_probes=probes,
@@ -502,6 +512,7 @@ class SelfHealSandboxLifecycle:
             emergency_stop=bool(emergency_stop),
             independent_observer=self._observer,
             subject=signal.subject,
+            probe_binding=remediator_binding,
         )
         verified = bool(verify.verified)
         collection = getattr(self._verification, "last_collection", None)
