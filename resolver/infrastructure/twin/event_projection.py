@@ -36,7 +36,11 @@ class EventStoreTwinSource:
                 type="twin.topology_change",
                 source="digital_twin",
                 subject=subject,
-                observed_at=float(change.get("observed_at") or now or 0.0) or None,
+                observed_at=(
+                    float(change["observed_at"])
+                    if change.get("observed_at") is not None
+                    else None
+                ),
                 evidence_class=evidence,  # type: ignore[arg-type]
                 authority="none",
                 payload={
@@ -46,6 +50,8 @@ class EventStoreTwinSource:
                     "after": dict(change.get("after") or {}),
                     "physical_writes": False,
                     "authority": "none",
+                    "source_observed_at": change.get("observed_at"),
+                    "confidence": evidence,
                 },
             )
             if self.append_advisory(event) is not None:

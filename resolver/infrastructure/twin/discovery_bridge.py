@@ -28,7 +28,7 @@ class DiscoveryBridge:
                 for row in self._inventory_fn() or []:
                     if isinstance(row, Mapping):
                         payload = dict(row)
-                        payload.setdefault("observed", stamp)
+                        # Never fabricate observation time or promote missing class.
                         payload.setdefault("confidence_class", "unknown")
                         rows.append(payload)
                 if rows:
@@ -64,7 +64,6 @@ class DiscoveryBridge:
                         "status": "unknown",
                         "confidence_class": "unknown",
                         "basis": "discovery_catalog",
-                        "observed": stamp,
                         "authority": "none",
                     }
                 )
@@ -77,14 +76,12 @@ class DiscoveryBridge:
                     for asset in inv.get("assets") or inv.get("inventory") or inv.get("rows") or []:
                         if isinstance(asset, Mapping):
                             payload = dict(asset)
-                            payload.setdefault("observed", stamp)
                             payload.setdefault("confidence_class", "unknown")
                             rows.append(payload)
                 elif isinstance(inv, list):
                     for asset in inv:
                         if isinstance(asset, Mapping):
                             payload = dict(asset)
-                            payload.setdefault("observed", stamp)
                             payload.setdefault("confidence_class", "unknown")
                             rows.append(payload)
         except Exception:
@@ -98,6 +95,6 @@ class DiscoveryBridge:
             for row in snap.get(key) or []:
                 if isinstance(row, Mapping):
                     payload = dict(row)
-                    payload.setdefault("observed", stamp)
+                    payload.setdefault("confidence_class", "unknown")
                     out.append(payload)
         return out

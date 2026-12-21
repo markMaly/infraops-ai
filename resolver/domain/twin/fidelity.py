@@ -69,9 +69,9 @@ def divergence_score(
             continue
 
         tel_health = _norm_health(obs.get("status") or obs.get("health"))
-        tel_conf = str(obs.get("confidence") or obs.get("confidence_class") or "observed")
+        tel_conf = str(obs.get("confidence") or obs.get("confidence_class") or "unknown")
         if tel_conf not in ("observed", "inferred", "stale", "unknown"):
-            tel_conf = "observed"
+            tel_conf = "unknown"
 
         # Never treat missing/unknown telemetry as green enrollment.
         if tel_health == "unknown" and state.health == "healthy":

@@ -237,12 +237,155 @@ class TwinHonestyAuditRemediaTests(unittest.TestCase):
         stale = platform.registry.get_by_name("node-stale")
         missing = platform.registry.get_by_name("node-missing")
         assert fresh and stale and missing
-        self.assertEqual(fresh.confidence, "observed")
+        # Mapping port is not an independent observer.
+        self.assertEqual(fresh.confidence, "inferred")
         self.assertEqual(fresh.last_observed_at, now - 10)
         self.assertNotEqual(stale.confidence, "observed")
-        self.assertIn(stale.confidence, ("stale", "unknown"))
+        self.assertIn(stale.confidence, ("stale", "unknown", "inferred"))
+        self.assertNotEqual(stale.confidence, "inferred")
         self.assertEqual(missing.confidence, "unknown")
         self.assertIsNone(missing.last_observed_at)
+
+    def test_mapping_port_fresh_last_seen_is_not_observed(self):
+        now = 1_000_000.0
+        platform = DigitalTwinPlatform(
+            topology=_EdgeTopology(
+                [],
+                nodes=[{"id": "node-fresh", "confidence": "observed", "last_seen": now - 10}],
+            )
+        )
+        platform.ingest_topology(now=now)
+        state = platform.registry.get_by_name("node-fresh")
+        assert state is not None
+        self.assertNotEqual(state.confidence, "observed")
+        self.assertEqual(state.confidence, "inferred")
+
+    def test_edge_missing_last_seen_does_not_use_ingest_stamp(self):
+        stamp = 1_000_000.0
+        platform = DigitalTwinPlatform(
+            topology=_EdgeTopology(
+                [
+                    {
+                        "kind": "neighbor",
+                        "source": "crs328-core",
+                        "target": "ccr2004-edge",
+                        "confidence": "reciprocal",
+                        "protocols": ["lldp"],
+                    }
+                ]
+            )
+        )
+        platform.ingest_topology(now=stamp)
+        links = platform.registry.links()
+        self.assertTrue(links)
+        self.assertEqual(links[0].confidence, "unknown")
+        self.assertIsNone(links[0].observed_at)
+        graph = platform.api_graph(now=stamp)
+        edge = (graph.get("edges") or [None])[0]
+        self.assertIsNotNone(edge)
+        self.assertEqual(edge["confidence"], "unknown")
+        self.assertIsNone(edge["observed_at"])
+
+    def test_discover_missing_observed_not_ingest_now(self):
+        class _Disc:
+            def discover(self, *, now: float | None = None):
+                return [{"id": "x", "hostname": "x", "status": "enrolled"}]
+
+        stamp = 12345.0
+        platform = DigitalTwinPlatform(discovery=_Disc())
+        platform.discover(now=stamp)
+        state = platform.registry.get_by_name("x")
+        assert state is not None
+        self.assertIsNone(state.last_observed_at)
+        self.assertEqual(state.confidence, "unknown")
+        self.assertEqual(state.health, "unknown")
+
+    def test_probe_missing_observed_not_ingest_now(self):
+        class _Pr:
+            def probe_all(self, *, now: float | None = None):
+                return [{"adapter_id": "technitium_dns", "status": "ok", "collector": "fake"}]
+
+            def probe(self, adapter_id: str, *, now: float | None = None):
+                return self.probe_all(now=now)[0]
+
+        stamp = 99999.0
+        platform = DigitalTwinPlatform(probes=_Pr())
+        platform.collect_health(now=stamp)
+        state = platform.registry.get_by_adapter("technitium_dns")
+        assert state is not None
+        self.assertNotEqual(state.last_observed_at, stamp)
+        self.assertNotEqual(state.confidence, "observed")
+        self.assertNotEqual(state.health, "healthy")
+
+    def test_scenario_result_labeled_synthetic(self):
+        platform = DigitalTwinPlatform(
+            enrolled_dependencies={"starlink": ["mikrotik_ccr2004"]}
+        )
+        out = platform.run_scenarios(kind="loss_of_path")
+        self.assertEqual(out.get("evidence_class"), "synthetic")
+        self.assertFalse(out.get("physical_writes"))
+
+    def test_original_ih01_ih02_ih03_ih04_dth1(self):
+        now = time.time()
+        platform = DigitalTwinPlatform(
+            topology=_EdgeTopology(
+                [
+                    {
+                        "kind": "neighbor",
+                        "source": "crs328-core",
+                        "target": "ccr2004-edge",
+                        "protocols": ["lldp"],
+                        "last_seen": now,
+                    }
+                ]
+            )
+        )
+        platform.ingest_topology(now=now)
+        self.assertEqual(platform.registry.links()[0].confidence, "unknown")
+
+        platform = DigitalTwinPlatform(
+            topology=_EdgeTopology(
+                [
+                    {
+                        "kind": "neighbor",
+                        "source": "crs328-core",
+                        "target": "ccr2004-edge",
+                        "confidence": "reciprocal",
+                        "protocols": ["lldp"],
+                        "last_seen": 1.0,
+                    }
+                ]
+            )
+        )
+        platform.ingest_topology(now=1e9)
+        self.assertNotEqual(platform.registry.links()[0].confidence, "observed")
+
+        class _Disc:
+            def discover(self, *, now: float | None = None):
+                return [
+                    {
+                        "id": "enrolled_dev",
+                        "hostname": "enrolled-dev",
+                        "status": "enrolled",
+                        "confidence_class": "observed",
+                    }
+                ]
+
+        platform = DigitalTwinPlatform(discovery=_Disc())
+        platform.discover(now=now)
+        state = platform.registry.get_by_name("enrolled-dev")
+        assert state is not None
+        self.assertNotEqual(state.health, "healthy")
+
+        created = UnifiedAssetRegistry().ensure_from_catalog(
+            kind="c", name="h", adapter_id="h", health="healthy", confidence="unknown"
+        )
+        self.assertNotEqual(created.health, "healthy")
+
+        result = TwinPredictiveAdapter(twin=DigitalTwinPlatform()).topology_cascade_forecast(
+            "starlink", scope="connectivity"
+        )
+        self.assertEqual(result.status, "unavailable")
 
     def test_ih04b_upsert_refuses_healthy_unknown(self):
         reg = UnifiedAssetRegistry()

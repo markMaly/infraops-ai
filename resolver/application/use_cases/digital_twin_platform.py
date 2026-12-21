@@ -105,6 +105,10 @@ class DigitalTwinPlatform:
                 conf = str(row.get("confidence_class") or "unknown")
                 if conf not in ("observed", "inferred", "stale", "unknown"):
                     conf = "unknown"
+                raw_observed = row.get("observed")
+                observed_at = float(raw_observed) if raw_observed is not None else None
+                if observed_at is None and conf in ("observed", "inferred"):
+                    conf = "unknown"
                 # IH-03: discovery/enrollment is inventory, not a health probe.
                 # Never invent healthy until collect_health observes the asset.
                 health = "unknown"
@@ -114,7 +118,7 @@ class DigitalTwinPlatform:
                     adapter_id=adapter_id or None,
                     health=health,
                     confidence=conf,  # type: ignore[arg-type]
-                    observed_at=float(row.get("observed") or stamp),
+                    observed_at=observed_at,
                     attributes={k: v for k, v in row.items() if k not in ("confidence",)},
                     now=stamp,
                 )
@@ -163,15 +167,20 @@ class DigitalTwinPlatform:
                 if state is None:
                     continue
                 status = str(row.get("status") or "unknown")
+                raw_observed = row.get("observed")
+                observed_at = float(raw_observed) if raw_observed is not None else None
                 conf = "observed"
                 if status.lower() in ("not configured", "unknown", "unavailable"):
+                    conf = "unknown"
+                if observed_at is None:
+                    # Probe without an observation timestamp is incomplete evidence.
                     conf = "unknown"
                 observations.append(
                     new_twin_observation(
                         asset_id=state.asset.id,
                         kind="health",
                         confidence=conf,  # type: ignore[arg-type]
-                        observed_at=float(row.get("observed") or stamp),
+                        observed_at=observed_at,
                         source=str(row.get("collector") or "adapter_probe"),
                         value={
                             "status": status,
@@ -235,6 +244,9 @@ class DigitalTwinPlatform:
                         last_seen = float(node.get("observed_at"))
                     elif node.get("observed") is not None:
                         last_seen = float(node.get("observed"))
+                # Mapping port is not an independent observer: never keep caller `observed`.
+                if node_conf == "observed":
+                    node_conf = "inferred"
                 # Mapping observed/inferred requires independent last_seen age check.
                 if node_conf in ("observed", "inferred"):
                     if last_seen is None:
@@ -285,9 +297,9 @@ class DigitalTwinPlatform:
                 kind = str(edge.get("kind") or "neighbor")
                 # Missing last_seen is incomplete evidence — never invent a fresh observed stamp.
                 if "last_seen" in edge and edge.get("last_seen") is not None:
-                    observed_at = float(edge.get("last_seen"))
+                    observed_at: float | None = float(edge.get("last_seen"))
                 else:
-                    observed_at = stamp
+                    observed_at = None
                     twin_conf = "unknown"
                 # DT-H3: age-downgrade stale last_seen on ingest (never upgrade unknown).
                 if twin_conf != "unknown":
@@ -352,23 +364,25 @@ class DigitalTwinPlatform:
                 subject = str(event.get("subject") or "")
                 state = self.registry.get_by_name(subject) or self.registry.get_by_adapter(subject)
                 if state is None and subject:
+                    raw_event_at = event.get("observed_at")
                     state = self.registry.ensure_from_catalog(
                         kind=str(event.get("type") or "event_subject"),
                         name=subject,
-                        confidence="inferred",
-                        observed_at=float(event.get("observed_at") or stamp),
+                        confidence="unknown",
+                        observed_at=float(raw_event_at) if raw_event_at is not None else None,
                         now=stamp,
                     )
                 if state is None:
                     continue
                 evidence = str(event.get("evidence_class") or "unknown")
-                conf = evidence if evidence in ("observed", "inferred", "stale", "unknown") else "inferred"
+                conf = evidence if evidence in ("observed", "inferred", "stale", "unknown") else "unknown"
+                raw_event_at = event.get("observed_at")
                 observations.append(
                     new_twin_observation(
                         asset_id=state.asset.id,
                         kind=str(event.get("type") or "infrastructure_event"),
                         confidence=conf,  # type: ignore[arg-type]
-                        observed_at=float(event.get("observed_at") or stamp),
+                        observed_at=float(raw_event_at) if raw_event_at is not None else None,
                         source=str(event.get("source") or "event_store"),
                         value=dict(event.get("payload") or {}),
                     )

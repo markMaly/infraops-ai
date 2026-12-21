@@ -92,8 +92,16 @@ class UnifiedAssetRegistry:
         """Create or refresh an asset. Never upgrades unknown→healthy without evidence."""
         existing = self.get_by_adapter(adapter_id) if adapter_id else self.get_by_name(name)
         conf = confidence
-        if observed_at is not None:
+        if observed_at is None and conf in ("observed", "inferred"):
+            # Missing timestamp is incomplete evidence — never keep observed/inferred.
+            conf = "unknown"
+        elif observed_at is not None:
             conf = confidence_from_age(observed_at, now=now, base=confidence)
+        # Never promote unknown/weaker confidence to observed on refresh.
+        _rank = {"unknown": 0, "stale": 1, "inferred": 2, "observed": 3}
+        if existing is not None and _rank.get(conf, 0) > _rank.get(existing.confidence, 0):
+            if conf == "observed" and existing.confidence != "observed":
+                conf = existing.confidence
         allowed_health = ("healthy", "degraded", "unhealthy", "unknown", "stale")
         requested_health = health if health in allowed_health else "unknown"
         # IH-04: healthy is allowed only with age-adjusted observed confidence.

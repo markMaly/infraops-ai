@@ -93,6 +93,13 @@ def _ts(value: float | None) -> float:
     return stamp
 
 
+def _optional_ts(value: float | None) -> float | None:
+    """Keep missing timestamps missing. Never fabricate ingest/now as evidence."""
+    if value is None:
+        return None
+    return _ts(value)
+
+
 @dataclass(frozen=True)
 class TwinObservation:
     """Single observation with explicit confidence class."""
@@ -101,7 +108,7 @@ class TwinObservation:
     asset_id: str
     kind: str
     confidence: TwinConfidence
-    observed_at: float = field(default_factory=time.time)
+    observed_at: float | None = None
     value: Mapping[str, Any] = field(default_factory=dict)
     source: str = "unknown"
     schema_version: str = TWIN_SCHEMA_VERSION
@@ -112,7 +119,7 @@ class TwinObservation:
         object.__setattr__(self, "asset_id", _require_nonempty("asset_id", self.asset_id))
         object.__setattr__(self, "kind", _require_nonempty("kind", self.kind))
         object.__setattr__(self, "confidence", _require_confidence(self.confidence))
-        object.__setattr__(self, "observed_at", _ts(self.observed_at))
+        object.__setattr__(self, "observed_at", _optional_ts(self.observed_at))
         object.__setattr__(self, "source", _require_nonempty("source", self.source))
         if self.schema_version != TWIN_SCHEMA_VERSION:
             raise ValueError("twin_schema_version_mismatch")
@@ -128,7 +135,7 @@ class TwinLink:
     plane: TopologyPlane
     relation: str
     confidence: TwinConfidence
-    observed_at: float = field(default_factory=time.time)
+    observed_at: float | None = None
     physical_attachment_verified: bool = False
     schema_version: str = TWIN_SCHEMA_VERSION
     attributes: Mapping[str, Any] = field(default_factory=dict)
@@ -146,7 +153,7 @@ class TwinLink:
         object.__setattr__(self, "plane", _require_plane(self.plane))
         object.__setattr__(self, "relation", _require_nonempty("relation", self.relation))
         object.__setattr__(self, "confidence", _require_confidence(self.confidence))
-        object.__setattr__(self, "observed_at", _ts(self.observed_at))
+        object.__setattr__(self, "observed_at", _optional_ts(self.observed_at))
         if self.physical_attachment_verified and self.confidence != "observed":
             raise ValueError("physical_verified_requires_observed")
         if self.physical_attachment_verified and self.plane != "physical":

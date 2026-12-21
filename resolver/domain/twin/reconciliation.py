@@ -72,7 +72,9 @@ def reconcile_observations(
         if state is None:
             continue
         conf: TwinConfidence = obs.confidence
-        if conf == "observed":
+        if obs.observed_at is None and conf in ("observed", "inferred"):
+            conf = "unknown"
+        elif conf == "observed":
             conf = confidence_from_age(obs.observed_at, now=now, base="observed")
         health = state.health
         value = dict(obs.value or {})
@@ -168,7 +170,7 @@ def physical_link_from_neighbor(
     target_asset_id: str,
     protocol: str,
     confidence: TwinConfidence,
-    observed_at: float,
+    observed_at: float | None,
     now: float | None = None,
 ) -> TwinLink:
     """Build a physical-plane link. Never sets physical_attachment_verified=True from inference.

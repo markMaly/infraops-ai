@@ -101,6 +101,7 @@ def run_scenario(
             "authority": "none",
             "admission_auto_granted": False,
             "execution_authorization": False,
+            "evidence_class": "synthetic",
         }
 
     impact = incident_impact(
@@ -208,6 +209,7 @@ def run_scenario(
         "authority": "none",
         "admission_auto_granted": False,
         "execution_authorization": False,
+        "evidence_class": "synthetic",
     }
 
 
