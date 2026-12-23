@@ -2,98 +2,130 @@
 
 Reuses existing wan_policy_brief / config drift / hidden_problem / site substrates.
 Projects typed events onto the Phase 2 SqliteEventStore (no competing bus).
-Twin/memory dependent slices report DEPENDENCY_BLOCKED via frozen ports.
+
+INT-002: Twin/Memory adapters are DI-injected. When wired with satisfied contracts
+they return evidence-based path-loss / cascade / history / RCA. When absent,
+surfaces are honest unavailable — never fabricated, never mutating.
+``path_loss_context`` remains the public E2E method name used by Integration.
 """
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from resolver.application.ports.network_intelligence import (
-    FullConfigRestorePort,
     MemoryNetworkRetrievePort,
-    MultiWanMutatePort,
+    NetworkCollectorPort,
     NetworkEventStorePort,
     TwinNetworkContextPort,
 )
 from resolver.application.use_cases.wan_policy_brief import wan_policy_brief
 from resolver.domain.contracts.events import infrastructure_event
 from resolver.domain.contracts.network_intelligence import (
-    DEPENDENCY_BLOCKED_SURFACES,
     DRIFT_PROPERTY_KINDS,
+    INTEGRATION_SURFACES,
     KNOWN_SITES,
     NETWORK_EVENT_TYPES,
     NETWORK_SCHEMA_VERSION,
+    CrossDeviceCascadeResult,
     DependencySurfaceStatus,
     DriftPropertyAdvisory,
+    DriftRecurrenceResult,
     HiddenProblemSurface,
+    HistoricalWanIncidentsResult,
+    NetworkDependencyRcaResult,
     NetworkIntelligenceSnapshot,
     NetworkLink,
     NetworkNode,
     TopologyComposeResult,
+    WanPathLossResult,
     WanPolicyAdvisory,
-    dependency_blocked_statuses,
+    unavailable_integration_statuses,
 )
+from resolver.hidden_problem_detection import detect_hidden_problems
 from resolver.mikrotik_config_drift_recovery import evaluate_config_drift
 from resolver.site_architecture import site_architecture_enrollment
 
-
-@dataclass
-class _CountingMutateProbe:
-    """Hermetic probe — records mutate attempts; never performs them."""
-
-    calls: list[Mapping[str, Any]]
-
-    def mutate_v10(self, **kwargs: Any) -> Mapping[str, Any]:
-        self.calls.append(dict(kwargs))
-        raise RuntimeError("multiwan_v10_mutate_forbidden")
+_ALLOWED_EVIDENCE = frozenset(
+    ("synthetic", "hermetic", "observed", "enrolled", "unavailable", "policy", "unknown")
+)
+_INVENTED_TRUE = frozenset(("true", "1", "yes", "y"))
 
 
-@dataclass
-class _CountingRestoreProbe:
-    """Hermetic probe — records full-config restore attempts; never performs them."""
-
-    calls: list[Mapping[str, Any]]
-
-    def restore_full_config(self, **kwargs: Any) -> Mapping[str, Any]:
-        self.calls.append(dict(kwargs))
-        raise RuntimeError("full_config_restore_forbidden")
-
-
-class BlockedTwinNetworkContext:
-    """Frozen Phase 3 twin port — always DEPENDENCY_BLOCKED."""
-
-    def path_loss_context(
-        self, *, wan_path: str, now: float | None = None
-    ) -> DependencySurfaceStatus:
-        return dependency_blocked_statuses(now=now)[0]
-
-    def cascade_wan_context(
-        self, *, origin: str, now: float | None = None
-    ) -> DependencySurfaceStatus:
-        statuses = dependency_blocked_statuses(now=now)
-        return next(s for s in statuses if s.surface == "twin_cascade_wan_context")
+def _invented_flag(value: Any) -> bool:
+    if value is True:
+        return True
+    if isinstance(value, str) and value.strip().lower() in _INVENTED_TRUE:
+        return True
+    if value in (1,):
+        return True
+    return False
 
 
-class BlockedMemoryNetworkRetrieve:
-    """Frozen Phase 4 memory port — always DEPENDENCY_BLOCKED."""
+def _collector_inventory(
+    collector: NetworkCollectorPort | None,
+) -> dict[str, Mapping[str, Any]]:
+    """Independent collector inventory. Never treat collect(target=caller) as proof."""
+    if collector is None:
+        return {}
+    listing = getattr(collector, "list_observed", None)
+    if not callable(listing):
+        return {}
+    try:
+        rows = listing()
+    except Exception:
+        return {}
+    inventory: dict[str, Mapping[str, Any]] = {}
+    for row in rows or ():
+        if not isinstance(row, Mapping):
+            continue
+        ident = str(row.get("identity") or row.get("id") or "").strip()
+        if not ident:
+            continue
+        if row.get("invented_data") is True:
+            continue
+        if row.get("evidence") is not True and row.get("attested") is not True:
+            continue
+        inventory[ident] = row
+    return inventory
 
-    def drift_recurrence(
-        self, *, device: str, property_id: str, now: float | None = None
-    ) -> DependencySurfaceStatus:
-        statuses = dependency_blocked_statuses(now=now)
-        return next(s for s in statuses if s.surface == "memory_drift_recurrence")
 
-    def wan_incident_history(
-        self, *, fingerprint: str, now: float | None = None
-    ) -> DependencySurfaceStatus:
-        statuses = dependency_blocked_statuses(now=now)
-        return next(s for s in statuses if s.surface == "memory_wan_incident_retrieve")
+def _collector_attestation(
+    inventory: Mapping[str, Mapping[str, Any]], identity: str
+) -> str | None:
+    """Admit only identities the collector independently listed."""
+    row = inventory.get(str(identity))
+    if row is None:
+        return None
+    observed_id = str(row.get("identity") or row.get("id") or "").strip()
+    if observed_id != str(identity):
+        return None
+    if row.get("enrolled") is True:
+        return "enrolled"
+    status = str(row.get("status") or "observed").lower()
+    if status in {"unavailable", "missing", "unknown"}:
+        return None
+    return "observed"
+
+
+_CALLER_EVIDENCE = frozenset(("synthetic", "hermetic", "unavailable", "policy", "unknown"))
+
+
+def _require_project_evidence_class(raw: Any, payload: Mapping[str, Any] | None) -> str:
+    value = str(raw or "hermetic")
+    if value not in _ALLOWED_EVIDENCE:
+        raise ValueError("evidence_class_invalid")
+    # Caller-asserted observed/enrolled is never promoted, even with fake evidence_ids.
+    if value in {"observed", "enrolled"}:
+        raise ValueError("caller_asserted_observed_forbidden")
+    if value not in _CALLER_EVIDENCE:
+        raise ValueError("evidence_class_invalid")
+    _ = payload
+    return value
 
 
 class NetworkIntelligenceService:
-    """Application service for Phase 5 READY network slices."""
+    """Application service for Phase 5 network slices + INT-002 integration."""
 
     def __init__(
         self,
@@ -101,27 +133,13 @@ class NetworkIntelligenceService:
         event_store: NetworkEventStorePort | None = None,
         twin: TwinNetworkContextPort | None = None,
         memory: MemoryNetworkRetrievePort | None = None,
-        multiwan_mutate: MultiWanMutatePort | None = None,
-        full_config_restore: FullConfigRestorePort | None = None,
+        collector: NetworkCollectorPort | None = None,
     ) -> None:
         self._store = event_store
-        self._twin = twin or BlockedTwinNetworkContext()
-        self._memory = memory or BlockedMemoryNetworkRetrieve()
-        self._multiwan = multiwan_mutate
-        self._restore = full_config_restore
+        self._twin = twin
+        self._memory = memory
+        self._collector = collector
         self._projected = 0
-
-    def path_loss_context(
-        self, *, wan_path: str, now: float | None = None
-    ) -> DependencySurfaceStatus:
-        """Public twin path-loss surface — no private-member coupling for callers."""
-        return self._twin.path_loss_context(wan_path=wan_path, now=now)
-
-    def cascade_wan_context(
-        self, *, origin: str, now: float | None = None
-    ) -> DependencySurfaceStatus:
-        """Public twin cascade surface — delegates to injected TwinNetworkContextPort."""
-        return self._twin.cascade_wan_context(origin=origin, now=now)
 
     def compose_topology(
         self,
@@ -185,20 +203,24 @@ class NetworkIntelligenceService:
             )
 
         nodes: list[NetworkNode] = []
-        links: list[NetworkLink] = []
+        pending_links: list[tuple[str, str, str, str, str]] = []
+        inventory = _collector_inventory(self._collector)
         for row in observations:
             if not isinstance(row, Mapping):
                 continue
-            if row.get("invented_data") is True:
-                # Invent-refuse: skip fabricated rows entirely.
+            if _invented_flag(row.get("invented_data")):
+                # Invent-refuse: skip fabricated rows, including string "true".
                 continue
             identity = row.get("identity") or row.get("device_id") or row.get("id")
             if not identity:
                 continue
+            evidence = _collector_attestation(inventory, str(identity))
+            if evidence is None:
+                # Caller-named identities are not observed merely because collect() echoes evidence=True.
+                continue
             status = str(row.get("status") or "unknown").lower()
-            evidence = "unavailable" if status in {"unavailable", "missing", "unknown"} else "observed"
-            if row.get("enrolled") is True:
-                evidence = "enrolled"
+            if status in {"unavailable", "missing", "unknown"}:
+                evidence = "unavailable"
             site_id = row.get("site_id")
             if site_id is not None:
                 site_id = str(site_id).strip().lower()
@@ -222,19 +244,35 @@ class NetworkIntelligenceService:
             src = row.get("link_source")
             dst = row.get("link_target")
             if src and dst and src != dst:
-                try:
-                    links.append(
-                        NetworkLink(
-                            source=str(src),
-                            target=str(dst),
-                            link_type=str(row.get("link_type") or "unknown"),
-                            status=str(row.get("link_status") or "unknown"),
-                            evidence_class=evidence,  # type: ignore[arg-type]
-                            invented_data=False,
-                        )
+                pending_links.append(
+                    (
+                        str(src),
+                        str(dst),
+                        str(row.get("link_type") or "unknown"),
+                        str(row.get("link_status") or "unknown"),
+                        evidence,
                     )
-                except ValueError:
-                    continue
+                )
+
+        observed_ids = {n.identity for n in nodes}
+        links: list[NetworkLink] = []
+        for src, dst, link_type, link_status, evidence in pending_links:
+            if src not in observed_ids or dst not in observed_ids:
+                # Dangling endpoints are refused — never invent the missing node.
+                continue
+            try:
+                links.append(
+                    NetworkLink(
+                        source=src,
+                        target=dst,
+                        link_type=link_type,
+                        status=link_status,
+                        evidence_class=evidence,  # type: ignore[arg-type]
+                        invented_data=False,
+                    )
+                )
+            except ValueError:
+                continue
 
         if missing and not nodes:
             status = "unavailable"
@@ -258,12 +296,24 @@ class NetworkIntelligenceService:
             reason=reason,
             observed_at=stamp,
         )
+        node_ids = tuple(sorted(n.identity for n in result.nodes))
+        link_ids = tuple(sorted(f"{lnk.source}->{lnk.target}" for lnk in result.links))
+        attested = any(n.evidence_class in {"observed", "enrolled"} for n in result.nodes)
+        compose_evidence = (
+            "unavailable"
+            if status == "unavailable"
+            else "observed"
+            if attested and any(n.evidence_class == "observed" for n in result.nodes)
+            else "enrolled"
+            if attested
+            else "unknown"
+        )
         self._project_event(
             type="network.topology_compose",
             source="network_intelligence",
             subject="topology",
             observed_at=stamp,
-            evidence_class="unavailable" if status == "unavailable" else "observed",
+            evidence_class=compose_evidence,
             payload={
                 "status": result.status,
                 "site_count": len(result.sites),
@@ -272,7 +322,20 @@ class NetworkIntelligenceService:
                 "missing_sites": list(result.missing_sites),
                 "invented_data": False,
                 "authority": "none",
+                "observed": compose_evidence == "observed",
+                "collector_attested": attested,
+                "evidence_ids": list(node_ids),
             },
+            idempotency_key=(
+                "network.topology_compose:"
+                + ",".join(result.sites)
+                + ":"
+                + ",".join(node_ids)
+                + ":"
+                + ",".join(link_ids)
+                + ":"
+                + result.status
+            ),
         )
         return result
 
@@ -288,10 +351,6 @@ class NetworkIntelligenceService:
     ) -> WanPolicyAdvisory:
         """JI-06 — consume wan_policy_brief; never invoke Multi-WAN V10 mutate."""
         stamp = time.time() if now is None else float(now)
-        if self._multiwan is not None:
-            # Hermetic gate: any call proves a safety violation in tests.
-            # Production path leaves _multiwan as None and never mutates.
-            pass
 
         raw = wan_policy_brief(
             probes=probes,
@@ -324,7 +383,7 @@ class NetworkIntelligenceService:
             source="network_intelligence",
             subject=str(advisory.active_wan or advisory.preferred_wan or "wan"),
             observed_at=stamp,
-            evidence_class="hermetic" if advisory.invented_data else "observed",
+            evidence_class="hermetic" if advisory.invented_data else "policy",
             payload={
                 "feature": "JI-06",
                 "overwrites_multiwan_v10": False,
@@ -334,11 +393,6 @@ class NetworkIntelligenceService:
             },
         )
         return advisory
-
-    def assert_no_multiwan_mutate(self) -> None:
-        """Hermetic helper — raise if a mutate probe was invoked."""
-        if isinstance(self._multiwan, _CountingMutateProbe) and self._multiwan.calls:
-            raise AssertionError("multiwan_v10_mutate_invoked")
 
     def drift_advisories(
         self,
@@ -350,9 +404,6 @@ class NetworkIntelligenceService:
     ) -> tuple[DriftPropertyAdvisory, ...]:
         """JI-07 — property-level advisories only; never full-config restore."""
         stamp = time.time() if now is None else float(now)
-        if self._restore is not None:
-            # Presence of restore port is for hermetic assertion only.
-            pass
 
         evaluated = evaluate_config_drift(list(enrollment), dict(observed), dict(approved))
         if evaluated.get("full_config_overwrite") is True:
@@ -407,7 +458,7 @@ class NetworkIntelligenceService:
                 source="network_intelligence",
                 subject=f"{adv.device}:{adv.property_id}",
                 observed_at=stamp,
-                evidence_class="observed",
+                evidence_class="policy",
                 payload={
                     "feature": "JI-07",
                     "kind": adv.kind,
@@ -420,9 +471,126 @@ class NetworkIntelligenceService:
             )
         return tuple(advisories)
 
-    def assert_no_full_config_restore(self) -> None:
-        if isinstance(self._restore, _CountingRestoreProbe) and self._restore.calls:
-            raise AssertionError("full_config_restore_invoked")
+    # --- INT-002: Twin + Memory integration (mutations remain disabled) ---
+
+    def wan_path_loss(
+        self, *, wan_path: str, now: float | None = None
+    ) -> WanPathLossResult:
+        stamp = time.time() if now is None else float(now)
+        if self._twin is None:
+            return WanPathLossResult(
+                wan_path=wan_path,
+                origin_asset_id=None,
+                affected_asset_ids=(),
+                cascading_depth=0,
+                risk="unknown",
+                readiness="unavailable",
+                reason="twin_adapter_not_wired",
+                observed_at=stamp,
+            )
+        result = self._twin.path_loss_context(wan_path=wan_path, now=stamp)
+        if result.physical_writes or result.execution_authorization:
+            raise RuntimeError("path_loss_claimed_mutation")
+        return result
+
+    def path_loss_context(
+        self, *, wan_path: str, now: float | None = None
+    ) -> WanPathLossResult:
+        """Public E2E/Integration alias — same contract as ``wan_path_loss``."""
+        return self.wan_path_loss(wan_path=wan_path, now=now)
+
+    def cross_device_cascade(
+        self, *, origin: str, now: float | None = None
+    ) -> CrossDeviceCascadeResult:
+        stamp = time.time() if now is None else float(now)
+        if self._twin is None:
+            return CrossDeviceCascadeResult(
+                origin=origin,
+                origin_asset_id=None,
+                affected_asset_ids=(),
+                cascading_depth=0,
+                risk="unknown",
+                readiness="unavailable",
+                reason="twin_adapter_not_wired",
+                observed_at=stamp,
+            )
+        result = self._twin.cascade_wan_context(origin=origin, now=stamp)
+        if result.physical_writes or result.execution_authorization:
+            raise RuntimeError("cascade_claimed_mutation")
+        return result
+
+    def cascade_wan_context(
+        self, *, origin: str, now: float | None = None
+    ) -> CrossDeviceCascadeResult:
+        """Public Integration alias — same contract as ``cross_device_cascade``."""
+        return self.cross_device_cascade(origin=origin, now=now)
+
+    def historical_wan_incidents(
+        self, *, fingerprint: str, now: float | None = None
+    ) -> HistoricalWanIncidentsResult:
+        stamp = time.time() if now is None else float(now)
+        if self._memory is None:
+            return HistoricalWanIncidentsResult(
+                fingerprint=fingerprint,
+                incidents=(),
+                readiness="unavailable",
+                reason="memory_adapter_not_wired",
+                observed_at=stamp,
+            )
+        result = self._memory.wan_incident_history(fingerprint=fingerprint, now=stamp)
+        if result.invented_data or result.execution_authorization:
+            raise RuntimeError("wan_history_claimed_invent_or_exec")
+        return result
+
+    def config_drift_recurrence(
+        self, *, device: str, property_id: str, now: float | None = None
+    ) -> DriftRecurrenceResult:
+        stamp = time.time() if now is None else float(now)
+        if self._memory is None:
+            return DriftRecurrenceResult(
+                device=device,
+                property_id=property_id,
+                occurrences=(),
+                support_count=0,
+                readiness="unavailable",
+                reason="memory_adapter_not_wired",
+                observed_at=stamp,
+            )
+        result = self._memory.drift_recurrence(
+            device=device, property_id=property_id, now=stamp
+        )
+        if result.invented_data or result.execution_authorization:
+            raise RuntimeError("drift_recurrence_claimed_invent_or_exec")
+        return result
+
+    def network_dependency_rca(
+        self,
+        *,
+        incident_id: str,
+        symptom_asset_ids: Sequence[str],
+        unhealthy_asset_ids: Sequence[str] | None = None,
+        now: float | None = None,
+    ) -> NetworkDependencyRcaResult:
+        stamp = time.time() if now is None else float(now)
+        symptoms = tuple(str(s) for s in symptom_asset_ids if str(s).strip())
+        if self._twin is None:
+            return NetworkDependencyRcaResult(
+                incident_id=incident_id,
+                symptom_asset_ids=symptoms,
+                hypotheses=(),
+                readiness="unavailable",
+                reason="twin_adapter_not_wired",
+                observed_at=stamp,
+            )
+        result = self._twin.network_dependency_rca(
+            incident_id=incident_id,
+            symptom_asset_ids=symptoms,
+            unhealthy_asset_ids=unhealthy_asset_ids,
+            now=stamp,
+        )
+        if result.physical_writes or result.execution_authorization or result.invented_data:
+            raise RuntimeError("network_rca_claimed_mutation_or_invent")
+        return result
 
     def hidden_problems(
         self,
@@ -430,67 +598,100 @@ class NetworkIntelligenceService:
         grafana_available: bool | None,
         collector_available: bool | None = None,
         snapshot: Mapping[str, Any] | None = None,
+        enrollment: Sequence[Mapping[str, Any]] | None = None,
+        observations: Mapping[str, Any] | None = None,
+        existing_alert_rules: Sequence[str] | None = None,
         now: float | None = None,
     ) -> HiddenProblemSurface:
-        """JI-08 — Grafana/collector unavailable → explicit unavailable, not healthy zeros."""
+        """JI-08 — Grafana/collector unavailable or unknown → not healthy zeros."""
         stamp = time.time() if now is None else float(now)
+        grafana_flag = grafana_available if type(grafana_available) is bool else None
+        collector_flag = collector_available if type(collector_available) is bool else None
 
-        if grafana_available is False:
+        if grafana_flag is not True:
+            reason = (
+                "grafana_unavailable"
+                if grafana_flag is False
+                else "grafana_availability_unknown"
+            )
             surface = HiddenProblemSurface(
                 status="grafana_unavailable",
                 problems=(),
                 missing_monitoring_proposals=(),
-                grafana_available=False,
-                collector_available=collector_available,
+                grafana_available=grafana_flag,
+                collector_available=collector_flag,
                 fabricated=False,
                 observed_at=stamp,
-                reason="grafana_unavailable",
+                reason=reason,
             )
-        elif collector_available is False:
+        elif collector_flag is not True:
+            reason = (
+                "collector_unavailable"
+                if collector_flag is False
+                else "collector_availability_unknown"
+            )
             surface = HiddenProblemSurface(
                 status="collector_unavailable",
                 problems=(),
                 missing_monitoring_proposals=(),
-                grafana_available=grafana_available,
-                collector_available=False,
+                grafana_available=True,
+                collector_available=collector_flag,
                 fabricated=False,
                 observed_at=stamp,
-                reason="collector_unavailable",
-            )
-        elif snapshot is None:
-            surface = HiddenProblemSurface(
-                status="unavailable",
-                problems=(),
-                missing_monitoring_proposals=(),
-                grafana_available=grafana_available,
-                collector_available=collector_available,
-                fabricated=False,
-                observed_at=stamp,
-                reason="snapshot_unavailable",
+                reason=reason,
             )
         else:
-            if snapshot.get("fabricated") is True:
-                raise ValueError("fabricated_hidden_problems_forbidden")
-            problems = tuple(snapshot.get("problems") or ())
-            proposals = tuple(snapshot.get("missing_monitoring_proposals") or ())
-            status = str(snapshot.get("status") or "ok")
-            surface = HiddenProblemSurface(
-                status=status,
-                problems=problems,  # type: ignore[arg-type]
-                missing_monitoring_proposals=proposals,  # type: ignore[arg-type]
-                grafana_available=grafana_available,
-                collector_available=collector_available,
-                fabricated=False,
-                observed_at=stamp,
-                reason=str(snapshot.get("reason") or ""),
-            )
+            hunter_snapshot = snapshot
+            if enrollment is not None and observations is not None:
+                hunted = detect_hidden_problems(
+                    list(enrollment),
+                    dict(observations),
+                    list(existing_alert_rules or ()),
+                )
+                hunter_snapshot = {
+                    "status": "ok" if not hunted.get("problems") else "problems",
+                    "problems": hunted.get("problems") or [],
+                    "missing_monitoring_proposals": hunted.get("missing_monitoring_proposals")
+                    or [],
+                    "fabricated": False,
+                    "reason": "hunter",
+                }
+            if hunter_snapshot is None:
+                surface = HiddenProblemSurface(
+                    status="unavailable",
+                    problems=(),
+                    missing_monitoring_proposals=(),
+                    grafana_available=True,
+                    collector_available=True,
+                    fabricated=False,
+                    observed_at=stamp,
+                    reason="snapshot_unavailable",
+                )
+            else:
+                if hunter_snapshot.get("fabricated") is True:
+                    raise ValueError("fabricated_hidden_problems_forbidden")
+                problems = tuple(hunter_snapshot.get("problems") or ())
+                proposals = tuple(hunter_snapshot.get("missing_monitoring_proposals") or ())
+                status = str(hunter_snapshot.get("status") or "ok")
+                if status == "ok" and problems:
+                    status = "problems"
+                surface = HiddenProblemSurface(
+                    status=status,
+                    problems=problems,  # type: ignore[arg-type]
+                    missing_monitoring_proposals=proposals,  # type: ignore[arg-type]
+                    grafana_available=True,
+                    collector_available=True,
+                    fabricated=False,
+                    observed_at=stamp,
+                    reason=str(hunter_snapshot.get("reason") or ""),
+                )
 
         self._project_event(
             type="hidden.problem_snapshot",
             source="network_intelligence",
             subject="hidden_problems",
             observed_at=stamp,
-            evidence_class="unavailable" if surface.status.endswith("unavailable") else "observed",
+            evidence_class="unavailable" if surface.status.endswith("unavailable") else "unknown",
             payload={
                 "feature": "JI-08",
                 "status": surface.status,
@@ -504,24 +705,18 @@ class NetworkIntelligenceService:
         return surface
 
     def dependency_surfaces(self, *, now: float | None = None) -> tuple[DependencySurfaceStatus, ...]:
-        """Honest BLOCKED markers + live twin/memory port probes."""
+        """Evidence-driven integration readiness (ready/partial/unavailable)."""
         stamp = time.time() if now is None else float(now)
-        base = list(dependency_blocked_statuses(now=stamp))
-        # Contract tests: ports must agree with DEPENDENCY_BLOCKED_SURFACES.
-        twin_path = self._twin.path_loss_context(wan_path="starlink", now=stamp)
-        twin_cascade = self._twin.cascade_wan_context(origin="ccr2004", now=stamp)
-        mem_drift = self._memory.drift_recurrence(device="ccr2004", property_id="dns", now=stamp)
-        mem_wan = self._memory.wan_incident_history(fingerprint="fp-wan", now=stamp)
-        probed = {
-            twin_path.surface: twin_path,
-            twin_cascade.surface: twin_cascade,
-            mem_drift.surface: mem_drift,
-            mem_wan.surface: mem_wan,
+        by_surface: dict[str, DependencySurfaceStatus] = {
+            row.surface: row for row in unavailable_integration_statuses(now=stamp)
         }
-        out: list[DependencySurfaceStatus] = []
-        for surface in DEPENDENCY_BLOCKED_SURFACES:
-            out.append(probed.get(surface) or next(s for s in base if s.surface == surface))
-        return tuple(out)
+        if self._twin is not None:
+            for row in self._twin.surface_status(now=stamp):
+                by_surface[row.surface] = row
+        if self._memory is not None:
+            for row in self._memory.surface_status(now=stamp):
+                by_surface[row.surface] = row
+        return tuple(by_surface[s] for s in INTEGRATION_SURFACES if s in by_surface)
 
     def project_and_rebuild(
         self,
@@ -541,24 +736,36 @@ class NetworkIntelligenceService:
             }
         stamp = time.time() if now is None else float(now)
         appended = 0
+        rejected = 0
         for raw in events:
             etype = str(raw.get("type") or "")
             if etype not in NETWORK_EVENT_TYPES:
+                continue
+            payload = dict(raw.get("payload") or {})
+            try:
+                evidence_class = _require_project_evidence_class(
+                    raw.get("evidence_class") or "hermetic", payload
+                )
+            except ValueError:
+                # Fail closed: invalid or caller-asserted observed claims are not stored.
+                rejected += 1
                 continue
             event = infrastructure_event(
                 type=etype,
                 source=str(raw.get("source") or "network_intelligence"),
                 subject=str(raw.get("subject") or "network"),
                 observed_at=float(raw.get("observed_at") or stamp),
-                evidence_class=raw.get("evidence_class") or "hermetic",  # type: ignore[arg-type]
+                evidence_class=evidence_class,  # type: ignore[arg-type]
                 authority="none",
-                payload=dict(raw.get("payload") or {}),
+                payload=payload,
                 idempotency_key=raw.get("idempotency_key"),
             )
             result = self._store.append(event)
-            if result.get("appended") or result.get("status") in {"appended", "duplicate"}:
+            if result.get("appended"):
                 appended += 1
                 self._projected += 1
+            elif result.get("status") == "duplicate":
+                appended += 1
 
         rebuilt = 0
         for event in self._store.iter_since(sequence=0):
@@ -570,9 +777,11 @@ class NetworkIntelligenceService:
                 rebuilt += 1
 
         return {
-            "ok": True,
+            "ok": rejected == 0,
             "appended": appended,
+            "rejected": rejected,
             "rebuilt": rebuilt,
+            "reason": "" if rejected == 0 else "evidence_rejected",
             "authority": "none",
             "execution_authorization": False,
             "physical_writes": False,
@@ -635,11 +844,17 @@ class NetworkIntelligenceService:
         observed_at: float,
         evidence_class: str,
         payload: Mapping[str, Any],
+        idempotency_key: str | None = None,
     ) -> None:
         if self._store is None:
             return
         if type not in NETWORK_EVENT_TYPES:
             raise ValueError("network_event_type_unsupported")
+        if evidence_class not in _ALLOWED_EVIDENCE:
+            raise ValueError("evidence_class_invalid")
+        if evidence_class in {"observed", "enrolled"} and payload.get("collector_attested") is not True:
+            # Never promote unknown / caller-asserted evidence to observed.
+            evidence_class = "unknown"
         event = infrastructure_event(
             type=type,
             source=source,
@@ -648,20 +863,11 @@ class NetworkIntelligenceService:
             evidence_class=evidence_class,  # type: ignore[arg-type]
             authority="none",
             payload=dict(payload),
+            idempotency_key=idempotency_key,
         )
-        self._store.append(event)
-        self._projected += 1
-
-
-def attach_hermetic_safety_probes(
-    service: NetworkIntelligenceService,
-) -> tuple[_CountingMutateProbe, _CountingRestoreProbe]:
-    """Wire counting probes for hermetic tests — never used in production wiring."""
-    mutate = _CountingMutateProbe(calls=[])
-    restore = _CountingRestoreProbe(calls=[])
-    service._multiwan = mutate
-    service._restore = restore
-    return mutate, restore
+        result = self._store.append(event)
+        if result.get("appended"):
+            self._projected += 1
 
 
 def network_feature_honesty() -> Mapping[str, str]:
@@ -673,15 +879,19 @@ def network_feature_honesty() -> Mapping[str, str]:
         "topology_invent_refuse": "IMPLEMENTED BUT NOT VERIFIED",
         "eda_network_projection": "IMPLEMENTED BUT NOT VERIFIED",
         "authority_fail_closed": "IMPLEMENTED BUT NOT VERIFIED",
-        "twin_path_loss_sim": "BLOCKED",
-        "twin_cascade_wan_context": "BLOCKED",
-        "memory_drift_recurrence": "BLOCKED",
-        "memory_wan_incident_retrieve": "BLOCKED",
+        "twin_path_loss_sim": "IMPLEMENTED BUT NOT VERIFIED",
+        "twin_cascade_wan_context": "IMPLEMENTED BUT NOT VERIFIED",
+        "memory_drift_recurrence": "IMPLEMENTED BUT NOT VERIFIED",
+        "memory_wan_incident_retrieve": "IMPLEMENTED BUT NOT VERIFIED",
+        "network_dependency_rca": "IMPLEMENTED BUT NOT VERIFIED",
+        "int002_network_twin_memory": "IMPLEMENTED BUT NOT VERIFIED",
         "phase5_overall": "PARTIAL",
         "physical_execution": "DISABLED",
+        "network_mutations": "DISABLED",
         "multiwan_v10_overwrite": "FORBIDDEN",
         "full_config_overwrite": "FORBIDDEN",
-        "depends_on_phase3_twin": "PARTIAL (path-loss/cascade only)",
-        "depends_on_phase4_memory": "PARTIAL (recurrence retrieve only)",
+        "depends_on_phase3_twin": "YES (TwinDependencyGraph + optional registry)",
+        "depends_on_phase4_memory": "YES (SqliteMemoryStore list_by_fingerprint)",
+        "runtime_wiring": "bootstrap wire_network_intelligence; unwired → unavailable",
         "base_branch": "main@b7e39a5d",
     }

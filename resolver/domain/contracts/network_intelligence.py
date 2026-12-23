@@ -5,7 +5,8 @@ hidden-problem honesty. Authority is always ``none``. Never Multi-WAN V10
 overwrite, never full-config restore, never invent devices.
 
 Twin path-loss / cascade-context and memory recurrence retrieve are typed
-ports that report DEPENDENCY_BLOCKED until Phase 3 / Phase 4 exit PASS.
+ports. When Phase 3 Twin / Phase 4 Memory contracts are wired they return
+evidence-based results; otherwise they report honest unavailable.
 """
 from __future__ import annotations
 
@@ -68,11 +69,19 @@ NETWORK_EVENT_TYPES = frozenset(
     )
 )
 
+# INT-002 integration surfaces — readiness is evidence-driven at runtime
+# (ready | partial | unavailable), never unconditionally blocked forever.
+INTEGRATION_SURFACES: tuple[str, ...] = (
+    "twin_path_loss_sim",
+    "twin_cascade_wan_context",
+    "memory_drift_recurrence",
+    "memory_wan_incident_retrieve",
+    "network_dependency_rca",
+)
+
+# Back-compat alias — callers that still treat these as blocked gates.
 DEPENDENCY_BLOCKED_SURFACES: Mapping[str, DependencyReadiness] = {
-    "twin_path_loss_sim": "blocked",
-    "twin_cascade_wan_context": "blocked",
-    "memory_drift_recurrence": "blocked",
-    "memory_wan_incident_retrieve": "blocked",
+    surface: "unavailable" for surface in INTEGRATION_SURFACES
 }
 
 
@@ -313,10 +322,19 @@ class HiddenProblemSurface:
         object.__setattr__(self, "status", status)
         if self.fabricated:
             raise ValueError("fabricated_hidden_problems_forbidden")
-        # Honesty: unavailable collectors must not look like healthy empty.
+        if self.grafana_available is not None and type(self.grafana_available) is not bool:
+            raise ValueError("grafana_available_invalid")
+        if self.collector_available is not None and type(self.collector_available) is not bool:
+            raise ValueError("collector_available_invalid")
+        # Honesty: unavailable / unknown collectors must not look like healthy empty.
         if status in {"unavailable", "grafana_unavailable", "collector_unavailable"}:
             if self.problems:
                 raise ValueError("unavailable_must_not_carry_problems")
+        if status == "ok":
+            if self.grafana_available is not True:
+                raise ValueError("hidden_ok_requires_grafana_available")
+            if self.collector_available is not True:
+                raise ValueError("hidden_ok_requires_collector_available")
         object.__setattr__(self, "observed_at", _ts(self.observed_at))
         _forbid_physical(
             authority=self.authority,
@@ -382,38 +400,200 @@ class NetworkIntelligenceSnapshot:
             raise ValueError("schema_version_mismatch")
 
 
-def dependency_blocked_statuses(now: float | None = None) -> tuple[DependencySurfaceStatus, ...]:
-    """Return honest BLOCKED markers for twin/memory-gated Phase 5 slices."""
-    stamp = _ts(now)
-    rows: list[DependencySurfaceStatus] = []
-    reasons = {
-        "twin_path_loss_sim": (
-            "Phase 3 digital-twin exit PASS required for WAN path-loss sims; "
-            "typed port frozen — no fabricated path-loss."
-        ),
-        "twin_cascade_wan_context": (
-            "Phase 3 digital-twin exit PASS required for cascade/WAN context; "
-            "typed port frozen — simulation_only until twin accept."
-        ),
-        "memory_drift_recurrence": (
-            "Phase 4 AI Memory exit PASS required for drift recurrence retrieve; "
-            "typed port frozen — no fabricated predictions."
-        ),
-        "memory_wan_incident_retrieve": (
-            "Phase 4 AI Memory exit PASS required for WAN incident memory retrieve; "
-            "typed port frozen — no fabricated history."
-        ),
-    }
-    for surface, readiness in DEPENDENCY_BLOCKED_SURFACES.items():
-        rows.append(
-            DependencySurfaceStatus(
-                surface=surface,
-                readiness=readiness,
-                reason=reasons[surface],
-                observed_at=stamp,
-            )
+@dataclass(frozen=True)
+class WanPathLossResult:
+    """WAN path-loss simulation context — simulation_only, never mutates Multi-WAN."""
+
+    wan_path: str
+    origin_asset_id: str | None
+    affected_asset_ids: tuple[str, ...]
+    cascading_depth: int
+    risk: str
+    readiness: DependencyReadiness
+    reason: str = ""
+    confidence: str = "unknown"
+    evidence_ids: tuple[str, ...] = ()
+    observed_path: str = ""
+    simulation_only: bool = True
+    physical_writes: bool = False
+    authority: Authority = "none"
+    execution_authorization: bool = False
+    observed_at: float = field(default_factory=time.time)
+    schema_version: str = NETWORK_SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "wan_path", _require_nonempty("wan_path", self.wan_path, max_len=128))
+        if self.readiness not in _DEP:
+            raise ValueError("dependency_readiness_invalid")
+        if self.physical_writes or self.execution_authorization:
+            raise ValueError("path_loss_mutate_forbidden")
+        if not self.simulation_only:
+            raise ValueError("path_loss_must_be_simulation_only")
+        if self.authority != "none":
+            raise ValueError("network_authority_must_be_none")
+        object.__setattr__(self, "evidence_ids", tuple(str(x) for x in self.evidence_ids if str(x).strip()))
+        object.__setattr__(self, "observed_path", str(self.observed_path or "").strip())
+        object.__setattr__(self, "observed_at", _ts(self.observed_at))
+        if type(self.cascading_depth) is not int or self.cascading_depth < 0:
+            raise ValueError("cascading_depth_invalid")
+        if self.schema_version != NETWORK_SCHEMA_VERSION:
+            raise ValueError("schema_version_mismatch")
+
+
+@dataclass(frozen=True)
+class CrossDeviceCascadeResult:
+    """Cross-device cascade from an origin — advisory blast context only."""
+
+    origin: str
+    origin_asset_id: str | None
+    affected_asset_ids: tuple[str, ...]
+    cascading_depth: int
+    risk: str
+    readiness: DependencyReadiness
+    reason: str = ""
+    confidence: str = "unknown"
+    evidence_ids: tuple[str, ...] = ()
+    observed_path: str = ""
+    simulation_only: bool = True
+    physical_writes: bool = False
+    authority: Authority = "none"
+    execution_authorization: bool = False
+    observed_at: float = field(default_factory=time.time)
+    schema_version: str = NETWORK_SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "origin", _require_nonempty("origin", self.origin, max_len=128))
+        if self.readiness not in _DEP:
+            raise ValueError("dependency_readiness_invalid")
+        if self.physical_writes or self.execution_authorization or not self.simulation_only:
+            raise ValueError("cascade_mutate_forbidden")
+        object.__setattr__(self, "evidence_ids", tuple(str(x) for x in self.evidence_ids if str(x).strip()))
+        object.__setattr__(self, "observed_path", str(self.observed_path or "").strip())
+        if self.authority != "none":
+            raise ValueError("network_authority_must_be_none")
+        object.__setattr__(self, "observed_at", _ts(self.observed_at))
+        if type(self.cascading_depth) is not int or self.cascading_depth < 0:
+            raise ValueError("cascading_depth_invalid")
+        if self.schema_version != NETWORK_SCHEMA_VERSION:
+            raise ValueError("schema_version_mismatch")
+
+
+@dataclass(frozen=True)
+class HistoricalWanIncidentsResult:
+    """Historical WAN incident retrieve — evidence-gated, never fabricated."""
+
+    fingerprint: str
+    incidents: tuple[Mapping[str, Any], ...]
+    readiness: DependencyReadiness
+    reason: str = ""
+    invented_data: bool = False
+    authority: Authority = "none"
+    execution_authorization: bool = False
+    observed_at: float = field(default_factory=time.time)
+    schema_version: str = NETWORK_SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "fingerprint", _require_nonempty("fingerprint", self.fingerprint, max_len=256)
         )
-    return tuple(rows)
+        if self.readiness not in _DEP:
+            raise ValueError("dependency_readiness_invalid")
+        if self.invented_data:
+            raise ValueError("invented_wan_history_forbidden")
+        if self.authority != "none" or self.execution_authorization:
+            raise ValueError("wan_history_authority_forbidden")
+        object.__setattr__(self, "observed_at", _ts(self.observed_at))
+        if self.schema_version != NETWORK_SCHEMA_VERSION:
+            raise ValueError("schema_version_mismatch")
+
+
+@dataclass(frozen=True)
+class DriftRecurrenceResult:
+    """Config drift recurrence from memory — evidence-gated."""
+
+    device: str
+    property_id: str
+    occurrences: tuple[Mapping[str, Any], ...]
+    support_count: int
+    readiness: DependencyReadiness
+    reason: str = ""
+    invented_data: bool = False
+    authority: Authority = "none"
+    execution_authorization: bool = False
+    observed_at: float = field(default_factory=time.time)
+    schema_version: str = NETWORK_SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "device", _require_id("device", self.device))
+        object.__setattr__(self, "property_id", _require_id("property_id", self.property_id))
+        if self.readiness not in _DEP:
+            raise ValueError("dependency_readiness_invalid")
+        if type(self.support_count) is not int or self.support_count < 0:
+            raise ValueError("support_count_invalid")
+        if self.invented_data:
+            raise ValueError("invented_drift_recurrence_forbidden")
+        if self.authority != "none" or self.execution_authorization:
+            raise ValueError("drift_recurrence_authority_forbidden")
+        object.__setattr__(self, "observed_at", _ts(self.observed_at))
+        if self.schema_version != NETWORK_SCHEMA_VERSION:
+            raise ValueError("schema_version_mismatch")
+
+
+@dataclass(frozen=True)
+class NetworkDependencyRcaResult:
+    """Network dependency-aware RCA hypotheses — advisory only."""
+
+    incident_id: str
+    symptom_asset_ids: tuple[str, ...]
+    hypotheses: tuple[Mapping[str, Any], ...]
+    readiness: DependencyReadiness
+    reason: str = ""
+    invented_data: bool = False
+    authority: Authority = "none"
+    execution_authorization: bool = False
+    physical_writes: bool = False
+    observed_at: float = field(default_factory=time.time)
+    schema_version: str = NETWORK_SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "incident_id", _require_nonempty("incident_id", self.incident_id, max_len=128)
+        )
+        if self.readiness not in _DEP:
+            raise ValueError("dependency_readiness_invalid")
+        if self.invented_data or self.physical_writes or self.execution_authorization:
+            raise ValueError("network_rca_mutate_or_invent_forbidden")
+        if self.authority != "none":
+            raise ValueError("network_authority_must_be_none")
+        object.__setattr__(self, "observed_at", _ts(self.observed_at))
+        if self.schema_version != NETWORK_SCHEMA_VERSION:
+            raise ValueError("schema_version_mismatch")
+
+
+def unavailable_integration_statuses(
+    now: float | None = None,
+    *,
+    reason: str = "twin_or_memory_contracts_unavailable",
+) -> tuple[DependencySurfaceStatus, ...]:
+    """Honest unavailable markers when integration deps are not wired."""
+    stamp = _ts(now)
+    return tuple(
+        DependencySurfaceStatus(
+            surface=surface,
+            readiness="unavailable",
+            reason=reason,
+            observed_at=stamp,
+        )
+        for surface in INTEGRATION_SURFACES
+    )
+
+
+def dependency_blocked_statuses(now: float | None = None) -> tuple[DependencySurfaceStatus, ...]:
+    """Back-compat — now emits unavailable (not forever-blocked) honesty markers."""
+    return unavailable_integration_statuses(
+        now=now,
+        reason="integration_deps_not_wired — honest unavailable, no fabricated forecasts",
+    )
 
 
 def new_network_event_id(prefix: str = "netev") -> str:

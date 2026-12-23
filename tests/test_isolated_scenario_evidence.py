@@ -27,6 +27,21 @@ class IsolatedEvidenceTests(unittest.TestCase):
                 self.assertFalse(row.physical_writes)
                 self.assertEqual(row.authority, "none")
 
+    def test_wan_requires_matching_twin_and_memory_evidence(self):
+        from resolver.bootstrap.network_wiring import wire_network_intelligence
+
+        for missing in ("twin_graph", "memory_store"):
+            def omit_dependency(**kwargs):
+                kwargs.pop(missing)
+                return wire_network_intelligence(**kwargs)
+
+            with self.subTest(missing=missing), patch(
+                "scripts.isolated_e2e.runtime.wire_network_intelligence", side_effect=omit_dependency
+            ):
+                row = self.runtime.run_scenario("1")
+                self.assertEqual(row.status, "FAILED", row.as_dict())
+                self.assertIn(row.detail, ("network_twin_origin_unverified", "network_memory_incident_unverified"))
+
     def test_no_docker_report(self):
         for sid in ("7", "8", "14"):
             self.assertEqual(self.runtime.run_scenario(sid).status, "UNAVAILABLE")

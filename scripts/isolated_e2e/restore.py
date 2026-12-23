@@ -36,9 +36,17 @@ def rehearse(now):
                 return None
             if restored.execute("SELECT stamp FROM rehearsal").fetchall() != [(now,)]:
                 return None
-        report = svc.emit_restore_rehearsal_report(artifact_id=reserve.artifact_id,
-            report_body={"integrity": "ok", "recovered_rows": 1}, mode="stage_private",
-            evidence_ids=(reserve.artifact_id,), now=now)
+        rehearsal = svc.run_isolated_restore_rehearsal(
+            artifact_id=reserve.artifact_id, content=stage.read_bytes(),
+            expected_content_sha256=reserve.content_sha256,
+            evidence_ids=(reserve.artifact_id,), now=now,
+        )
+        if (not rehearsal.staging_removed or rehearsal.staged_bytes != len(data)
+                or rehearsal.verified_content_sha256 != reserve.content_sha256
+                or rehearsal.production_paths_touched or rehearsal.production_authorized
+                or rehearsal.services_started):
+            return None
+        report = rehearsal.report
         rows = SqliteDisasterRecoveryStore(ledger).list_rehearsals()
         if (not rows or rows[0].report_sha256 != report.report_sha256 or not report.staged_privately
                 or report.production_paths_touched or report.services_started):

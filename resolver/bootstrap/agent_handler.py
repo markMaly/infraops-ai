@@ -7,7 +7,8 @@ This module does **not** ship a simplified placeholder UI. ``Handler`` and
 from __future__ import annotations
 
 import json
-from typing import Any
+from dataclasses import asdict, is_dataclass
+from typing import Any, Mapping
 
 from resolver.bootstrap.runtime_loader import load_agent_runtime
 
@@ -21,9 +22,92 @@ _SENSITIVE_PREFIXES = (
     "/rollback-status",
     "/recovery-eligibility",
     "/recovery-readiness",
+    "/v1/network",
+    "/wan-policy-brief",
+    "/hidden-problems",
+    "/mikrotik-config-drift",
+)
+
+_NETWORK_PATHS = frozenset(
+    (
+        "/v1/network/intelligence",
+        "/v1/network/path-loss",
+        "/wan-policy-brief",
+        "/hidden-problems",
+        "/mikrotik-config-drift",
+    )
 )
 
 _WRAPPED: type | None = None
+_CONTAINER: Any = None
+
+
+def bind_runtime_container(container: Any) -> None:
+    """Bind the bootstrap composition root so HTTP can consume container.network."""
+    global _CONTAINER
+    _CONTAINER = container
+
+
+def _jsonable(value: Any) -> Any:
+    if is_dataclass(value) and not isinstance(value, type):
+        return {k: _jsonable(v) for k, v in asdict(value).items()}
+    if isinstance(value, Mapping):
+        return {str(k): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    return value
+
+
+def network_http_payload(path: str, *, wan_path: str = "starlink") -> dict[str, Any]:
+    """Read-only Phase 5 HTTP body from the bootstrapped network service."""
+    container = _CONTAINER
+    network = getattr(container, "network", None) if container is not None else None
+    wiring = getattr(container, "network_wiring", None) if container is not None else None
+    if network is None:
+        return {
+            "ok": False,
+            "reason": "network_service_unwired",
+            "authority": "none",
+            "physical_writes": False,
+            "execution_authorization": False,
+            "production_go": False,
+        }
+    clean = path.split("?", 1)[0]
+    if clean == "/wan-policy-brief":
+        brief = network.wan_brief()
+        body = _jsonable(brief)
+        body["consumed_bootstrap_network"] = True
+        return body
+    if clean == "/hidden-problems":
+        surface = network.hidden_problems(grafana_available=None, collector_available=None)
+        body = _jsonable(surface)
+        body["consumed_bootstrap_network"] = True
+        return body
+    if clean == "/mikrotik-config-drift":
+        return {
+            "ok": False,
+            "reason": "drift_enrollment_required",
+            "advisories": [],
+            "full_config_overwrite": False,
+            "automatic_restore": False,
+            "authority": "none",
+            "physical_writes": False,
+            "consumed_bootstrap_network": True,
+            "production_go": False,
+        }
+    path_loss = network.path_loss_context(wan_path=wan_path)
+    return {
+        "ok": True,
+        "consumed_bootstrap_network": True,
+        "path_loss": _jsonable(path_loss),
+        "dependency_surfaces": _jsonable(network.dependency_surfaces()),
+        "wiring": dict(wiring or {}),
+        "authority": "none",
+        "physical_writes": False,
+        "execution_authorization": False,
+        "production_go": False,
+        "twin_memory": "unwired",
+    }
 
 
 def _runtime():
@@ -119,6 +203,17 @@ def _wrap_handler(base_handler: type) -> type:
             path = self.path.split("?", 1)[0]
             if self._parity_must_authorize(path) and not self._parity_authorized():
                 return self._parity_deny()
+            if path in _NETWORK_PATHS:
+                body = network_http_payload(path)
+                if hasattr(self, "respond"):
+                    return self.respond(200, json.dumps(body))
+                payload = json.dumps(body).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return None
             return super().do_GET()
 
         def do_POST(self):  # noqa: N802

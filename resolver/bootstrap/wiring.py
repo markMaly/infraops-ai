@@ -12,6 +12,7 @@ from resolver.architecture.production_freeze import (
     mutations_admitted,
 )
 from resolver.architecture.remediation_lifecycle import lifecycle_snapshot
+from resolver.bootstrap.network_wiring import network_wiring_status, wire_network_intelligence
 from resolver.bootstrap.phase2_wiring import (
     bootstrap_production_event_bus,
     production_runtime_event_bus_tick,
@@ -36,6 +37,8 @@ class ApplicationContainer:
     production_registries_empty: bool
     runtime_ports: Any = None
     event_bus_stack: dict[str, Any] | None = None
+    network: Any = None
+    network_wiring: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:
@@ -75,6 +78,11 @@ def bootstrap_application(*, environ: Mapping[str, str] | None = None) -> Applic
         raise RuntimeError("production_registries_must_stay_empty")
     runtime_ports = wire_phase2_runtime_ports()
     event_bus_stack = bootstrap_production_event_bus(environ=environ)
+    # Isolated Phase 5 branch has no Twin/Memory packages — wire honest-unwired.
+    event_store = None
+    if isinstance(event_bus_stack, dict):
+        event_store = event_bus_stack.get("event_store")
+    network = wire_network_intelligence(event_store=event_store)
     return ApplicationContainer(
         config=config,
         freeze=freeze,
@@ -85,4 +93,6 @@ def bootstrap_application(*, environ: Mapping[str, str] | None = None) -> Applic
         production_registries_empty=registries_empty,
         runtime_ports=runtime_ports,
         event_bus_stack=event_bus_stack,
+        network=network,
+        network_wiring=network_wiring_status(),
     )

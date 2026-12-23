@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import tempfile
+import threading
+import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from resolver.application.use_cases.disaster_recovery import (
@@ -311,11 +315,12 @@ class Phase7DrServiceTests(unittest.TestCase):
         report = self.svc.emit_restore_rehearsal_report(
             artifact_id=artifact.artifact_id,
             report_body={"databases": [], "requires_operator_review": True},
-            mode="stage_private",
+            mode="report_only",
             evidence_ids=("ev_reh_1",),
             now=1_700_000_110.0,
         )
-        self.assertTrue(report.staged_privately)
+        self.assertFalse(report.staged_privately)
+        self.assertEqual(report.mode, "report_only")
         self.assertFalse(report.production_paths_touched)
         self.assertFalse(report.services_started)
         self.assertFalse(report.production_authorized)
@@ -323,6 +328,14 @@ class Phase7DrServiceTests(unittest.TestCase):
             b'{"automatic_replay":false,"databases":[],"production_authorized":false,'
             b'"requires_operator_review":true}'
         ))
+
+        with self.assertRaisesRegex(ValueError, "stage_private_requires_isolated_rehearsal"):
+            self.svc.emit_restore_rehearsal_report(
+                artifact_id=artifact.artifact_id,
+                report_body={"databases": [], "requires_operator_review": True},
+                mode="stage_private",
+                now=1_700_000_115.0,
+            )
 
         with self.assertRaises(ValueError):
             self.svc.emit_restore_rehearsal_report(
@@ -446,6 +459,12 @@ class Phase7DrServiceTests(unittest.TestCase):
         self.assertEqual(honesty["physical_failover_execution"], "BLOCKED")
         self.assertEqual(honesty["phase7_overall"], "PARTIAL")
         self.assertEqual(honesty["production_acceptance"], "NO-GO")
+        self.assertEqual(honesty["transactional_dr_outbox"], "IMPLEMENTED")
+        self.assertEqual(honesty["isolated_restore_rehearsal"], "IMPLEMENTED")
+        self.assertEqual(honesty["dr_outbox_drain_fencing"], "IMPLEMENTED")
+        self.assertEqual(honesty["event_bus_composition"], "WIRED")
+        self.assertEqual(honesty["legacy_cross_site_dr"], "PARALLEL_NOT_PHASE7_AUTHORITY")
+        self.assertEqual(honesty["legacy_sqlite_backup"], "PARALLEL_NOT_PHASE7_AUTHORITY")
 
     def test_dependency_blocked_adapters_refuse(self):
         twin = self.svc.refuse_twin_site_loss_sim(
@@ -500,6 +519,644 @@ class Phase7DrServiceTests(unittest.TestCase):
             )
             db.commit()
         self.assertIsNone(self.store.get_backup("art_corrupt"))
+
+
+class Phase7Int005TransactionalOutboxTests(unittest.TestCase):
+    """INT-005: durable outbox, crash between mutation and publish, isolated rehearsal."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-p7-int005-")
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Path(self.tmp.name) / "dr.sqlite"
+        self.db.touch()
+        os.chmod(self.db, 0o600)
+        self.store = SqliteDisasterRecoveryStore(self.db)
+        self.store.ensure_schema()
+        self.svc = DisasterRecoveryService(self.store)
+
+    def test_crash_after_state_rolls_back_state_and_outbox(self):
+        content = b"crash-backup"
+        manifest = b'{"m":1}'
+        with self.assertRaisesRegex(RuntimeError, "injected_crash_after_state_before_outbox"):
+            self.svc.record_hashed_backup(
+                artifact_id="art_crash",
+                source_label="agent.sqlite",
+                content=content,
+                manifest=manifest,
+                now=1_700_001_000.0,
+                _fail_after_state=True,
+            )
+        self.assertIsNone(self.store.get_backup("art_crash"))
+        self.assertEqual(self.store.outbox_status_counts(), {})
+        self.assertEqual(self.svc.drain_pending_events(), ())
+
+    def test_outbox_survives_process_restart(self):
+        content = b"durable-backup"
+        manifest = b'{"m":2}'
+        artifact = self.svc.record_hashed_backup(
+            artifact_id="art_restart",
+            source_label="agent.sqlite",
+            content=content,
+            manifest=manifest,
+            now=1_700_001_100.0,
+        )
+        self.assertEqual(artifact.status, "verified")
+        # Simulate process crash/restart: new service instance, same durable DB.
+        restarted = DisasterRecoveryService(SqliteDisasterRecoveryStore(self.db))
+        pending = restarted.drain_pending_events()
+        types = [e["type"] for e in pending]
+        self.assertIn("backup.ledger_recorded", types)
+        self.assertIn("backup.artifact_verified", types)
+        self.assertEqual(restarted.outbox_status_counts().get("pending"), 2)
+        loaded = restarted._store.get_backup("art_restart")
+        self.assertIsNotNone(loaded)
+
+    def test_publish_pending_to_bus_marks_published(self):
+        class _FakeBus:
+            def __init__(self):
+                self.published = []
+
+            def publish(self, event):
+                self.published.append(event)
+                return {"ok": True, "status": "published", "published": True}
+
+        self.svc.record_hashed_backup(
+            artifact_id="art_bus",
+            source_label="agent.sqlite",
+            content=b"bus-backup",
+            manifest=b"{}",
+            now=1_700_001_200.0,
+        )
+        bus = _FakeBus()
+        result = self.svc.publish_pending_to_bus(bus)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["published"], 2)
+        self.assertTrue(result["fenced"])
+        self.assertFalse(result["second_bus"])
+        self.assertEqual(result["event_bus_composition"], "UNWIRED")
+        self.assertEqual(len(bus.published), 2)
+        self.assertEqual(self.store.outbox_status_counts().get("published"), 2)
+        self.assertNotIn("pending", self.store.outbox_status_counts())
+        self.assertNotIn("processing", self.store.outbox_status_counts())
+
+    def test_concurrent_drain_does_not_double_publish(self):
+        class _FakeBus:
+            def __init__(self):
+                self.lock = threading.Lock()
+                self.published = []
+
+            def publish(self, event):
+                with self.lock:
+                    self.published.append(event["event_id"])
+                return {"ok": True, "status": "published", "published": True}
+
+        self.svc.record_hashed_backup(
+            artifact_id="art_conc",
+            source_label="agent.sqlite",
+            content=b"conc-backup",
+            manifest=b"{}",
+            now=1_700_001_210.0,
+        )
+        pending_before = self.store.outbox_status_counts().get("pending", 0)
+        self.assertGreaterEqual(pending_before, 2)
+        bus = _FakeBus()
+        barrier = threading.Barrier(2)
+        results: list[dict] = []
+        errors: list[BaseException] = []
+
+        def drain(worker_id: str) -> None:
+            store = SqliteDisasterRecoveryStore(self.db, worker_id=worker_id)
+            try:
+                barrier.wait(timeout=5)
+                results.append(dict(store.publish_pending_to_bus(bus)))
+            except BaseException as exc:  # noqa: BLE001 — collect thread failures
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=drain, args=("dr-worker-a",)),
+            threading.Thread(target=drain, args=("dr-worker-b",)),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(bus.published), pending_before)
+        self.assertEqual(len(set(bus.published)), pending_before)
+        self.assertEqual(self.store.outbox_status_counts().get("published"), pending_before)
+        self.assertNotIn("pending", self.store.outbox_status_counts())
+        self.assertEqual(sum(int(r.get("published") or 0) for r in results), pending_before)
+
+    def test_mid_batch_publish_marks_prior_rows_published(self):
+        class _FlakyBus:
+            def __init__(self):
+                self.published = []
+                self.calls = 0
+
+            def publish(self, event):
+                self.calls += 1
+                if self.calls == 2:
+                    raise RuntimeError("bus_mid_batch")
+                self.published.append(event["event_id"])
+                return {"ok": True, "status": "published", "published": True}
+
+        self.svc.record_hashed_backup(
+            artifact_id="art_mid",
+            source_label="agent.sqlite",
+            content=b"mid-backup",
+            manifest=b"{}",
+            now=1_700_001_220.0,
+        )
+        self.assertEqual(self.store.outbox_status_counts().get("pending"), 2)
+        bus = _FlakyBus()
+        result = self.store.publish_pending_to_bus(bus)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["published"], 1)
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(result["retried"], 1)
+        counts = self.store.outbox_status_counts()
+        self.assertEqual(counts.get("published"), 1)
+        self.assertEqual(counts.get("pending"), 1)
+        self.assertNotIn("processing", counts)
+        self.assertEqual(len(bus.published), 1)
+
+    def test_crash_after_publish_before_mark_stays_processing(self):
+        class _FakeBus:
+            def __init__(self):
+                self.published = []
+
+            def publish(self, event):
+                self.published.append(event["event_id"])
+                return {"ok": True, "status": "published", "published": True}
+
+        self.svc.record_hashed_backup(
+            artifact_id="art_crash_mark",
+            source_label="agent.sqlite",
+            content=b"crash-mark",
+            manifest=b"{}",
+            now=1_700_001_230.0,
+        )
+        bus = _FakeBus()
+        with self.assertRaisesRegex(RuntimeError, "injected_crash_after_publish_before_mark"):
+            self.store.publish_pending_to_bus(bus, _fail_after_publish_before_mark=True)
+        counts = self.store.outbox_status_counts()
+        self.assertEqual(counts.get("processing"), 2)
+        self.assertNotIn("pending", counts)
+        self.assertNotIn("published", counts)
+        recovered = self.store.recover_expired_leases(now=time.time() + 120.0)
+        self.assertEqual(recovered, 2)
+        self.assertEqual(self.store.outbox_status_counts().get("pending"), 2)
+
+    def test_legacy_outbox_schema_migrates_for_fencing(self):
+        legacy = Path(self.tmp.name) / "legacy-dr.sqlite"
+        with closing(sqlite3.connect(legacy)) as db:
+            db.execute(
+                """
+                CREATE TABLE jarvis_dr_outbox (
+                    outbox_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_id TEXT NOT NULL UNIQUE,
+                    event_type TEXT NOT NULL,
+                    subject TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('pending','published','failed')),
+                    schema_version TEXT NOT NULL
+                )
+                """
+            )
+            db.execute(
+                """
+                INSERT INTO jarvis_dr_outbox(
+                    event_id, event_type, subject, body, created_at, status, schema_version
+                ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
+                """,
+                (
+                    "evt_legacy_1",
+                    "backup.ledger_recorded",
+                    "art_legacy",
+                    '{"event_id":"evt_legacy_1","type":"backup.ledger_recorded",'
+                    '"source":"phase7.disaster_recovery","subject":"art_legacy",'
+                    '"authority":"none","schema_version":"infra-event-v2"}',
+                    1.0,
+                    "jarvis-dr-ha-v1",
+                ),
+            )
+            db.commit()
+
+        class _FakeBus:
+            def __init__(self):
+                self.published = []
+
+            def publish(self, event):
+                self.published.append(event)
+                return {"ok": True}
+
+        store = SqliteDisasterRecoveryStore(legacy, worker_id="dr-legacy")
+        store.ensure_schema()
+        with closing(sqlite3.connect(legacy)) as db:
+            cols = {row[1] for row in db.execute("PRAGMA table_info(jarvis_dr_outbox)")}
+            sql = db.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='jarvis_dr_outbox'"
+            ).fetchone()[0]
+        self.assertIn("claimed_by", cols)
+        self.assertIn("fencing_token", cols)
+        self.assertIn("'processing'", sql)
+        self.assertIn("'dlq'", sql)
+        self.assertIn("attempts", cols)
+        bus = _FakeBus()
+        result = store.publish_pending_to_bus(bus)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["published"], 1)
+        self.assertEqual(store.outbox_status_counts().get("published"), 1)
+
+    def test_lease_renew_prevents_steal_during_slow_publish(self):
+        class _SlowBus:
+            def __init__(self):
+                self.lock = threading.Lock()
+                self.published = []
+
+            def publish(self, event):
+                time.sleep(0.35)
+                with self.lock:
+                    self.published.append(event["event_id"])
+                return {"ok": True}
+
+        self.svc.record_hashed_backup(
+            artifact_id="art_lease",
+            source_label="agent.sqlite",
+            content=b"lease-backup",
+            manifest=b"{}",
+            now=1_700_001_240.0,
+        )
+        pending_before = self.store.outbox_status_counts().get("pending", 0)
+        bus = _SlowBus()
+        barrier = threading.Barrier(2)
+        errors: list[BaseException] = []
+
+        def drain(worker_id: str) -> None:
+            store = SqliteDisasterRecoveryStore(
+                self.db, worker_id=worker_id, lease_seconds=0.2
+            )
+            try:
+                barrier.wait(timeout=5)
+                store.publish_pending_to_bus(bus)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=drain, args=("dr-slow-a",)),
+            threading.Thread(target=drain, args=("dr-slow-b",)),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=15)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(bus.published), pending_before)
+        self.assertEqual(len(set(bus.published)), pending_before)
+        self.assertEqual(self.store.outbox_status_counts().get("published"), pending_before)
+
+    def test_failed_publish_retries_then_dead_letters(self):
+        class _AlwaysFail:
+            def publish(self, event):
+                return {"ok": False, "status": "rejected"}
+
+        store = SqliteDisasterRecoveryStore(self.db, max_attempts=2)
+        svc = DisasterRecoveryService(store)
+        svc.record_hashed_backup(
+            artifact_id="art_dlq",
+            source_label="agent.sqlite",
+            content=b"dlq-backup",
+            manifest=b"{}",
+            now=1_700_001_250.0,
+        )
+        bus = _AlwaysFail()
+        first = store.publish_pending_to_bus(bus)
+        self.assertEqual(first["retried"], 2)
+        self.assertEqual(store.outbox_status_counts().get("pending"), 2)
+        second = store.publish_pending_to_bus(bus)
+        self.assertEqual(second["dlq"], 2)
+        self.assertEqual(store.outbox_status_counts().get("dlq"), 2)
+        third = store.publish_pending_to_bus(bus)
+        self.assertEqual(third["attempted"], 0)
+
+    def test_mark_outbox_published_requires_fencing_token(self):
+        class _FakeBus:
+            def publish(self, event):
+                return {"ok": True}
+
+        self.svc.record_hashed_backup(
+            artifact_id="art_fence_mark",
+            source_label="agent.sqlite",
+            content=b"fence-mark",
+            manifest=b"{}",
+            now=1_700_001_260.0,
+        )
+        pending = list(self.svc.drain_pending_events())
+        event_ids = [e["event_id"] for e in pending]
+        with self.assertRaises(TypeError):
+            self.store.mark_outbox_published(event_ids)  # type: ignore[call-arg]
+        other = SqliteDisasterRecoveryStore(self.db, worker_id="intruder")
+        marked = other.mark_outbox_published(
+            event_ids, fencing_tokens={eid: 1 for eid in event_ids}
+        )
+        self.assertEqual(marked, 0)
+        self.assertEqual(self.store.outbox_status_counts().get("pending"), len(event_ids))
+
+    def test_staging_proven_kwarg_cannot_bypass_isolation(self):
+        artifact = self.svc.record_hashed_backup(
+            artifact_id="art_stage_bypass",
+            source_label="agent.sqlite",
+            content=b"db",
+            manifest=b"{}",
+            now=1_700_001_270.0,
+        )
+        with self.assertRaises(TypeError):
+            self.svc.emit_restore_rehearsal_report(  # type: ignore[call-arg]
+                artifact_id=artifact.artifact_id,
+                report_body={"databases": []},
+                mode="stage_private",
+                _staging_proven=True,
+            )
+
+    def test_drain_publishes_onto_real_sqlite_event_bus(self):
+        from resolver.bootstrap.phase2_wiring import (
+            drain_disaster_recovery_outbox,
+            event_bus_factory,
+            event_store_factory,
+        )
+
+        self.svc.record_hashed_backup(
+            artifact_id="art_eda",
+            source_label="agent.sqlite",
+            content=b"eda-backup",
+            manifest=b"{}",
+            now=1_700_001_280.0,
+        )
+        pending_ids = {e["event_id"] for e in self.svc.drain_pending_events()}
+        event_store = event_store_factory(self.db)
+        bus = event_bus_factory(
+            self.db, event_store=event_store, worker_id="eda-dr"
+        )
+        # Recreate DR service against the composition-wired bus.
+        wired = DisasterRecoveryService(self.store, event_bus=bus)
+        result = drain_disaster_recovery_outbox(
+            disaster_recovery_store=self.store,
+            event_bus=bus,
+        )
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["second_bus"])
+        self.assertEqual(result["event_bus_composition"], "WIRED")
+        self.assertEqual(self.store.outbox_status_counts().get("published"), len(pending_ids))
+        with closing(sqlite3.connect(self.db)) as db:
+            rows = db.execute("SELECT event_id FROM bus_outbox").fetchall()
+        bus_ids = {row[0] for row in rows}
+        self.assertTrue(pending_ids.issubset(bus_ids))
+        self.assertIs(wired._event_bus, bus)
+
+    def test_real_bus_crash_after_publish_before_mark_is_idempotent(self):
+        from resolver.bootstrap.phase2_wiring import event_bus_factory, event_store_factory
+
+        self.svc.record_hashed_backup(
+            artifact_id="art_eda_crash",
+            source_label="agent.sqlite",
+            content=b"eda-crash",
+            manifest=b"{}",
+            now=1_700_001_290.0,
+        )
+        pending_ids = {e["event_id"] for e in self.svc.drain_pending_events()}
+        self.assertGreaterEqual(len(pending_ids), 2)
+        bus = event_bus_factory(
+            self.db, event_store=event_store_factory(self.db), worker_id="eda-crash"
+        )
+        with self.assertRaisesRegex(RuntimeError, "injected_crash_after_publish_before_mark"):
+            self.store.publish_pending_to_bus(bus, _fail_after_publish_before_mark=True)
+        with closing(sqlite3.connect(self.db)) as db:
+            persisted = {
+                row[0]
+                for row in db.execute("SELECT event_id FROM infra_events").fetchall()
+            }
+        self.assertTrue(pending_ids & persisted)
+        recovered = self.store.recover_expired_leases(now=time.time() + 120.0)
+        self.assertGreaterEqual(recovered, 1)
+        result = self.store.publish_pending_to_bus(bus)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["published"], len(pending_ids))
+        self.assertEqual(self.store.outbox_status_counts().get("published"), len(pending_ids))
+        self.assertNotIn("dlq", self.store.outbox_status_counts())
+        with closing(sqlite3.connect(self.db)) as db:
+            for event_id in pending_ids:
+                n = db.execute(
+                    "SELECT COUNT(*) FROM infra_events WHERE event_id=?",
+                    (event_id,),
+                ).fetchone()[0]
+                self.assertEqual(n, 1)
+
+    def test_planted_dr_db_event_id_does_not_false_ack_fake_bus(self):
+        class _FakeBus:
+            def __init__(self):
+                self.published = []
+
+            def publish(self, event):
+                self.published.append(event["event_id"])
+                return {"ok": True, "status": "published", "published": True}
+
+        self.svc.record_hashed_backup(
+            artifact_id="art_false_ack",
+            source_label="agent.sqlite",
+            content=b"false-ack",
+            manifest=b"{}",
+            now=1_700_001_292.0,
+        )
+        pending = list(self.svc.drain_pending_events())
+        planted_id = pending[0]["event_id"]
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS infra_events (
+                    event_id TEXT NOT NULL UNIQUE
+                )
+                """
+            )
+            db.execute(
+                "INSERT INTO infra_events(event_id) VALUES (?)",
+                (planted_id,),
+            )
+            db.commit()
+        bus = _FakeBus()
+        result = self.store.publish_pending_to_bus(bus)
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(bus.published), len(pending))
+        self.assertIn(planted_id, bus.published)
+        self.assertEqual(self.store.outbox_status_counts().get("published"), len(pending))
+
+    def test_path_bearing_double_does_not_false_ack_planted_event_id(self):
+        class _PathBus:
+            def __init__(self, path):
+                self.path = path
+                self.published = []
+
+            def publish(self, event):
+                self.published.append(event["event_id"])
+                return {"ok": True, "status": "published", "published": True}
+
+        self.svc.record_hashed_backup(
+            artifact_id="art_path_double",
+            source_label="agent.sqlite",
+            content=b"path-double",
+            manifest=b"{}",
+            now=1_700_001_293.0,
+        )
+        pending = list(self.svc.drain_pending_events())
+        planted_id = pending[0]["event_id"]
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS infra_events (event_id TEXT NOT NULL UNIQUE, body TEXT)"
+            )
+            db.execute(
+                "INSERT INTO infra_events(event_id, body) VALUES (?, ?)",
+                (planted_id, '{"event_id":"%s"}' % planted_id),
+            )
+            db.commit()
+        bus = _PathBus(self.db)
+        result = self.store.publish_pending_to_bus(bus)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["event_bus_composition"], "UNWIRED")
+        self.assertEqual(len(bus.published), len(pending))
+        self.assertIn(planted_id, bus.published)
+
+    def test_already_on_bus_requires_matching_event_body(self):
+        from resolver.bootstrap.phase2_wiring import event_bus_factory, event_store_factory
+
+        self.svc.record_hashed_backup(
+            artifact_id="art_body_mismatch",
+            source_label="agent.sqlite",
+            content=b"body-mismatch",
+            manifest=b"{}",
+            now=1_700_001_294.0,
+        )
+        pending = list(self.svc.drain_pending_events())
+        target = pending[0]
+        bus = event_bus_factory(
+            self.db, event_store=event_store_factory(self.db), worker_id="eda-mismatch"
+        )
+        mutated = dict(target)
+        mutated["subject"] = "mutated-subject"
+        mutated["payload"] = {"tampered": True}
+        bus.publish(mutated)
+        store = SqliteDisasterRecoveryStore(self.db, max_attempts=1)
+        result = store.publish_pending_to_bus(bus)
+        self.assertFalse(result["ok"])
+        counts = store.outbox_status_counts()
+        self.assertNotEqual(counts.get("published"), len(pending))
+        self.assertTrue(counts.get("dlq") or counts.get("pending") or counts.get("failed"))
+
+    def test_legacy_parallel_dr_surfaces_are_not_phase7_authority(self):
+        report = self.svc.legacy_parallel_dr_surfaces()
+        self.assertFalse(report["phase7_replaces_legacy"])
+        self.assertEqual(report["authority"], "none")
+        self.assertEqual(
+            report["surfaces"]["resolver.cross_site_dr"],
+            "PARALLEL_NOT_PHASE7_AUTHORITY",
+        )
+        self.assertEqual(
+            report["surfaces"]["scripts.sqlite_backup"],
+            "PARALLEL_NOT_PHASE7_AUTHORITY",
+        )
+        with self.assertRaises(PermissionError):
+            self.svc.refuse_legacy_dr_authority_upgrade(surface="resolver.cross_site_dr")
+
+    def test_dr_events_do_not_stick_bus_outbox_in_retry(self):
+        from resolver.bootstrap.phase2_wiring import (
+            drain_disaster_recovery_outbox,
+            event_bus_factory,
+            event_store_factory,
+            register_standard_consumers,
+        )
+
+        self.svc.record_hashed_backup(
+            artifact_id="art_eda_filter",
+            source_label="agent.sqlite",
+            content=b"eda-filter",
+            manifest=b"{}",
+            now=1_700_001_295.0,
+        )
+        pending_ids = {e["event_id"] for e in self.svc.drain_pending_events()}
+        bus = event_bus_factory(
+            self.db, event_store=event_store_factory(self.db), worker_id="eda-filter"
+        )
+        register_standard_consumers(bus)
+        drain = drain_disaster_recovery_outbox(
+            disaster_recovery_store=self.store,
+            event_bus=bus,
+        )
+        self.assertTrue(drain["ok"])
+        dispatched = bus.drain_outbox()
+        self.assertGreaterEqual(int(dispatched.get("delivered") or 0), len(pending_ids))
+        with closing(sqlite3.connect(self.db)) as db:
+            rows = db.execute(
+                "SELECT event_id, status, last_error FROM bus_outbox"
+            ).fetchall()
+        by_id = {row[0]: (row[1], row[2]) for row in rows}
+        for event_id in pending_ids:
+            self.assertIn(event_id, by_id)
+            status, last_error = by_id[event_id]
+            self.assertNotEqual(status, "retry", msg=f"{event_id} stuck retry: {last_error}")
+            self.assertNotIn("filter_miss", str(last_error or ""))
+
+    def test_isolated_restore_rehearsal_stages_and_removes(self):
+        content = b"sqlite-fixture-bytes"
+        digest = sha256_hex(content)
+        self.svc.record_hashed_backup(
+            artifact_id="art_reh_iso",
+            source_label="agent.sqlite",
+            content=content,
+            manifest=b'{"schema":1}',
+            now=1_700_001_300.0,
+        )
+        result = self.svc.run_isolated_restore_rehearsal(
+            artifact_id="art_reh_iso",
+            content=content,
+            expected_content_sha256=digest,
+            evidence_ids=("ev_iso_1",),
+            now=1_700_001_310.0,
+        )
+        self.assertEqual(result.verified_content_sha256, digest)
+        self.assertEqual(result.staged_bytes, len(content))
+        self.assertTrue(result.staging_removed)
+        self.assertFalse(result.production_paths_touched)
+        self.assertFalse(result.services_started)
+        self.assertFalse(result.production_authorized)
+        self.assertEqual(result.report.mode, "stage_private")
+        self.assertTrue(result.report.staged_privately)
+        events = self.svc.drain_pending_events()
+        self.assertTrue(
+            any(e["type"] == "restore_rehearsal.report_emitted" for e in events)
+        )
+
+    def test_isolated_rehearsal_rejects_tampered_content(self):
+        content = b"good"
+        digest = sha256_hex(content)
+        self.svc.record_hashed_backup(
+            artifact_id="art_reh_bad",
+            source_label="agent.sqlite",
+            content=content,
+            manifest=b"{}",
+            now=1_700_001_400.0,
+        )
+        with self.assertRaisesRegex(ValueError, "backup_checksum_mismatch"):
+            self.svc.run_isolated_restore_rehearsal(
+                artifact_id="art_reh_bad",
+                content=b"tampered",
+                expected_content_sha256=digest,
+                now=1_700_001_410.0,
+            )
+
+    def test_physical_failover_still_blocked_with_durable_event(self):
+        with self.assertRaises(PermissionError):
+            self.svc.attempt_physical_failover(plan_id="plan_blocked", now=1_700_001_500.0)
+        events = self.svc.drain_pending_events()
+        self.assertTrue(any(e["type"] == "failover.physical_blocked" for e in events))
 
 
 if __name__ == "__main__":

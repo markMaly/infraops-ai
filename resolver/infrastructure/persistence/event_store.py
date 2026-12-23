@@ -20,6 +20,7 @@ from resolver.domain.contracts.events import (
     clamp_event_authority,
     infrastructure_event,
 )
+from resolver.domain.contracts.disaster_recovery import DR_EVENT_TYPES
 from resolver.domain.contracts.projection_effects import (
     authorized_effect_for_projection,
     execution_project_effect,
@@ -645,7 +646,7 @@ class SqliteEventStore:
     def _event_matches_projection(name: str, event: Mapping[str, Any]) -> bool:
         etype = str(event.get("type") or "")
         if name == "infrastructure":
-            return etype.startswith("discovery.")
+            return etype.startswith("discovery.") or etype in DR_EVENT_TYPES
         if name == "incident":
             return etype.startswith("incident.")
         if name == "policy":
@@ -660,7 +661,9 @@ def _project(name: str, events: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     for event in events:
         etype = str(event.get("type") or "")
-        if name == "infrastructure" and etype.startswith("discovery."):
+        if name == "infrastructure" and (
+            etype.startswith("discovery.") or etype in DR_EVENT_TYPES
+        ):
             items.append(dict(event))
         elif name == "incident" and etype.startswith("incident."):
             items.append(dict(event))

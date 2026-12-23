@@ -195,7 +195,9 @@ class IntegratedE2ERuntime:
     def _sc1_wan_outage(self, now: float) -> ScenarioResult:
         twin_ctx = self.network.path_loss_context(wan_path="bernolakovo-wan", now=now)
         readiness = str(getattr(twin_ctx, "readiness", "") or "")
-        if readiness in {"DEPENDENCY_BLOCKED", "blocked", "BLOCKED"}:
+        if readiness in {"DEPENDENCY_BLOCKED", "blocked", "BLOCKED"} or (
+            readiness == "unavailable" and getattr(twin_ctx, "reason", "") == "twin_adapter_not_wired"
+        ):
             return self._blocked(
                 "1",
                 "wan_outage",

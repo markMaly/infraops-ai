@@ -3,6 +3,7 @@ from resolver.application.use_cases.integrated_e2e_runtime import (
     IntegratedE2ERuntime, SCENARIO_CATALOG, ScenarioResult,
 )
 from resolver.application.use_cases.phase9_smarthome_observe import Phase9SmartHomeObserve
+from resolver.bootstrap.network_wiring import wire_network_intelligence
 from resolver.domain.contracts.events import infrastructure_event
 from resolver.domain.contracts.hybrid_ai_policy import HybridOptimizationGateInput, evaluate_hybrid_policy
 from resolver.infrastructure.adapters.smarthome.in_memory import (
@@ -38,7 +39,12 @@ class IsolatedRuntime(IntegratedE2ERuntime):
         with outage(preferred) as read:
             if read(preferred) != 503 or read(backup) != 200:
                 return outcome(1, "primary_outage_not_observed")
-        advisory = self.network.wan_brief(
+        # Bind only the reconciled sandbox snapshot and the isolated Memory store.
+        network = wire_network_intelligence(
+            twin_graph=self.twin.graph(), twin_registry=self.twin.registry,
+            memory_store=self.predictive.memory,
+        )
+        advisory = network.wan_brief(
             multiwan_snapshot={"preferred": preferred, "paths": {
                 preferred: {"role": "primary", "wan_status": "down"},
                 backup: {"role": "backup", "wan_status": "healthy", "active": True},
@@ -67,7 +73,23 @@ class IsolatedRuntime(IntegratedE2ERuntime):
         record = self.predictive.memory.get_incident(event["event_id"])
         if not record or event["event_id"] not in record.evidence_ids:
             return outcome(1, "wan_memory_not_saved")
-        return outcome(1, "hermetic_wan_advisory", dict(active=backup, event_id=event["event_id"], impact=impact))
+        loss = network.path_loss_context(wan_path=preferred, now=now)
+        history = network.historical_wan_incidents(fingerprint="lab-starlink", now=now)
+        if (loss.origin_asset_id != primary.asset.id or not loss.evidence_ids
+                or loss.readiness == "unavailable" or not loss.simulation_only
+                or loss.physical_writes or loss.execution_authorization or loss.authority != "none"):
+            return outcome(1, "network_twin_origin_unverified")
+        if (history.readiness == "unavailable" or history.invented_data
+                or history.authority != "none" or history.execution_authorization
+                or not any(item.get("incident_id") == event["event_id"]
+                           and event["event_id"] in item.get("evidence_ids", ())
+                           for item in history.incidents)):
+            return outcome(1, "network_memory_incident_unverified")
+        return outcome(1, "hermetic_wan_advisory", dict(
+            active=backup, event_id=event["event_id"], impact=impact,
+            simulated_origin=loss.origin_asset_id, path_readiness=loss.readiness,
+            history_readiness=history.readiness,
+        ))
 
     def _sc4_qnap_plex(self, now):
         with outage("qnap_ts673a") as read:
