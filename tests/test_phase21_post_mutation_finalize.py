@@ -220,6 +220,56 @@ class Phase21PostMutationFinalizeTests(unittest.TestCase):
             )
         )
 
+    def test_finalize_retry_recovers_from_database_locked(self):
+        calls = {"n": 0}
+
+        def flaky_finalize(claim, **kwargs):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                return {"status": "rejected", "reason": "database_locked"}
+            return {"status": "ok", "outcome": "verified_automatic_repair"}
+
+        with patch.object(adapters, "_finalize_production_write", side_effect=flaky_finalize):
+            final = adapters._finalize_production_write_retrying(
+                {"status": "claimed", "dispatch": self.dispatch, "executor_id": "x"},
+                applied=True,
+                fence_token=9,
+                dispatched=True,
+                delay_s=0.0,
+            )
+        self.assertEqual(final["status"], "ok")
+        self.assertEqual(calls["n"], 3)
+
+    def test_independent_verify_retries_until_active(self):
+        seen = {"n": 0}
+
+        def flaky_verify():
+            seen["n"] += 1
+            if seen["n"] < 3:
+                return {"ok": False, "ActiveState": "failed", "InvocationID": "inv-before"}
+            return {"ActiveState": "active", "InvocationID": "inv-after"}
+
+        ok, evidence, learning, jira = adapters._evaluate_independent_verify(
+            {
+                "dispatch": self.dispatch,
+                "incident": "INC-P21-F",
+                "generation": 1,
+                "target": "service:app1",
+                "operation": "start",
+                "executor_id": "finalize-exec:1",
+            },
+            verify=flaky_verify,
+            fence_token=9,
+            applied=True,
+            attempts=5,
+            delay_s=0.0,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(seen["n"], 3)
+        self.assertEqual(evidence["observed_state"]["ActiveState"], "active")
+        self.assertIsNotNone(learning)
+        self.assertIsNotNone(jira)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,7 +8,6 @@ execution).
 from __future__ import annotations
 
 import re
-import time
 from typing import Any, Literal, Mapping, MutableMapping, NotRequired, TypedDict
 
 EventAuthority = Literal["none", "admission"]
@@ -38,7 +37,7 @@ class InfrastructureEvent(TypedDict):
     type: str
     source: str
     subject: str
-    observed_at: float
+    observed_at: float | None
     evidence_class: EvidenceClass
     authority: EventAuthority
     # P2-C durable identity / causality (optional for backward-compatible projections)
@@ -100,7 +99,7 @@ def infrastructure_event(
         "type": str(type or "unknown").strip() or "unknown",
         "source": str(source or "unknown").strip() or "unknown",
         "subject": str(subject or "unknown").strip() or "unknown",
-        "observed_at": float(time.time() if observed_at is None else observed_at),
+        "observed_at": None if observed_at is None else float(observed_at),
         "evidence_class": evidence_class,
         "authority": auth,
         "event_id": str(event_id or uuid.uuid4().hex),
@@ -220,6 +219,158 @@ def project_discovery_observation(
             "status": row.get("status"),
             "invented_data": False,
             "site": row.get("site"),
+        },
+    )
+
+
+def project_incident_correlated(
+    cluster: Mapping[str, Any] | None,
+    *,
+    now: float | None = None,
+) -> InfrastructureEvent | None:
+    """Project a correlation cluster into a durable incident.correlated event."""
+    if not isinstance(cluster, Mapping):
+        return None
+    subject = str(
+        cluster.get("root_incident_id")
+        or cluster.get("fingerprint")
+        or cluster.get("cluster_id")
+        or "unknown"
+    )
+    return infrastructure_event(
+        type="incident.correlated",
+        source="phase9_incident_intelligence",
+        subject=subject,
+        observed_at=now,
+        evidence_class="hermetic",
+        authority="none",
+        correlation_id=str(cluster.get("fingerprint") or cluster.get("cluster_id") or "") or None,
+        payload={
+            "cluster_id": cluster.get("cluster_id"),
+            "fingerprint": cluster.get("fingerprint"),
+            "root_incident_id": cluster.get("root_incident_id"),
+            "member_ids": cluster.get("member_ids"),
+            "classification": cluster.get("classification"),
+            "correlation_owner": cluster.get("correlation_owner"),
+            "parallel_correlator": False,
+            "physical_writes": False,
+        },
+    )
+
+
+def project_incident_rca_assessed(
+    rca: Mapping[str, Any] | None,
+    *,
+    now: float | None = None,
+) -> InfrastructureEvent | None:
+    """Project a causal RCA read into incident.rca_assessed (not stamp-only)."""
+    if not isinstance(rca, Mapping):
+        return None
+    cause = rca.get("cause")
+    layer = rca.get("layer")
+    if not cause or not layer:
+        return None
+    subject = str(rca.get("incident_id") or rca.get("rca_id") or "unknown")
+    return infrastructure_event(
+        type="incident.rca_assessed",
+        source="phase9_incident_intelligence",
+        subject=subject,
+        observed_at=now,
+        evidence_class="hermetic",
+        authority="none",
+        correlation_id=str(rca.get("incident_id") or "") or None,
+        payload={
+            "rca_id": rca.get("rca_id"),
+            "incident_id": rca.get("incident_id"),
+            "cause": cause,
+            "layer": layer,
+            "claim_kind": rca.get("claim_kind"),
+            "evidence_ids": rca.get("evidence_ids"),
+            "confirmed": bool(rca.get("confirmed")),
+            "physical_writes": False,
+        },
+    )
+
+
+def project_smarthome_health(
+    row: Mapping[str, Any] | None,
+    *,
+    now: float | None = None,
+) -> InfrastructureEvent | None:
+    """Observe-only smarthome.health_observed — never a mutation consumer signal."""
+    if not isinstance(row, Mapping):
+        return None
+    subject = str(row.get("device_id") or row.get("family") or "unknown")
+    return infrastructure_event(
+        type="smarthome.health_observed",
+        source="phase9_smarthome_observe",
+        subject=subject,
+        observed_at=now,
+        evidence_class="hermetic",
+        authority="none",
+        payload={
+            "device_id": row.get("device_id"),
+            "family": row.get("family"),
+            "status": row.get("status"),
+            "availability": row.get("availability"),
+            "adapter_status": row.get("adapter_status"),
+            "actuation_blocked": True,
+            "physical_writes": False,
+        },
+    )
+
+
+def project_smarthome_battery(
+    row: Mapping[str, Any] | None,
+    *,
+    now: float | None = None,
+) -> InfrastructureEvent | None:
+    """Observe-only smarthome.battery_observed."""
+    if not isinstance(row, Mapping):
+        return None
+    subject = str(row.get("device_id") or row.get("family") or "unknown")
+    return infrastructure_event(
+        type="smarthome.battery_observed",
+        source="phase9_smarthome_observe",
+        subject=subject,
+        observed_at=now,
+        evidence_class="hermetic",
+        authority="none",
+        payload={
+            "device_id": row.get("device_id"),
+            "family": row.get("family"),
+            "battery_percent": row.get("battery_percent"),
+            "actuation_blocked": True,
+            "physical_writes": False,
+        },
+    )
+
+
+def project_smarthome_dependency(
+    row: Mapping[str, Any] | None,
+    *,
+    now: float | None = None,
+) -> InfrastructureEvent | None:
+    """Observe-only smarthome.dependency_signal — correlate or unknown."""
+    if not isinstance(row, Mapping):
+        return None
+    subject = str(row.get("device_id") or row.get("signal_id") or "unknown")
+    return infrastructure_event(
+        type="smarthome.dependency_signal",
+        source="phase9_smarthome_observe",
+        subject=subject,
+        observed_at=now,
+        evidence_class="hermetic",
+        authority="none",
+        payload={
+            "signal_id": row.get("signal_id"),
+            "site": row.get("site"),
+            "device_id": row.get("device_id"),
+            "depends_on": row.get("depends_on"),
+            "cause_kind": row.get("cause_kind"),
+            "evidence_ids": row.get("evidence_ids"),
+            "automatic_device_restart": False,
+            "physical_writes": False,
         },
     )
 

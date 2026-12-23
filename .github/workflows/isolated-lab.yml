@@ -1,0 +1,79 @@
+# Isolated Docker Compose lab. Independent of staging acceptance and production.
+# Fail closed when Docker cannot start. Never report that the lab ran unless
+# the compose stack actually started and scenarios executed.
+name: Isolated lab
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Honesty unit tests
+        run: python3 -B -m unittest tests.test_isolated_lab_honesty tests.test_self_healing_lab_honesty -v
+      - name: Require Docker for compose lab
+        run: |
+          set -euo pipefail
+          if ! command -v docker >/dev/null 2>&1; then
+            echo "Docker CLI unavailable; isolated lab was not executed."
+            echo "result=NOT_EXECUTED" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if ! docker info >/dev/null 2>&1; then
+            echo "Docker daemon unavailable; isolated lab was not executed."
+            echo "result=NOT_EXECUTED" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          docker compose version
+      - name: Validate lab Compose file
+        run: docker compose -f lab/docker-compose.yml config >/tmp/lab-compose.yml
+      - name: Run isolated lab scenarios
+        run: |
+          set -euo pipefail
+          python3 -B lab/runner.py --evidence lab-evidence.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path("lab-evidence.json").read_text(encoding="utf-8"))
+          assert report.get("executed") is True, report
+          assert report.get("acceptance_scope") == "isolated_lab", report
+          assert report.get("production_go") is False, report
+          assert report.get("production_pass") is False, report
+          assert report.get("result") == "LAB_PASS", report
+          print("isolated_lab_executed", report.get("result"))
+          PY
+      - name: Run JARVIS self-healing lab integration
+        run: |
+          set -euo pipefail
+          python3 -B lab/self_healing_runner.py --evidence self-healing-lab-evidence.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path("self-healing-lab-evidence.json").read_text(encoding="utf-8"))
+          assert report.get("executed") is True, report
+          assert report.get("acceptance_scope") == "self_healing_lab_integration", report
+          assert report.get("production_go") is False, report
+          assert report.get("production_pass") is False, report
+          assert report.get("release_pass") is False, report
+          assert report.get("result") == "INTEGRATION_PASS", report
+          print("self_healing_lab_executed", report.get("result"))
+          PY
+      - name: Upload lab evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-lab-evidence
+          path: |
+            lab-evidence.json
+            self-healing-lab-evidence.json
+          if-no-files-found: ignore
+      - name: Tear down lab
+        if: always()
+        run: docker compose -f lab/docker-compose.yml -p infraops-isolated-lab down -v

@@ -1682,6 +1682,78 @@ class SqliteEventBus:
                 raise
         return row is not None
 
+    def consumer_delivery_lease_live(
+        self,
+        *,
+        consumer_id: str,
+        event_id: str,
+        fencing_token: int,
+    ) -> bool:
+        """False when the durable consumer claim is missing or no longer live.
+
+        Completed/released claims return True so post-UoW ``cancelled()`` does
+        not treat successful finalize as cooperative cancel (EDA-010).
+        A missing processing claim is fail-closed (EDA-010/011).
+        """
+        # Read-only snapshot: never BEGIN IMMEDIATE here — cancelled() runs on
+        # the handler path and must not contend with renew/UoW write locks.
+        with closing(self._connect()) as db:
+            now = time.time()
+            row = db.execute(
+                """
+                SELECT worker_id, fencing_token, lease_expires_at, status
+                FROM bus_consumer_claims
+                WHERE consumer_id=? AND event_id=?
+                """,
+                (consumer_id, event_id),
+            ).fetchone()
+        if not row:
+            return False
+        worker_id, current_token, lease_exp, status = row
+        if status in {"completed", "released"}:
+            return True
+        if status != "processing":
+            return False
+        if worker_id != self.worker_id or int(current_token or 0) != int(fencing_token):
+            return False
+        if lease_exp is None or float(lease_exp) <= now:
+            return False
+        return True
+
+    def outbox_delivery_lease_live(
+        self,
+        *,
+        outbox_id: int,
+        fencing_token: int,
+    ) -> bool:
+        """False when the durable outbox claim is missing or no longer live.
+
+        Terminal ``done`` / ``dlq`` rows return True so post-UoW ``cancelled()``
+        does not treat successful finalize as cooperative cancel. A missing
+        processing outbox row is fail-closed.
+        """
+        with closing(self._connect()) as db:
+            now = time.time()
+            row = db.execute(
+                """
+                SELECT claimed_by, fencing_token, lease_expires_at, status
+                FROM bus_outbox WHERE outbox_id=?
+                """,
+                (int(outbox_id),),
+            ).fetchone()
+        if not row:
+            return False
+        claimed_by, current_token, lease_exp, status = row
+        if status in {"done", "dlq", "dlq_resolved"}:
+            return True
+        if status != "processing":
+            return False
+        if claimed_by != self.worker_id or int(current_token or 0) != int(fencing_token):
+            return False
+        if lease_exp is None or float(lease_exp) <= now:
+            return False
+        return True
+
     def renew_consumer_claim(
         self,
         *,
@@ -2097,10 +2169,20 @@ class SqliteEventBus:
             causation_id=event.get("causation_id"),
             policy_context=policy_snap,
             lease_seconds=self.lease_seconds,
-            claim_alive=lambda: self.consumer_claim_alive(
+            claim_alive=lambda: self.consumer_delivery_lease_live(
                 consumer_id=cid,
                 event_id=event_id,
                 fencing_token=claim_token,
+            ),
+            outbox_alive=(
+                (
+                    lambda oid=int(outbox_id), tok=int(outbox_fence): self.outbox_delivery_lease_live(
+                        outbox_id=oid,
+                        fencing_token=tok,
+                    )
+                )
+                if outbox_id is not None and outbox_fence is not None
+                else None
             ),
             run_protected=_uow,
             group=consumer.group,

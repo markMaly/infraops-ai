@@ -24,6 +24,21 @@ import threading
 from contextlib import contextmanager
 
 _EXECUTION_CLAIM_THREAD_LOCK = threading.Lock()
+_SCHEMA_ENROLL_GUARD = threading.Lock()
+_SCHEMA_ENROLL_LOCKS: dict[str, threading.RLock] = {}
+# SQLite busy wait for first enrollment. Not a test timeout: waiters must block
+# until the winner commits DDL instead of shrinking the wait to a 0.25s budget.
+_SCHEMA_ENROLL_BUSY_MS = 5000
+
+
+def _schema_enroll_thread_lock(path: Path) -> threading.RLock:
+    key = str(path)
+    with _SCHEMA_ENROLL_GUARD:
+        lock = _SCHEMA_ENROLL_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _SCHEMA_ENROLL_LOCKS[key] = lock
+        return lock
 
 
 @contextmanager
@@ -260,9 +275,10 @@ def ensure_execution_schema(database):
     Never recreate a partially missing safety ledger (dropped history). First
     enrollment may create both tables together when neither exists yet.
 
-    Concurrent first enrollment uses BEGIN IMMEDIATE so peers typically block
-    rather than observing a partial ledger. A short retry still covers any
-    environment where DDL commits early; fail only when the partial remains.
+    Concurrent first enrollment serializes on a per-database thread lock and
+    uses BEGIN IMMEDIATE so peers wait for the winner instead of observing a
+    partial ledger. ``database is locked`` is retried; fail only when a partial
+    ledger remains after the winner finishes.
     """
     path = Path(database)
     if not _trusted_existing_database(path):
@@ -288,62 +304,82 @@ def ensure_execution_schema(database):
                     observed REAL NOT NULL,
                     detail TEXT
                 )"""
-    # Keep partial-drop detection fast; bound each BEGIN wait to remaining budget.
+    # Partial-drop detection stays bounded; lock waits use SQLite busy_timeout.
     deadline = time.monotonic() + 0.25
     last_missing = None
-    while True:
-        remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
-        with closing(sqlite3.connect(path, timeout=max(0.05, remaining_ms / 1000.0))) as db:
-            db.execute(f"PRAGMA busy_timeout={remaining_ms}")
+    with _schema_enroll_thread_lock(path):
+        while True:
             try:
-                db.execute("BEGIN IMMEDIATE")
-            except sqlite3.OperationalError:
-                if time.monotonic() >= deadline:
+                with closing(
+                    sqlite3.connect(path, timeout=_SCHEMA_ENROLL_BUSY_MS / 1000.0)
+                ) as db:
+                    db.execute(f"PRAGMA busy_timeout={_SCHEMA_ENROLL_BUSY_MS}")
+                    try:
+                        db.execute("BEGIN IMMEDIATE")
+                    except sqlite3.OperationalError as exc:
+                        if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
+                            raise
+                        time.sleep(0.01)
+                        continue
+                    try:
+                        names = {
+                            row[0]
+                            for row in db.execute(
+                                "SELECT name FROM sqlite_master WHERE type='table'"
+                            )
+                        }
+                        present = [name for name in required if name in names]
+                        missing = [name for name in required if name not in names]
+                        if not missing:
+                            _commit_open_transaction(db)
+                            return path
+                        if present and missing:
+                            # Transient during concurrent first enrollment, or stable partial drop.
+                            last_missing = missing
+                            _commit_open_transaction(db)
+                        else:
+                            # Both absent: first enrollment inside one immediate transaction.
+                            db.execute(claims_ddl)
+                            db.execute(journal_ddl)
+                            names = {
+                                row[0]
+                                for row in db.execute(
+                                    "SELECT name FROM sqlite_master WHERE type='table'"
+                                )
+                            }
+                            still_missing = [name for name in required if name not in names]
+                            if not still_missing:
+                                _commit_open_transaction(db)
+                                return path
+                            last_missing = still_missing
+                            _commit_open_transaction(db)
+                    except sqlite3.OperationalError as exc:
+                        try:
+                            if db.in_transaction:
+                                db.execute("ROLLBACK")
+                        except sqlite3.Error:
+                            pass
+                        if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
+                            raise
+                        time.sleep(0.01)
+                        continue
+                    except Exception:
+                        try:
+                            if db.in_transaction:
+                                db.execute("ROLLBACK")
+                        except sqlite3.Error:
+                            pass
+                        raise
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
                     raise
                 time.sleep(0.01)
                 continue
-            try:
-                names = {
-                    row[0]
-                    for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
-                }
-                present = [name for name in required if name in names]
-                missing = [name for name in required if name not in names]
-                if not missing:
-                    _commit_open_transaction(db)
-                    return path
-                if present and missing:
-                    # Transient during concurrent first enrollment, or stable partial drop.
-                    last_missing = missing
-                    _commit_open_transaction(db)
-                else:
-                    # Both absent: first enrollment inside one immediate transaction.
-                    db.execute(claims_ddl)
-                    db.execute(journal_ddl)
-                    names = {
-                        row[0]
-                        for row in db.execute(
-                            "SELECT name FROM sqlite_master WHERE type='table'"
-                        )
-                    }
-                    still_missing = [name for name in required if name not in names]
-                    if not still_missing:
-                        _commit_open_transaction(db)
-                        return path
-                    last_missing = still_missing
-                    _commit_open_transaction(db)
-            except Exception:
-                try:
-                    if db.in_transaction:
-                        db.execute("ROLLBACK")
-                except sqlite3.Error:
-                    pass
-                raise
-        if time.monotonic() >= deadline:
-            raise RuntimeError(
-                "missing_safety_ledger:" + ",".join(last_missing or ["unknown"])
-            )
-        time.sleep(0.01)
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    "missing_safety_ledger:" + ",".join(last_missing or ["unknown"])
+                )
+            time.sleep(0.01)
 
 
 def _hermetic_mutation_runtime():

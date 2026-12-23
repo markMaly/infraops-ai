@@ -48,7 +48,7 @@ class SqliteEventStore:
                     type TEXT NOT NULL,
                     source TEXT NOT NULL,
                     subject TEXT NOT NULL,
-                    observed_at REAL NOT NULL,
+                    observed_at REAL,
                     causation_id TEXT,
                     correlation_id TEXT,
                     schema_version TEXT NOT NULL,
@@ -92,6 +92,44 @@ class SqliteEventStore:
                 db.execute(
                     "ALTER TABLE infra_projections "
                     "ADD COLUMN projection_version INTEGER NOT NULL DEFAULT 0"
+                )
+            event_cols = {
+                row[1]: row[3]
+                for row in db.execute("PRAGMA table_info(infra_events)").fetchall()
+            }
+            # Allow missing observation time to persist as NULL (never fabricate now).
+            if event_cols.get("observed_at") == 1:
+                db.execute(
+                    """
+                    CREATE TABLE infra_events_observed_nullable (
+                        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                        event_id TEXT NOT NULL UNIQUE,
+                        idempotency_key TEXT UNIQUE,
+                        type TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        subject TEXT NOT NULL,
+                        observed_at REAL,
+                        causation_id TEXT,
+                        correlation_id TEXT,
+                        schema_version TEXT NOT NULL,
+                        body TEXT NOT NULL
+                    )
+                    """
+                )
+                db.execute(
+                    """
+                    INSERT INTO infra_events_observed_nullable(
+                        sequence, event_id, idempotency_key, type, source, subject,
+                        observed_at, causation_id, correlation_id, schema_version, body
+                    )
+                    SELECT sequence, event_id, idempotency_key, type, source, subject,
+                           observed_at, causation_id, correlation_id, schema_version, body
+                    FROM infra_events
+                    """
+                )
+                db.execute("DROP TABLE infra_events")
+                db.execute(
+                    "ALTER TABLE infra_events_observed_nullable RENAME TO infra_events"
                 )
             db.commit()
 
@@ -152,7 +190,11 @@ class SqliteEventStore:
                 str(row.get("type") or "unknown"),
                 str(row.get("source") or "unknown"),
                 str(row.get("subject") or "unknown"),
-                float(row.get("observed_at") or time.time()),
+                (
+                    None
+                    if row.get("observed_at") is None
+                    else float(row.get("observed_at"))
+                ),
                 row.get("causation_id"),
                 row.get("correlation_id"),
                 str(row.get("schema_version") or EVENT_SCHEMA_VERSION),
