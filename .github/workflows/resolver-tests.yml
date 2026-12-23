@@ -12,6 +12,11 @@ on:
       - 'gp*/**'
 permissions:
   contents: read
+# Branch-scoped concurrency: one in-flight run per ref; cancel superseded PR pushes
+# only (never cancel main mid-flight). Safe for stacked PR tips.
+concurrency:
+  group: resolver-tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 env:
   INFRAOPS_DEPLOYMENT: test
 
@@ -592,6 +597,11 @@ jobs:
           retention-days: 30
 
   v2381-remount-image:
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
     # V2.38.1 package-native remount image — NEW tag; never overwrites Exact f98a2ed9.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -623,6 +633,25 @@ jobs:
           assert r['production_go'] is False
           assert r.get('satisfies_prod_container_e2e') is False
           print('v2381_remount_evidence_ok', r['docker']['image_id'][:19])
+          PY
+      - name: Remount image CycloneDX SBOM (not Exact frozen SBOM)
+        run: |
+          set -euo pipefail
+          IMAGE_ID="$(python3 -c 'import json;print(json.load(open("docs/v2381/evidence/v2381-remount-image-evidence.json"))["docker"]["image_id"])')"
+          test -n "${IMAGE_ID}"
+          test "${IMAGE_ID}" != "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca"
+          trivy image --format cyclonedx --output docs/v2381/evidence/sbom-cyclonedx.json "${IMAGE_ID}"
+          test -s docs/v2381/evidence/sbom-cyclonedx.json
+          python3 - <<PY
+          import json
+          d=json.load(open("docs/v2381/evidence/sbom-cyclonedx.json"))
+          assert d.get("bomFormat")=="CycloneDX"
+          comp=(d.get("metadata") or {}).get("component") or {}
+          blob=json.dumps(comp)
+          image="${IMAGE_ID}"
+          assert image in blob or image.split(":",1)[1] in blob, (image, comp)
+          assert "f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca" not in blob
+          print("remount_sbom_ok", image[:19])
           PY
       - name: Mandatory production-container E2E (real agent_main HTTP)
         env:
@@ -711,6 +740,116 @@ jobs:
           assert d['gates']['trivy_crit_high']=='PASS'
           print('build003_external_evidence_ok', d['source_sha'][:12], d['image_id'][:19])
           PY
+      - name: Trusted artifact provenance (Ed25519; unkeyed SHA-256 insufficient)
+        env:
+          PYTHONPATH: 'tests:.'
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Authentic BUILD-003 provenance: Ed25519 + workflow identity + source/tree
+          # bind + immutable digest + CycloneDX SBOM + cross-artifact consistency +
+          # independent acceptance. Content-addressed SHA-256 alone is NOT enough.
+          #
+          # Shallow pull_request merge checkouts omit the PR-head object; fetch it
+          # so Exact source_sha^{tree} resolves (no trust bypass — same SHA).
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --depth=1 origin "${{ github.event.pull_request.head.sha }}"
+            TREE="$(git rev-parse '${{ github.event.pull_request.head.sha }}^{tree}')"
+            SOURCE_SHA="${{ github.event.pull_request.head.sha }}"
+          else
+            TREE="$(git rev-parse 'HEAD^{tree}')"
+            SOURCE_SHA="$(git rev-parse HEAD)"
+          fi
+          # Do not collect/sign a mid-suite CI matrix as the final gate.
+          # trusted_ci_security stays PENDING until trusted-release-finalize.
+          PYTHONPATH=tests:. python3 -B scripts/trusted_release_provenance.py assemble \
+            --evidence-dir docs/v2381/evidence \
+            --source-sha "${SOURCE_SHA}" \
+            --git-tree-sha "${TREE}" \
+            --acceptance-verdict HOLD \
+            --require-ci-identity
+          test -s docs/v2381/evidence/trusted-release-provenance.json
+          test -s docs/v2381/evidence/independent-acceptance-evidence.json
+          # Bind tree to provenance source_sha (PR head), not merge-ref HEAD —
+          # pull_request merge commits can differ in tree from the PR tip.
+          SOURCE="$(python3 -c 'import json;print(json.load(open("docs/v2381/evidence/trusted-release-provenance.json"))["source_sha"])')"
+          TREE="$(git rev-parse "${SOURCE}^{tree}")"
+          PYTHONPATH=tests:. python3 -B scripts/trusted_release_provenance.py verify \
+            --provenance docs/v2381/evidence/trusted-release-provenance.json \
+            --acceptance docs/v2381/evidence/independent-acceptance-evidence.json \
+            --expect-source-sha "${SOURCE}" \
+            --expect-git-tree-sha "${TREE}" \
+            --require-ci-identity \
+            --ci-integrity
+          # Trusted verify binds the pin-file signer. Empty pins stay fail-closed.
+          set +e
+          PYTHONPATH=tests:. python3 -B scripts/trusted_release_provenance.py verify \
+            --provenance docs/v2381/evidence/trusted-release-provenance.json \
+            --acceptance docs/v2381/evidence/independent-acceptance-evidence.json \
+            --expect-source-sha "${SOURCE}" \
+            --expect-git-tree-sha "${TREE}" \
+            --require-ci-identity \
+            > /tmp/trusted-signer-verify.json
+          trusted=$?
+          set -e
+          test "${trusted}" -ne 0
+          python3 - <<'PY'
+          import json
+          d=json.load(open("/tmp/trusted-signer-verify.json"))
+          assert d["ok"] is False
+          assert d["reason"]=="pinned_trust_roots_unprovisioned", d
+          print("trusted_signer_fail_closed", d["reason"])
+          PY
+          # Fail-closed deploy authorization must DENY without operator GO.
+          set +e
+          PYTHONPATH=tests:. python3 -B scripts/deploy_authorization.py check \
+            --provenance docs/v2381/evidence/trusted-release-provenance.json \
+            --acceptance docs/v2381/evidence/independent-acceptance-evidence.json \
+            --out docs/v2381/evidence/deploy-authorization.json
+          deny=$?
+          set -e
+          test "${deny}" -ne 0
+          python3 - <<'PY'
+          import json
+          p=json.load(open('docs/v2381/evidence/trusted-release-provenance.json'))
+          a=json.load(open('docs/v2381/evidence/independent-acceptance-evidence.json'))
+          d=json.load(open('docs/v2381/evidence/deploy-authorization.json'))
+          assert p['algorithm']=='ed25519'
+          assert p['unkeyed_sha256_insufficient'] is True
+          assert p['build_003_trust']=='CRYPTOGRAPHIC_ED25519'
+          assert p['sbom']['validated'] is True
+          assert p['sbom']['image_id']==p['image_id']
+          assert p['gates']['trusted_ci_security']=='PENDING'
+          assert p['cross_artifact']['consistent'] is True
+          assert a['independent_of_build_evidence'] is True
+          assert a['public_key_ed25519'] != p['public_key_ed25519']
+          assert d['authorized'] is False
+          assert d['fail_closed'] is True
+          print('trusted_provenance_ok', p['source_sha'][:12], p['git_tree_sha'][:12], p['image_id'][:19])
+          PY
+      - name: Check tested archive binding before attestation
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          root = Path("docs/v2381/evidence")
+          archive = root / "infraops-ai-2.38.1-remount.docker.tar.gz"
+          p = json.loads((root / "trusted-release-provenance.json").read_text())
+          head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
+          assert head == os.environ["GITHUB_SHA"] == p["source_sha"]
+          assert tree == p["git_tree_sha"]
+          with archive.open("rb") as f:
+              actual = hashlib.file_digest(f, "sha256").hexdigest()
+          assert actual == p["artifact_sha256"][archive.name]
+          PY
+      - name: Attest tested archive on landed main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: docs/v2381/evidence/infraops-ai-2.38.1-remount.docker.tar.gz
       - name: Package-native process E2E + FIX-101 parity/security
         env:
           PYTHONPATH: 'tests:.'
@@ -770,6 +909,9 @@ jobs:
             docs/v2381/evidence/v2381-prod-container-e2e-evidence.sha256
             docs/v2381/evidence/build-003-release-evidence.json
             docs/v2381/evidence/build-003-release-evidence.sha256
+            docs/v2381/evidence/trusted-release-provenance.json
+            docs/v2381/evidence/independent-acceptance-evidence.json
+            docs/v2381/evidence/deploy-authorization.json
           if-no-files-found: error
           retention-days: 90
       - if: success()
@@ -779,6 +921,20 @@ jobs:
           path: |
             docs/v2381/evidence/build-003-release-evidence.json
             docs/v2381/evidence/build-003-release-evidence.sha256
+            docs/v2381/evidence/trusted-release-provenance.json
+            docs/v2381/evidence/independent-acceptance-evidence.json
+            docs/v2381/evidence/deploy-authorization.json
+          if-no-files-found: error
+          retention-days: 90
+      - if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: trusted-release-provenance
+          path: |
+            docs/v2381/evidence/trusted-release-provenance.json
+            docs/v2381/evidence/independent-acceptance-evidence.json
+            docs/v2381/evidence/deploy-authorization.json
+            docs/v2381/evidence/sbom-cyclonedx.json
           if-no-files-found: error
           retention-days: 90
 
@@ -826,3 +982,154 @@ jobs:
           path: ${{ runner.temp }}/v2381-remount-playwright
           if-no-files-found: ignore
           retention-days: 30
+
+  trusted-release-finalize:
+    # Post-suite CI matrix: never sign a mid-run snapshot as the final gate.
+    needs:
+      - tests
+      - v237-artifact-acceptance
+      - v237-generated-runtime-recovery
+      - grafana-webhook-generated-runtime-e2e
+      - aud-r2-03-generated-agent-runtime
+      - sandbox-integration
+      - ui-playwright-e2e
+      - ui-acceptance-gallery
+      - v2381-remount-image
+      - v2381-remount-playwright
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: '3.12.3'
+      - run: pip install -r requirements-integrations.lock.txt
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: trusted-release-provenance
+          path: docs/v2381/evidence
+      - name: Wait for tip suite then re-collect CI matrix
+        env:
+          PYTHONPATH: 'tests:.'
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            SOURCE_SHA="${{ github.event.pull_request.head.sha }}"
+          else
+            SOURCE_SHA="$(git rev-parse HEAD)"
+          fi
+          PYTHONPATH=tests:. python3 -B scripts/collect_ci_matrix.py \
+            --sha "${SOURCE_SHA}" \
+            --out docs/v2381/evidence/ci-matrix.json \
+            --wait-for-complete \
+            --timeout-seconds 4800
+          python3 - <<'PY'
+          import json
+          m=json.load(open("docs/v2381/evidence/ci-matrix.json"))
+          assert m.get("collected_after_suite") is True
+          assert m.get("incomplete_is_not_pass") is True
+          for key in ("security_suite","unique_required_ci","prod_equivalent_accept","extended"):
+              assert m.get(key) is True, (key, m.get(key), m.get("observed_conclusions"))
+          print("post_suite_ci_matrix_ok")
+          PY
+      - name: Re-sign provenance with post-suite matrix and require complete gates
+        env:
+          PYTHONPATH: 'tests:.'
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --depth=1 origin "${{ github.event.pull_request.head.sha }}"
+            SOURCE_SHA="${{ github.event.pull_request.head.sha }}"
+            TREE="$(git rev-parse "${SOURCE_SHA}^{tree}")"
+          else
+            SOURCE_SHA="$(git rev-parse HEAD)"
+            TREE="$(git rev-parse 'HEAD^{tree}')"
+          fi
+          PYTHONPATH=tests:. python3 -B scripts/trusted_release_provenance.py attach-ci-matrix \
+            --provenance docs/v2381/evidence/trusted-release-provenance.json \
+            --ci-matrix docs/v2381/evidence/ci-matrix.json \
+            --out docs/v2381/evidence/trusted-release-provenance.json \
+            --expect-source-sha "${SOURCE_SHA}" \
+            --expect-git-tree-sha "${TREE}"
+          PYTHONPATH=tests:. python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+          import sys
+          sys.path.insert(0, "scripts")
+          from trusted_release_provenance import assemble_independent_acceptance, write_json
+          provenance = json.loads(Path("docs/v2381/evidence/trusted-release-provenance.json").read_text())
+          acceptance = assemble_independent_acceptance(
+              provenance=provenance,
+              private_key=Ed25519PrivateKey.generate(),
+              key_source="ephemeral_ci_independent",
+              verdict="HOLD",
+          )
+          write_json(Path("docs/v2381/evidence/independent-acceptance-evidence.json"), acceptance)
+          PY
+          PYTHONPATH=tests:. python3 -B scripts/trusted_release_provenance.py verify \
+            --provenance docs/v2381/evidence/trusted-release-provenance.json \
+            --acceptance docs/v2381/evidence/independent-acceptance-evidence.json \
+            --expect-source-sha "${SOURCE_SHA}" \
+            --expect-git-tree-sha "${TREE}" \
+            --require-ci-identity \
+            --require-complete-gates \
+            --ci-integrity
+          set +e
+          PYTHONPATH=tests:. python3 -B scripts/trusted_release_provenance.py verify \
+            --provenance docs/v2381/evidence/trusted-release-provenance.json \
+            --acceptance docs/v2381/evidence/independent-acceptance-evidence.json \
+            --expect-source-sha "${SOURCE_SHA}" \
+            --expect-git-tree-sha "${TREE}" \
+            --require-ci-identity \
+            --require-complete-gates \
+            > /tmp/trusted-signer-verify.json
+          trusted=$?
+          set -e
+          test "${trusted}" -ne 0
+          python3 - <<'PY'
+          import json
+          d=json.load(open("/tmp/trusted-signer-verify.json"))
+          p=json.load(open("docs/v2381/evidence/trusted-release-provenance.json"))
+          assert d["ok"] is False
+          assert d["reason"]=="pinned_trust_roots_unprovisioned", d
+          assert isinstance(p.get("remount_provenance"), dict)
+          assert p["remount_provenance"].get("signature_ed25519")
+          print("trusted_signer_fail_closed", d["reason"])
+          PY
+          set +e
+          PYTHONPATH=tests:. python3 -B scripts/deploy_authorization.py check \
+            --provenance docs/v2381/evidence/trusted-release-provenance.json \
+            --acceptance docs/v2381/evidence/independent-acceptance-evidence.json \
+            --out docs/v2381/evidence/deploy-authorization.json
+          deny=$?
+          set -e
+          test "${deny}" -ne 0
+          python3 - <<'PY'
+          import json
+          p=json.load(open("docs/v2381/evidence/trusted-release-provenance.json"))
+          d=json.load(open("docs/v2381/evidence/deploy-authorization.json"))
+          assert p["gates"]["trusted_ci_security"]=="PASS"
+          assert isinstance(p.get("remount_provenance"), dict)
+          assert p["remount_provenance"].get("signature_ed25519")
+          assert d["authorized"] is False
+          assert d["fail_closed"] is True
+          print("finalize_complete_gates_ok", p["source_sha"][:12])
+          PY
+      - if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: trusted-release-provenance-final
+          path: |
+            docs/v2381/evidence/trusted-release-provenance.json
+            docs/v2381/evidence/independent-acceptance-evidence.json
+            docs/v2381/evidence/ci-matrix.json
+            docs/v2381/evidence/deploy-authorization.json
+          if-no-files-found: error
+          retention-days: 90

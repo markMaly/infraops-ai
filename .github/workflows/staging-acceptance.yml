@@ -8,6 +8,11 @@ on:
   pull_request:
     branches: ["main"]
 
+# Branch-scoped concurrency — cancel superseded PR runs; keep main runs.
+concurrency:
+  group: staging-acceptance-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   # AUD-R4-08: mandatory acceptance against Chainguard/Wolfi production candidate.
   # Debian staging compose job below stays useful and separate — do not merge them.

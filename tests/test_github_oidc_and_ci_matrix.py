@@ -1,0 +1,161 @@
+"""OIDC JWT verification and honest CI matrix collection."""
+from __future__ import annotations
+
+import base64
+import json
+import sys
+import time
+import unittest
+from pathlib import Path
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import collect_ci_matrix  # type: ignore  # noqa: E402
+import github_oidc_identity as oidc  # type: ignore  # noqa: E402
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+class GithubOidcAndCiMatrixTests(unittest.TestCase):
+    def _sign_jwt(self, claims: dict, key, kid: str = "test-kid") -> tuple[str, dict]:
+        header = {"alg": "RS256", "kid": kid, "typ": "JWT"}
+        h = _b64url(json.dumps(header, separators=(",", ":")).encode())
+        p = _b64url(json.dumps(claims, separators=(",", ":")).encode())
+        sig = key.sign(f"{h}.{p}".encode("ascii"), padding.PKCS1v15(), hashes.SHA256())
+        token = f"{h}.{p}.{_b64url(sig)}"
+        pub = key.public_key().public_numbers()
+        jwks = {
+            "keys": [
+                {
+                    "kty": "RSA",
+                    "kid": kid,
+                    "n": _b64url(pub.n.to_bytes((pub.n.bit_length() + 7) // 8, "big")),
+                    "e": _b64url(pub.e.to_bytes((pub.e.bit_length() + 7) // 8, "big")),
+                }
+            ]
+        }
+        return token, jwks
+
+    def test_valid_oidc_jwt_accepted(self):
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        now = int(time.time())
+        token, jwks = self._sign_jwt(
+            {
+                "iss": oidc.ISSUER,
+                "aud": oidc.AUDIENCE,
+                "exp": now + 300,
+                "nbf": now - 10,
+                "repository": oidc.REPOSITORY,
+                "workflow": "Resolver tests",
+                "run_id": "99",
+                "sha": "a" * 40,
+            },
+            key,
+        )
+        claims = oidc.verify_oidc_jwt(token, jwks=jwks, now=now)
+        self.assertEqual(claims["run_id"], "99")
+
+    def test_forged_oidc_signature_rejected(self):
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        now = int(time.time())
+        token, _ = self._sign_jwt(
+            {
+                "iss": oidc.ISSUER,
+                "aud": oidc.AUDIENCE,
+                "exp": now + 300,
+                "repository": oidc.REPOSITORY,
+            },
+            key,
+        )
+        _, wrong_jwks = self._sign_jwt({"iss": oidc.ISSUER}, other)
+        with self.assertRaises(RuntimeError) as ctx:
+            oidc.verify_oidc_jwt(token, jwks=wrong_jwks, now=now)
+        self.assertIn(
+            str(ctx.exception),
+            {"github_oidc_signature_invalid", "github_oidc_kid_unknown"},
+        )
+
+    def test_wrong_oidc_audience_rejected(self):
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        now = int(time.time())
+        token, jwks = self._sign_jwt(
+            {
+                "iss": oidc.ISSUER,
+                "aud": "someone-else",
+                "exp": now + 300,
+                "repository": oidc.REPOSITORY,
+            },
+            key,
+        )
+        with self.assertRaises(RuntimeError) as ctx:
+            oidc.verify_oidc_jwt(token, jwks=jwks, now=now)
+        self.assertEqual(str(ctx.exception), "github_oidc_audience_mismatch")
+
+    def test_pr_reproof_uses_actions_head_not_merge_sha(self):
+        from unittest.mock import patch
+
+        pr_head = "b" * 40
+        merge_sha = "c" * 40
+        run = {
+            "id": 99,
+            "name": "Resolver tests",
+            "event": "pull_request",
+            "head_sha": pr_head,
+            "repository": {"full_name": oidc.REPOSITORY},
+            "pull_requests": [{"head": {"sha": pr_head}}],
+        }
+        with patch.object(oidc, "_http_json", return_value=run):
+            ok, reason, _ = oidc.verify_actions_run(
+                repository=oidc.REPOSITORY,
+                run_id="99",
+                expect_workflow="Resolver tests",
+                expect_sha=pr_head,
+                token="fixture-token",
+            )
+            self.assertTrue(ok, reason)
+            bad, bad_reason, _ = oidc.verify_actions_run(
+                repository=oidc.REPOSITORY,
+                run_id="99",
+                expect_workflow="Resolver tests",
+                expect_sha=merge_sha,
+                token="fixture-token",
+            )
+            self.assertFalse(bad)
+            self.assertEqual(bad_reason, "github_actions_sha_mismatch")
+
+    def test_release_matrix_requires_integrated_rc_jobs(self):
+        jobs = {name: "success" for name in collect_ci_matrix.UNIQUE_CHECKS}
+        def complete(results):
+            return collect_ci_matrix.matrix_from_conclusions(
+                results, source_sha="a" * 40
+            )["unique_required_ci"]
+
+        self.assertTrue(complete(jobs))
+        for name in ("phase3-digital-twin", "isolated-lab", "isolated-scenarios",
+                     "staging", "smoke", "monitoring-rules"):
+            with self.subTest(job=name):
+                self.assertFalse(complete({k: v for k, v in jobs.items() if k != name}))
+                for state in ("skipped", "failure", "in_progress", "cancelled"):
+                    self.assertFalse(complete({**jobs, name: state}))
+
+    def test_incomplete_checks_are_not_pass(self):
+        matrix = collect_ci_matrix.matrix_from_conclusions(
+            {"prod-equivalent-accept": "success", "extended": "in_progress"},
+            source_sha="a" * 40,
+        )
+        self.assertTrue(matrix["prod_equivalent_accept"])
+        self.assertFalse(matrix["extended"])
+        self.assertFalse(matrix["security_suite"])
+        self.assertFalse(matrix["unique_required_ci"])
+        self.assertTrue(matrix["incomplete_is_not_pass"])
+
+
+if __name__ == "__main__":
+    unittest.main()
