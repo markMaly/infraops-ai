@@ -9,7 +9,7 @@
   "tip_sha": null,
   "build_003": "NOT IMPLEMENTED",
   "build_003_path": "EXTERNAL_CI_ARTIFACT",
-  "build_003_note": "RC isolated Smart Home integration. Local generation matches CI job 158971008635. BUILD-003 remains HOLD. No signed release or deployment approval.",
+  "build_003_note": "RC isolated Premium UX integration. Local generation from the upgrade chain. BUILD-003 remains HOLD. No signed release or deployment approval.",
   "external_evidence": {
     "schema": "build003_release_evidence_v1",
     "assembler": "scripts/build003_release_evidence.py",
@@ -52,14 +52,14 @@
     "requirements": "requirements-integrations.lock.txt",
     "requirements_sha256": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72",
     "app_py": "generated_upgrade_chain_v2381",
-    "app_py_sha256": "13b0f6d5576c3ee94aa1c5f6dca231a5d28f2707c37439c1b082582e6c9a6fd8",
+    "app_py_sha256": "91953607777f114b5fbc992bc720756d14df7d804859af50193c2675aa156b3e",
     "executor_sha256": "41ab43728a1a222170da7f6795396531e3652b5c73e9edf9e5ae8940b56f31aa",
-    "release_content_sha256": "24d63d7b8841a22cd9dc0966e027ac60db5fc559b725eb72503a5dbefe218d98",
+    "release_content_sha256": "99c50f0627895fb0e80727f09985165cf366b439db18ff556a2ed4ee5b5369a3",
     "provenance": {
       "kind": "generated_upgrade_chain",
-      "route": "supported chain → 2.37 → upgrade-infraops-v238.py → 2.38 → upgrade-infraops-v2381.py → 2.38.1",
+      "route": "supported chain → 2.37 → upgrade-infraops-v238.py → 2.38 → upgrade-infraops-v2381.py → 2.38.1 (Phase 10 premium UX routes folded)",
       "upgrade_script": "upgrades/upgrade-infraops-v2381.py",
-      "upgrade_script_sha256": "111cf4c22043bf525a009e77049c74ede5b28230bea438b6f755d8caef2fdafe",
+      "upgrade_script_sha256": "82e46ac9ca315be5ae0e162905476d9861c6496580627c46325216e1571f8bdd",
       "not_exact_f98a2ed9": true,
       "not_source_app_py": true
     }

@@ -12,7 +12,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Literal, Mapping, Sequence
 
-SCHEMA_VERSION = "jarvis-premium-ux-v1"
+PREMIUM_UX_SCHEMA_VERSION = "jarvis-premium-ux-v1"
+# Flatten-safe alias used only inside this module's dataclasses (unique global name).
 
 # Parallel engineering slice vocabulary (full-parallel brief).
 SliceStatus = Literal[
@@ -34,7 +35,7 @@ HonestyStatus = Literal[
 ]
 
 PanelState = Literal["live", "unavailable", "unknown", "scaffold", "static_fallback"]
-AuthorityKind = Literal["none"]
+PremiumUxAuthorityKind = Literal["none"]
 
 ACCEPTANCE_CRITERION_IDS: tuple[str, ...] = (
     "P10-A1",
@@ -57,6 +58,18 @@ HONESTY_PANEL_IDS: tuple[str, ...] = (
     "safety",
     "feature_status",
     "production_acceptance",
+)
+
+# Workstream I — operational screens fed by runtime feature services.
+# All are sensitive: presentation must require admin auth for payloads.
+OPERATIONAL_SCREEN_IDS: tuple[str, ...] = (
+    "digital_twin",
+    "incidents",
+    "predictions",
+    "remediation_simulation",
+    "network_health",
+    "backup_status",
+    "security_posture",
 )
 
 _SLICE_STATUSES = frozenset(
@@ -127,7 +140,7 @@ class AcceptanceCriterion:
     passed: bool = False
     evidence_class: str = "unavailable"
     detail: str = ""
-    schema_version: str = SCHEMA_VERSION
+    schema_version: str = PREMIUM_UX_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", _require_nonempty("id", self.id))
@@ -135,7 +148,7 @@ class AcceptanceCriterion:
             raise ValueError("acceptance_criterion_id_unknown")
         object.__setattr__(self, "title", _require_nonempty("title", self.title))
         object.__setattr__(self, "measure", _require_nonempty("measure", self.measure))
-        if self.schema_version != SCHEMA_VERSION:
+        if self.schema_version != PREMIUM_UX_SCHEMA_VERSION:
             raise ValueError("premium_ux_schema_version_mismatch")
 
 
@@ -155,11 +168,11 @@ class FeatureStatusRecord:
     honesty_status: HonestyStatus
     operator_go: bool = False
     hermetic_only: bool = False
-    authority: AuthorityKind = "none"
+    authority: PremiumUxAuthorityKind = "none"
     phase: int = 10
     detail: str = ""
     blockers: tuple[str, ...] = ()
-    schema_version: str = SCHEMA_VERSION
+    schema_version: str = PREMIUM_UX_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "feature_id", _require_nonempty("feature_id", self.feature_id))
@@ -169,7 +182,7 @@ class FeatureStatusRecord:
             raise ValueError("premium_ux_authority_must_be_none")
         if self.phase < 1 or self.phase > 10:
             raise ValueError("phase_out_of_range")
-        if self.schema_version != SCHEMA_VERSION:
+        if self.schema_version != PREMIUM_UX_SCHEMA_VERSION:
             raise ValueError("premium_ux_schema_version_mismatch")
         if self.hermetic_only and self.operator_go:
             raise ValueError("hermetic_accepted_cannot_claim_operator_go")
@@ -196,6 +209,52 @@ class FeatureStatusRecord:
 
 
 @dataclass(frozen=True)
+class OperationalScreen:
+    """One Premium UX operational screen bound to a runtime feature service.
+
+    Sensitive by default — never expose via unauthenticated GET. Unavailable /
+    unknown when evidence is missing; never invents healthy inventory.
+    """
+
+    screen_id: str
+    title: str
+    state: PanelState
+    summary: str
+    source_path: str
+    error_id: str | None = None
+    sensitive: bool = True
+    invents_inventory: bool = False
+    invents_healthy_empty: bool = False
+    physical_writes: bool = False
+    authority: PremiumUxAuthorityKind = "none"
+    detail: Mapping[str, Any] = field(default_factory=dict)
+    schema_version: str = PREMIUM_UX_SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "screen_id", _require_nonempty("screen_id", self.screen_id))
+        if self.screen_id not in OPERATIONAL_SCREEN_IDS:
+            raise ValueError("operational_screen_id_unknown")
+        object.__setattr__(self, "title", _require_nonempty("title", self.title))
+        object.__setattr__(self, "summary", _require_nonempty("summary", self.summary))
+        object.__setattr__(self, "state", _require_panel_state(self.state))
+        object.__setattr__(self, "source_path", _require_nonempty("source_path", self.source_path))
+        if self.authority != "none":
+            raise ValueError("premium_ux_authority_must_be_none")
+        if self.physical_writes:
+            raise ValueError("operational_screen_physical_writes_forbidden")
+        if self.invents_inventory or self.invents_healthy_empty:
+            raise ValueError("operational_screen_invention_forbidden")
+        if not self.sensitive:
+            raise ValueError("operational_screen_must_be_sensitive")
+        if self.error_id is not None:
+            object.__setattr__(self, "error_id", _require_nonempty("error_id", self.error_id))
+        if self.schema_version != PREMIUM_UX_SCHEMA_VERSION:
+            raise ValueError("premium_ux_schema_version_mismatch")
+        # Frozen dataclass: freeze detail mapping as a plain dict copy.
+        object.__setattr__(self, "detail", dict(self.detail or {}))
+
+
+@dataclass(frozen=True)
 class HonestyPanel:
     """Command Center honesty panel — unavailable/unknown are first-class."""
 
@@ -207,10 +266,10 @@ class HonestyPanel:
     invents_healthy_empty: bool = False
     stamp_as_ran: bool = False
     device_count: int | None = None
-    authority: AuthorityKind = "none"
+    authority: PremiumUxAuthorityKind = "none"
     ran: bool = False
     detail: str = ""
-    schema_version: str = SCHEMA_VERSION
+    schema_version: str = PREMIUM_UX_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "panel_id", _require_nonempty("panel_id", self.panel_id))
@@ -231,7 +290,7 @@ class HonestyPanel:
         if self.state == "static_fallback" and self.device_count is not None:
             # Static catalog rows are not live inventory counts.
             raise ValueError("static_fallback_cannot_claim_live_device_count")
-        if self.schema_version != SCHEMA_VERSION:
+        if self.schema_version != PREMIUM_UX_SCHEMA_VERSION:
             raise ValueError("premium_ux_schema_version_mismatch")
 
 
@@ -246,9 +305,9 @@ class ProductionGoNoGo:
     reasons: tuple[str, ...]
     tip_sha: str | None = None
     image_digest: str | None = None
-    authority: AuthorityKind = "none"
+    authority: PremiumUxAuthorityKind = "none"
     generated_at: float = field(default_factory=time.time)
-    schema_version: str = SCHEMA_VERSION
+    schema_version: str = PREMIUM_UX_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
         if self.decision not in ("GO", "NO_GO"):
@@ -256,7 +315,7 @@ class ProductionGoNoGo:
         if self.authority != "none":
             raise ValueError("premium_ux_authority_must_be_none")
         object.__setattr__(self, "generated_at", _ts(self.generated_at))
-        if self.schema_version != SCHEMA_VERSION:
+        if self.schema_version != PREMIUM_UX_SCHEMA_VERSION:
             raise ValueError("premium_ux_schema_version_mismatch")
         # Hard honesty: GO requires operator authorization; never from CI alone.
         if self.decision == "GO":
@@ -281,8 +340,8 @@ class CatalogAuthorityReport:
     overhaul_ids: tuple[str, ...]
     identical: bool
     divergences: tuple[str, ...]
-    authority: AuthorityKind = "none"
-    schema_version: str = SCHEMA_VERSION
+    authority: PremiumUxAuthorityKind = "none"
+    schema_version: str = PREMIUM_UX_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
         if self.authority != "none":
@@ -291,7 +350,7 @@ class CatalogAuthorityReport:
             raise ValueError("identical_catalog_cannot_list_divergences")
         if not self.identical and not self.divergences:
             raise ValueError("divergent_catalog_requires_divergences")
-        if self.schema_version != SCHEMA_VERSION:
+        if self.schema_version != PREMIUM_UX_SCHEMA_VERSION:
             raise ValueError("premium_ux_schema_version_mismatch")
 
 
@@ -379,6 +438,26 @@ def honesty_panel_to_dict(row: HonestyPanel) -> dict[str, Any]:
     }
     if row.device_count is not None:
         out["device_count"] = row.device_count
+    return out
+
+
+def operational_screen_to_dict(row: OperationalScreen) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "screen_id": row.screen_id,
+        "title": row.title,
+        "state": row.state,
+        "summary": row.summary,
+        "source_path": row.source_path,
+        "sensitive": True,
+        "invents_inventory": False,
+        "invents_healthy_empty": False,
+        "physical_writes": False,
+        "authority": row.authority,
+        "detail": dict(row.detail),
+        "schema_version": row.schema_version,
+    }
+    if row.error_id:
+        out["error_id"] = row.error_id
     return out
 
 

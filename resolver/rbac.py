@@ -84,6 +84,9 @@ _EXACT_PATH_PERMISSIONS: dict[tuple[str, str], str] = {
     ("POST", "/operator-config"): PERM_SETTINGS_ADMIN,
     ("GET", "/operator-config"): PERM_SETTINGS_ADMIN,
     ("POST", "/integrations"): PERM_INTEGRATIONS_ADMIN,
+    # Operational infrastructure reads — viewers with api.read alone are denied.
+    ("GET", "/wan-health"): PERM_API_WRITE,
+    ("GET", "/recovery-readiness"): PERM_API_WRITE,
 }
 
 _PREFIX_PATH_PERMISSIONS: tuple[tuple[str, str, str], ...] = (
@@ -96,6 +99,11 @@ _PREFIX_PATH_PERMISSIONS: tuple[tuple[str, str, str], ...] = (
     ("POST", "/emergency", PERM_RECOVERY_ADMIN),
     ("POST", "/autonomy", PERM_RECOVERY_ADMIN),
     ("POST", "/cascade-protection", PERM_RECOVERY_ADMIN),
+    # Premium UX operational compose is administrator-only (not viewer api.read).
+    ("GET", "/api/premium-ux/operations", PERM_SETTINGS_ADMIN),
+    ("GET", "/premium-ux/operations", PERM_SETTINGS_ADMIN),
+    ("POST", "/api/premium-ux", PERM_SETTINGS_ADMIN),
+    ("POST", "/premium-ux", PERM_SETTINGS_ADMIN),
 )
 
 

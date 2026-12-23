@@ -426,7 +426,7 @@ jobs:
           docker network rm infraops-zap-net || true
 
   # AUD-R3-07 / AUD-R2-01: separate authenticated *active* DAST — do not merge into
-  # zap-isolated-rc (/health). Generated V2.38 RC, synthetic infra, mutations off.
+  # zap-isolated-rc (/health). Generated V2.38.1 RC, synthetic infra, mutations off.
   # Fail closed on Crit/High + scanner execution failures (never report-existence alone).
   # Authenticated /budget restored via AUD-R3-03 flatten rewrite (8456b08 ancestry).
   zap-authenticated-dast:

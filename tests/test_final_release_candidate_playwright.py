@@ -239,6 +239,69 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
         self.page.wait_for_timeout(500)
         expect(self.page.locator("#main")).to_contain_text("Deployment")
         self._shot("mobile-375-more")
+        self.page.goto(f"{self.base}/#premiumuxops", wait_until="domcontentloaded")
+        self.page.wait_for_selector("#main", state="visible", timeout=15000)
+        self.page.wait_for_timeout(600)
+        expect(self.page.locator("#main")).to_contain_text("Premium UX operations")
+        overflow = self.page.evaluate(
+            "() => ({doc: document.documentElement.scrollWidth, win: window.innerWidth})"
+        )
+        self.assertLessEqual(overflow["doc"], overflow["win"] + 2)
+        self._shot("mobile-375-premiumuxops")
+
+    def test_11_premium_ux_honesty_page(self):
+        self._goto("premiumux")
+        expect(self.page.locator("#main")).to_contain_text("Premium UX acceptance")
+        expect(self.page.locator("#main")).to_contain_text("NO-GO")
+        expect(self.page.locator("#main")).to_contain_text("production_go=false")
+        expect(self.page.locator("#main")).to_contain_text("final_acceptance=false")
+        body = self.page.locator("#main").inner_text()
+        self.assertNotIn("Final Acceptance declared", body)
+        self._shot("desktop-premiumux")
+
+    def test_12_premium_ux_operations_authorized(self):
+        self._goto("premiumuxops")
+        expect(self.page.locator("#main")).to_contain_text("Premium UX operations")
+        expect(self.page.locator("#main")).to_contain_text("authZ required")
+        expect(self.page.locator("#main")).to_contain_text("Digital Twin")
+        expect(self.page.locator("#main")).to_contain_text("Network health")
+        expect(self.page.locator("#main")).to_contain_text("Backup status")
+        self._shot("desktop-premiumuxops")
+
+    def test_13_premium_ux_operations_unauth_lock(self):
+        def deny_ops(route):
+            route.fulfill(
+                status=403,
+                content_type="application/json",
+                body=(
+                    '{"ok":false,"error":"administrator_authorization_required",'
+                    '"error_id":"administrator_authorization_required","authority":"none",'
+                    '"physical_writes":false,"production_go":false,"final_acceptance":false}'
+                ),
+            )
+
+        self.page.route("**/api/premium-ux/operations**", deny_ops)
+        self.page.route("**/premium-ux/operations**", deny_ops)
+        self._goto("premiumuxops")
+        expect(self.page.locator("#main")).to_contain_text("administrator_authorization_required")
+        expect(self.page.locator("#main")).to_contain_text("No sensitive rows shown")
+        body = self.page.locator("#main").inner_text()
+        self.assertNotIn("TOPOLOGY-SECRET", body)
+        # Fail closed: unauth compose must not hydrate live JI cards.
+        self.assertNotIn("3 claim(s)", body)
+        self.assertNotIn("Active 1", body)
+        self.assertNotIn("1 forecast(s)", body)
+        self.assertNotIn("1 WAN probe", body)
+        self.assertNotIn("1 recovery check", body)
+        self._shot("desktop-premiumuxops-unauth")
+        self.page.unroute("**/api/premium-ux/operations**")
+        self.page.unroute("**/premium-ux/operations**")
+
+    def test_14_network_wan_cookie_session(self):
+        self._goto("network")
+        expect(self.page.locator("#main")).to_contain_text("WAN health")
+        expect(self.page.locator("#main")).to_contain_text("starlink")
+        self._shot("desktop-network-wan")
 
 
 if __name__ == "__main__":
