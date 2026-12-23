@@ -56,3 +56,66 @@ class IsolatedEvidenceTests(unittest.TestCase):
         self.assertFalse(persist_recovery(self.path, dict(evidence, run_id="unrelated")))
         self.assertFalse(persist_recovery(self.path, dict(evidence, rolled_back=True)))
         self.assertEqual(len(self.memory.list_remediations("test-fp")), 1)
+
+    def _report(self, recovered, *, unreachable=False):
+        name = "recovery_verification" if recovered else "failed_remediation"
+        flags = dict(acceptance_scope="self_healing_lab_integration", result="INTEGRATION_PASS",
+                     executed=True, release_pass=False, production_pass=False, production_go=False)
+        outcome = dict(verified=recovered, rolled_back=not recovered, fabricated=False)
+        incident = dict(outcome, id="incident", scenario=name, subject="http-b",
+                        fingerprint=name + ":http-b", status="resolved" if recovered else "rolled_back")
+        life = dict(outcome, run_id="run", authority="none", execution_authorization=False,
+                    physical_writes=False, memory_persisted=True, ok=recovered,
+                    terminal_status="completed" if recovered else "rolled_back")
+        job = dict(outcome, incident=incident, lifecycle=life, detected=True, ok=recovered,
+                   observation_id="obs", physical_writes=False, production_go=False,
+                   command_ok_is_not_recovery=True)
+        scope = dict(acceptance_scope="isolated_lab", production_go=False)
+        obs = dict(scope, source="http_observe", observed_by="independent_observer",
+                   used_remediator_exit_code=False, healthy=recovered, url="http://http-b:8080/observe")
+        if unreachable:
+            obs["error"] = "URLError"
+        else:
+            obs.update(http_status=200 if recovered else 503,
+                       body=dict(scope, service_id="http-b", healthy=recovered))
+        row = dict(flags, id=name, jarvis=job, independent_observation=obs,
+                   expect_recovery=recovered, detection_snapshot={"healthy": False},
+                   physical_writes=False, recovery_based_on_command_success=False)
+        return dict(flags, scenarios=[row])
+
+    def test_consistent_http_and_unreachable_observations(self):
+        for recovered, unreachable in ((True, False), (False, False), (False, True)):
+            report = self._report(recovered, unreachable=unreachable)
+            self.assertIsNotNone(checked_recovery(report, recovered=recovered))
+
+    def test_mixed_transport_and_http_evidence_is_rejected(self):
+        for recovered in (False, True):
+            report = self._report(recovered)
+            report["scenarios"][0]["independent_observation"]["error"] = "URLError"
+            self.assertIsNone(checked_recovery(report, recovered=recovered))
+        report = self._report(False, unreachable=True)
+        report["scenarios"][0]["independent_observation"]["http_status"] = 200
+        self.assertIsNone(checked_recovery(report, recovered=False))
+
+    def test_contradictory_evidence_is_rejected(self):
+        for recovered in (False, True):
+            for path, value in (
+                ("independent_observation.production_go", True),
+                ("independent_observation.acceptance_scope", "production"),
+                ("independent_observation.body.service_id", "http-a"),
+                ("independent_observation.body.healthy", not recovered),
+                ("independent_observation.body.production_go", True),
+                ("jarvis.production_go", True),
+                ("jarvis.lifecycle.ok", not recovered),
+                ("jarvis.incident.fingerprint", "other:http-a"),
+                ("expect_recovery", not recovered),
+                ("detection_snapshot.healthy", True),
+            ):
+                with self.subTest(path=path, recovered=recovered):
+                    report = self._report(recovered)
+                    item = report["scenarios"][0]
+                    *parents, field = path.split(".")
+                    for parent in parents:
+                        item = item[parent]
+                    item[field] = value
+                    self.assertIsNone(checked_recovery(report, recovered=recovered))

@@ -32,7 +32,15 @@ def checked_recovery(report, *, recovered):
     if any(x.get("verified") is not recovered or x.get("rolled_back") is not (not recovered)
            for x in (job, life, incident)):
         return None
+    detection = row.get("detection_snapshot")
+    if not isinstance(detection, Mapping) or detection.get("healthy") is not False:
+        return None
     if not all((
+        row.get("expect_recovery") is recovered,
+        job.get("production_go") is False,
+        job.get("ok") is recovered, life.get("ok") is recovered,
+        incident.get("fingerprint") == f"{name}:http-b",
+        obs.get("acceptance_scope") == "isolated_lab", obs.get("production_go") is False,
         row.get("recovery_based_on_command_success") is False,
         job.get("command_ok_is_not_recovery") is True,
         job.get("detected") is True,
@@ -46,13 +54,18 @@ def checked_recovery(report, *, recovered):
         obs.get("url") == "http://http-b:8080/observe",
     )):
         return None
-    if recovered:
+    # The observer emits either a transport error or a response, never both.
+    if "error" in obs:
+        if recovered or obs["error"] != "URLError" or "http_status" in obs or "body" in obs:
+            return None
+    else:
         body = obs.get("body")
         if (not isinstance(body, Mapping) or body.get("service_id") != "http-b"
-                or body.get("healthy") is not True or obs.get("http_status") != 200):
+                or body.get("acceptance_scope") != "isolated_lab"
+                or body.get("production_go") is not False
+                or body.get("healthy") is not recovered
+                or obs.get("http_status") != (200 if recovered else 503)):
             return None
-    elif obs.get("error") != "URLError" and obs.get("http_status") != 503:
-        return None
     if not all(isinstance(v, str) and v for v in (
         life.get("run_id"), incident.get("id"), incident.get("fingerprint"), job.get("observation_id")
     )):
