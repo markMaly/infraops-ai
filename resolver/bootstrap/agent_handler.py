@@ -22,6 +22,7 @@ _SENSITIVE_PREFIXES = (
     "/rollback-status",
     "/recovery-eligibility",
     "/recovery-readiness",
+    "/v1/phase9",
     "/v1/network",
     "/wan-policy-brief",
     "/hidden-problems",
@@ -203,6 +204,8 @@ def _wrap_handler(base_handler: type) -> type:
             path = self.path.split("?", 1)[0]
             if self._parity_must_authorize(path) and not self._parity_authorized():
                 return self._parity_deny()
+            if path in ("/v1/phase9/smarthome", "/v1/phase9/incidents"):
+                return self._phase9_read(path)
             if path in _NETWORK_PATHS:
                 body = network_http_payload(path)
                 if hasattr(self, "respond"):
@@ -215,6 +218,28 @@ def _wrap_handler(base_handler: type) -> type:
                 self.wfile.write(payload)
                 return None
             return super().do_GET()
+
+        def _phase9_read(self, path: str):
+            """Runtime RO observe — composition root, never actuation."""
+            boot = _CONTAINER
+            if boot is None:
+                payload = {"ok": False, "reason": "phase9_runtime_unbound",
+                           "physical_writes": False, "authority": "none",
+                           "smart_home_actuation_blocked": True}
+            elif path.endswith("/smarthome"):
+                payload = boot.phase9_smarthome_snapshot()
+            else:
+                payload = boot.phase9_incident_snapshot()
+            body = json.dumps(payload)
+            if hasattr(self, "respond"):
+                return self.respond(200, body)
+            encoded = body.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+            return None
 
         def do_POST(self):  # noqa: N802
             path = self.path.split("?", 1)[0]

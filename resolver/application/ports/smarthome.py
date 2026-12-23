@@ -1,4 +1,7 @@
-"""Application ports for Phase 9 smart-home observe — test doubles implement these."""
+"""Application ports for Phase 9 / Workstream H smart-home observe.
+
+Production: real RO adapters (Fibaro/Zyxel). Tests: in_memory doubles only.
+"""
 from __future__ import annotations
 
 from typing import Any, Mapping, Protocol, Sequence

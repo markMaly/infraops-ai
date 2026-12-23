@@ -1,6 +1,12 @@
-"""Fibaro adapters — Phase 9 exposes observe doubles only (no restart/actuation)."""
+"""Fibaro adapters — real RO observe (no restart/actuation)."""
 from __future__ import annotations
 
-from resolver.infrastructure.adapters.smarthome.in_memory import fibaro_observe_double
+from resolver.infrastructure.adapters.smarthome.fibaro_observe import (
+    FibaroHealthObserveAdapter,
+    seed_fibaro_health_sqlite,
+)
 
-__all__ = ["fibaro_observe_double"]
+__all__ = [
+    "FibaroHealthObserveAdapter",
+    "seed_fibaro_health_sqlite",
+]

@@ -1,12 +1,20 @@
-"""Incident feed / Grafana probe test doubles for Phase 9."""
+"""Incident adapters — real Grafana/cases/Jira RO + test doubles under in_memory."""
 from __future__ import annotations
 
-from resolver.infrastructure.adapters.incidents.in_memory import (
-    InMemoryGrafanaProbe,
-    InMemoryIncidentFeed,
+from resolver.infrastructure.adapters.incidents.cases_feed import (
+    ResolverCasesIncidentFeed,
+    seed_resolver_case,
+)
+from resolver.infrastructure.adapters.incidents.grafana_probe import (
+    GrafanaIntegrationProbeAdapter,
+)
+from resolver.infrastructure.adapters.incidents.jira_lifecycle import (
+    JiraLifecycleObserveAdapter,
 )
 
 __all__ = [
-    "InMemoryGrafanaProbe",
-    "InMemoryIncidentFeed",
+    "GrafanaIntegrationProbeAdapter",
+    "JiraLifecycleObserveAdapter",
+    "ResolverCasesIncidentFeed",
+    "seed_resolver_case",
 ]
