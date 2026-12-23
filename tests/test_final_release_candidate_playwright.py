@@ -46,6 +46,7 @@ class FinalReleaseCandidatePlaywrightTests(unittest.TestCase):
         cls.browser.close()
         cls._pw.stop()
         cls.server.shutdown()
+        cls.server.server_close()
 
     def setUp(self):
         self.context = self.browser.new_context(

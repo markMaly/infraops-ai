@@ -610,6 +610,7 @@ class PresentationApiTests(unittest.TestCase):
             self.assertFalse(body.get("production_go"))
         finally:
             server.shutdown()
+            server.server_close()
 
 
 class UiHonestySurfaceTests(unittest.TestCase):

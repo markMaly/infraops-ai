@@ -60,6 +60,7 @@ class PicPrimaryNavApiSmokeTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
 
     def _get(self, path: str):
         # Mock sensitive reads fail closed without a session cookie or Bearer.
