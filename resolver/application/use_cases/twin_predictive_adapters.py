@@ -87,7 +87,13 @@ class TwinPredictiveAdapter:
         memory: TwinPredictiveMemoryPort | None = None,
         intelligence: TwinPredictiveIntelligencePort | None = None,
     ) -> None:
-        self.twin = twin
+        registry = getattr(twin, "registry", None)
+        valid = all(callable(getattr(registry, name, None)) for name in (
+            "get", "get_by_name", "get_by_adapter", "assets",
+        )) and all(callable(getattr(twin, name, None)) for name in (
+            "graph", "incident_impact_analysis",
+        ))
+        self.twin = twin if valid else None
         self.memory = memory
         self.intelligence = intelligence
 
@@ -725,3 +731,25 @@ def assert_no_fabricated_twin_forecast(payload: Mapping[str, Any] | TwinPredicti
             raise ValueError("unavailable_must_omit_forecast")
         return
     raise ValueError("twin_forecast_payload_invalid")
+
+
+def wire_twin_predictive_adapter(
+    *,
+    twin: Any | None = None,
+    store: TwinPredictiveMemoryPort | None = None,
+    intelligence: TwinPredictiveIntelligencePort | None = None,
+) -> TwinPredictiveAdapter:
+    """DI helper: bind SqliteMemoryStore + MemoryIntelligenceService into Twin adapter.
+
+    ``store`` is typically ``SqliteMemoryStore`` (satisfies TwinPredictiveMemoryPort).
+    When ``intelligence`` is omitted and ``store`` is set, builds ``MemoryIntelligenceService``.
+    """
+    intel = intelligence
+    if intel is None and store is not None:
+        from resolver.application.use_cases.memory_intelligence import (
+            MemoryIntelligenceService,
+        )
+
+        intel = MemoryIntelligenceService(store)  # type: ignore[arg-type]
+    return TwinPredictiveAdapter(twin=twin, memory=store, intelligence=intel)
+

@@ -7,6 +7,7 @@ from typing import Any, Mapping, Sequence
 
 from resolver.application.orchestration.twin_composition import compose_digital_twin_platform
 from resolver.application.use_cases.digital_twin_platform import DigitalTwinPlatform
+from resolver.infrastructure.persistence.memory_store import SqliteMemoryStore
 from resolver.infrastructure.twin.adapter_probes import FleetAdapterProbe
 from resolver.infrastructure.twin.discovery_bridge import DiscoveryBridge
 from resolver.infrastructure.twin.event_projection import EventStoreTwinSource
@@ -27,6 +28,7 @@ def _json_env(name: str, default: Any) -> Any:
 def build_digital_twin_platform(
     *,
     database: str | None = None,
+    memory_database: str | None = None,
     event_store: Any | None = None,
     enrolled_dependencies: Mapping[str, Sequence[str]] | None = None,
     critical_devices: Sequence[str] | None = None,
@@ -41,7 +43,10 @@ def build_digital_twin_platform(
         parsed_c = _json_env("INFRAOPS_CRITICAL_DEVICES", [])
         critical = parsed_c if isinstance(parsed_c, list) else []
 
+    # Keep Memory opt-in and separate from the topology database.
+    memory_path = memory_database if memory_database is not None else os.getenv("INFRAOPS_TWIN_MEMORY_DB")
     return compose_digital_twin_platform(
+        memory_store=SqliteMemoryStore(memory_path) if memory_path else None,
         discovery=DiscoveryBridge(database=database),
         probes=FleetAdapterProbe(database=database, collector=collector),
         events=EventStoreTwinSource(event_store) if event_store is not None else None,

@@ -177,11 +177,13 @@ def digital_twin_http_dispatch(
             "/api/digital-twin/predictive/readiness",
         ):
             from resolver.application.use_cases.twin_predictive_adapters import (
-                TwinPredictiveAdapter,
+                wire_twin_predictive_adapter,
             )
 
             if predictive_adapter_factory is not None:
                 adapter = predictive_adapter_factory()
+            elif memory_factory is None and getattr(platform, "predictive", None) is not None:
+                adapter = platform.predictive
             else:
                 memory = None
                 if memory_factory is not None:
@@ -189,7 +191,7 @@ def digital_twin_http_dispatch(
                         memory = memory_factory()
                     except Exception:  # noqa: BLE001 — honest unavailable
                         memory = None
-                adapter = TwinPredictiveAdapter(twin=platform, memory=memory)
+                adapter = wire_twin_predictive_adapter(twin=platform, store=memory)
 
             if route.endswith("/readiness") or method.upper() == "GET" and not (
                 (body or {}).get("surface") or qs.get("surface")
