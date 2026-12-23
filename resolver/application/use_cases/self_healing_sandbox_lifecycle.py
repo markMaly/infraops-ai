@@ -534,8 +534,18 @@ class SelfHealSandboxLifecycle:
                 )
             return _halt("independent_verification", "emergency_stop")
 
-        # 8) Independent verification — caller maps and command success are claims only
+        # 8) Independent verification — caller maps and command success are claims only.
+        # Remediator probe_binding is a claim: verifier confirms URL/container
+        # identity belongs to the recovery subject. Collector redirects are ignored.
         probes = list(expected_probes or ())
+        remediator_binding: Mapping[str, object] | None = None
+        if self._disposable_remediator is not None:
+            binder = getattr(self._disposable_remediator, "probe_binding", None)
+            if callable(binder):
+                try:
+                    remediator_binding = binder()
+                except Exception:
+                    remediator_binding = None
         verify = self._verification.verify(
             plan_id=plan_id,
             expected_probes=probes,
@@ -544,6 +554,7 @@ class SelfHealSandboxLifecycle:
             emergency_stop=bool(emergency_stop),
             independent_observer=self._observer,
             subject=signal.subject,
+            probe_binding=remediator_binding,
         )
         verified = bool(verify.verified)
         collection = getattr(self._verification, "last_collection", None)

@@ -13,8 +13,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class _State:
-    def __init__(self, status: str) -> None:
+    def __init__(self, status: str, subject: str) -> None:
         self.status = status
+        self.subject = subject
 
 
 def _handler(state: _State):
@@ -39,6 +40,7 @@ def _handler(state: _State):
                 200 if ok else 503,
                 {
                     "status": state.status,
+                    "subject": state.subject,
                     "probe": "http_health",
                     "command_surface": False,
                 },
@@ -64,8 +66,9 @@ def main() -> None:
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--initial", default="failed", choices=("ok", "failed"))
+    parser.add_argument("--subject", default="")
     args = parser.parse_args()
-    state = _State(args.initial)
+    state = _State(args.initial, str(args.subject or "").strip())
     server = ThreadingHTTPServer((args.host, args.port), _handler(state))
     server.serve_forever()
 

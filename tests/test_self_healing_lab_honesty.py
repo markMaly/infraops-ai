@@ -121,5 +121,46 @@ class SelfHealingLabHonestyTests(unittest.TestCase):
             self.assertTrue(state.exhausted)
 
 
+
+class ComposeVerificationTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        from lab.verification import ComposeRecoveryVerifier
+        from resolver.infrastructure.adapters.self_healing_lab import (
+            LabComposeControl, LabIndependentObserver, LabLiveHealProbeCollector, PROBES_BY_SUBJECT,
+        )
+        self.verifier = ComposeRecoveryVerifier()
+        self.params = dict(plan_id="plan", subject="http-b", expected_probes=PROBES_BY_SUBJECT["http-b"],
+                           independent_observer=LabIndependentObserver(LabLiveHealProbeCollector(LabComposeControl())))
+        self.enterContext(patch("lab.verification.wait_until", lambda check, timeout: check()))
+        self.http = dict(healthy=True, url="http://http-b:8080/observe",
+                         body=dict(service_id="http-b", acceptance_scope="isolated_lab"))
+        self.observe = self.enterContext(patch.object(LabComposeControl, "observe", return_value=self.http))
+        self.enterContext(patch.object(LabComposeControl, "inspect_running",
+                                       return_value=dict(service="http-b", running=True)))
+
+    def test_matching_service(self):
+        self.assertTrue(self.verifier.verify(**self.params).verified)
+
+    def test_healthy_decoy_is_rejected(self):
+        self.http["body"]["service_id"] = "http-a"
+        self.assertFalse(self.verifier.verify(**self.params, http_status_ok=True).verified)
+
+    def test_incomplete_probe_set_and_redirect_are_rejected(self):
+        for change in (dict(expected_probes=["http_health"]), dict(probe_binding={"probe_url": "http://http-a"}), dict(emergency_stop=True)):
+            with self.subTest(change=change):
+                self.assertFalse(self.verifier.verify(**(self.params | change)).verified)
+        self.observe.assert_not_called()
+
+    def test_conflicting_second_read_fails(self):
+        self.observe.side_effect = [self.http, dict(self.http, healthy=False)]
+        self.assertFalse(self.verifier.verify(**self.params).verified)
+
+    def test_monitoring_needs_real_metric(self):
+        self.params.update(subject="prometheus", expected_probes=("prometheus_ready",))
+        self.observe.return_value = dict(healthy=True, ready=True)
+        self.assertFalse(self.verifier.verify(**self.params).verified)
+
+
 if __name__ == "__main__":
     unittest.main()

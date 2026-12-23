@@ -5,8 +5,15 @@ Caller-supplied probe maps never establish independent recovery evidence.
 """
 from __future__ import annotations
 
+import json
+import shutil
+import socket
+import subprocess
+import urllib.error
+import urllib.request
 import uuid
 from typing import Mapping, Sequence
+from urllib.parse import urljoin, urlparse
 
 from resolver.application.ports.self_healing import (
     HealAdapterRegistryPort,
@@ -231,43 +238,289 @@ def _observer_payload(raw: Mapping[str, object] | None) -> tuple[str, Mapping[st
     return "ok", observed
 
 
-def _collector_evidence(
-    raw: Mapping[str, object] | None,
-    *,
-    expected: Sequence[str],
-) -> tuple[bool, str]:
-    """Accept only collector-obtained live observations."""
+def _bound_text(collector: object, name: str) -> str | None:
+    value = getattr(collector, name, None)
+    if callable(value):
+        try:
+            value = value()
+        except Exception:
+            return None
+    text = str(value or "").strip()
+    return text or None
+
+
+def _normalize_probe_binding(raw: Mapping[str, object] | None) -> dict[str, str] | None:
+    """Accept only subject-locked probe_url bindings. Free-floating URLs are rejected."""
     if not isinstance(raw, Mapping):
-        return False, "live_probe_evidence_not_obtained"
+        return None
+    subject = str(raw.get("subject") or "").strip()
+    probe_url = str(raw.get("probe_url") or "").strip()
+    container_name = str(raw.get("container_name") or "").strip()
+    if not subject or not probe_url:
+        return None
     if raw.get("fabricated") is True:
-        return False, "observer_fabricated"
-    if any(raw.get(flag) is True for flag in _SELF_ASSERTED_FLAGS):
-        return False, "self_asserted_live_flags"
-    source = str(raw.get("source") or "").strip()
-    if source != _COLLECTOR_SOURCE:
-        return False, "live_probe_evidence_not_obtained"
-    if raw.get("reachable") is not True:
-        return False, "live_probe_target_unreachable"
-    observed = raw.get("observed") if isinstance(raw.get("observed"), Mapping) else {}
+        return None
+    return {
+        "subject": subject,
+        "probe_url": probe_url,
+        "container_name": container_name,
+    }
+
+
+def _http_health(url: str, *, timeout: float = 2.0) -> tuple[int | None, dict[str, object] | None, str]:
+    req = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            status = int(getattr(resp, "status", 0) or 0)
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+        status = int(exc.code)
+    except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+        return None, None, f"unreachable:{type(exc).__name__}"
+    try:
+        parsed = json.loads(raw) if raw else {}
+        payload = parsed if isinstance(parsed, dict) else None
+    except json.JSONDecodeError:
+        payload = None
+    return status, payload, "ok"
+
+
+def _docker_inspect_running(container_name: str) -> bool | None:
+    """Return True/False from Docker inspect. None means inspect was not obtained."""
+    binary = shutil.which("docker")
+    if not binary or not container_name:
+        return None
+    try:
+        proc = subprocess.run(
+            [binary, "inspect", "--format", "{{.State.Running}}", container_name],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return False
+    text = (proc.stdout or "").strip().lower()
+    if text == "true":
+        return True
+    if text == "false":
+        return False
+    return None
+
+
+def _probe_url_port(probe_url: str) -> tuple[str | None, int | None]:
+    parsed = urlparse(probe_url)
+    host = (parsed.hostname or "").strip().lower() or None
+    if parsed.port:
+        return host, int(parsed.port)
+    if parsed.scheme == "https":
+        return host, 443
+    if parsed.scheme == "http":
+        return host, 80
+    return host, None
+
+
+def _docker_inspect_target_identity(container_name: str) -> dict[str, object] | None:
+    """Inspect container subject label and published host port. None = inspect missing."""
+    binary = shutil.which("docker")
+    if not binary or not container_name:
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                binary,
+                "inspect",
+                "--format",
+                '{{index .Config.Labels "infraops.heal.subject"}}|'
+                '{{(index (index .NetworkSettings.Ports "8080/tcp") 0).HostPort}}',
+                container_name,
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return {"obtained": False, "subject": "", "host_port": None}
+    text = (proc.stdout or "").strip()
+    label, _, port_text = text.partition("|")
+    host_port = None
+    try:
+        host_port = int(port_text.strip())
+    except ValueError:
+        host_port = None
+    return {
+        "obtained": True,
+        "subject": str(label or "").strip(),
+        "host_port": host_port,
+    }
+
+
+def _bind_probe_target_to_subject(
+    *,
+    probe_url: str,
+    container_name: str | None,
+    expected_subject: str,
+    health_payload: Mapping[str, object] | None,
+) -> tuple[bool, str, dict[str, object]]:
+    """Confirm the live URL/container belongs to the recovery subject."""
+    evidence: dict[str, object] = {
+        "expected_subject": expected_subject,
+        "health_subject": None,
+        "container_subject": None,
+        "probe_url_port": None,
+        "container_host_port": None,
+        "target_identity_bound": False,
+    }
+    health_subject = ""
+    if isinstance(health_payload, Mapping):
+        health_subject = str(health_payload.get("subject") or "").strip()
+    evidence["health_subject"] = health_subject or None
+    if not expected_subject:
+        return False, "probe_target_unbound", evidence
+    if health_subject != expected_subject:
+        return False, "probe_target_unbound", evidence
+    host, port = _probe_url_port(probe_url)
+    evidence["probe_url_port"] = port
+    if container_name:
+        identity = _docker_inspect_target_identity(container_name)
+        if identity is None or identity.get("obtained") is not True:
+            return False, "probe_target_unbound", evidence
+        container_subject = str(identity.get("subject") or "").strip()
+        host_port = identity.get("host_port")
+        evidence["container_subject"] = container_subject or None
+        evidence["container_host_port"] = host_port
+        if container_subject != expected_subject:
+            return False, "probe_target_unbound", evidence
+        if host not in {"127.0.0.1", "localhost", "::1"}:
+            return False, "probe_target_unbound", evidence
+        if not isinstance(host_port, int) or port != host_port:
+            return False, "probe_target_unbound", evidence
+    evidence["target_identity_bound"] = True
+    return True, "probe_target_bound", evidence
+
+
+def _verifier_live_probe(
+    *,
+    probe_url: str,
+    container_name: str | None,
+    expected: Sequence[str],
+    plan_id: str,
+    subject: str,
+) -> tuple[bool, str, dict[str, object]]:
+    """Verifier-owned live probe. Collector payloads are never evidence."""
+    health_url = urljoin(probe_url.rstrip("/") + "/", "health")
+    health_status, health_payload, health_reason = _http_health(health_url)
+    reachable = health_status is not None and health_reason == "ok"
+    health_value = "unreachable"
+    if reachable and isinstance(health_payload, Mapping):
+        raw = str(health_payload.get("status") or "").strip().lower()
+        if health_status == 200 and raw in _HEALTHY_PROBE_VALUES:
+            health_value = "ok"
+        elif raw:
+            health_value = raw
+        else:
+            health_value = "failed"
+    elif reachable:
+        health_value = "failed"
+    identity_ok, identity_reason, identity_evidence = _bind_probe_target_to_subject(
+        probe_url=probe_url,
+        container_name=container_name,
+        expected_subject=str(subject or "").strip(),
+        health_payload=health_payload if isinstance(health_payload, Mapping) else None,
+    )
+    inspect_running = _docker_inspect_running(container_name) if container_name else None
+    if inspect_running is True:
+        container_value = "ok"
+    elif inspect_running is False:
+        container_value = "failed"
+    else:
+        container_value = "not_inspected"
+    observed = {
+        "http_health": health_value,
+        "container_running": container_value,
+        "process_active": (
+            "ok" if container_value == "ok" and health_value == "ok" else "failed"
+        ),
+    }
+    collection = {
+        "source": _COLLECTOR_SOURCE,
+        "reachable": reachable,
+        "observed": observed,
+        "http_status": health_status,
+        "plan_id": plan_id,
+        "subject": subject,
+        "expected_probes": list(expected),
+        "probe_url": probe_url,
+        "container_name": container_name,
+        "inspect_obtained": inspect_running is not None,
+        "reason": "live_probe_observed" if reachable else "live_probe_target_unreachable",
+        "fabricated": False,
+        "command_ok_ignored": True,
+        "collector_payload_ignored": True,
+        "target_identity": identity_evidence,
+        "target_identity_bound": bool(identity_ok),
+    }
+    if not reachable:
+        return False, "live_probe_target_unreachable", collection
+    if not identity_ok:
+        collection["reason"] = identity_reason
+        return False, identity_reason, collection
+    if health_value not in _HEALTHY_PROBE_VALUES:
+        return False, "recovery_probe_failed", collection
+    if "container_running" in expected:
+        if inspect_running is None:
+            return False, "container_inspect_not_obtained", collection
+        if inspect_running is not True:
+            return False, "recovery_probe_failed", collection
     missing = [
         probe
         for probe in expected
         if str(observed.get(probe) or "").strip().lower() not in _HEALTHY_PROBE_VALUES
     ]
     if missing:
-        return False, "recovery_probe_failed"
-    return True, "independent_recovery_probe_ok"
+        return False, "recovery_probe_failed", collection
+    return True, "independent_recovery_probe_ok", collection
 
 
 class AttestedHealVerificationPort:
-    """Verify only against verifier-owned live collector evidence.
+    """Verify only against a verifier-owned live probe of the bound subject.
 
-    Caller maps, remediator HTTP 200, injected observers, and self-asserted
-    flags never verify a run.
+    Injected collector payloads, collector probe_url redirects, caller maps,
+    remediator HTTP 200, injected observers, and self-asserted flags never
+    verify a run. Probe binding must be subject-locked to the recovery subject.
     """
 
-    def __init__(self, collector: HealLiveProbeCollectorPort | None = None):
+    def __init__(
+        self,
+        collector: HealLiveProbeCollectorPort | None = None,
+        *,
+        probe_url: str | None = None,
+        container_name: str | None = None,
+        bound_subject: str | None = None,
+        probe_binding: Mapping[str, object] | None = None,
+    ):
         self._collector = collector
+        # Collector probe_url / container_name / probe_binding are never trusted:
+        # a decoy collector can redirect the live probe off the recovery subject.
+        # Binding must be subject-locked via constructor or verify(probe_binding=).
+        self._binding = _normalize_probe_binding(
+            probe_binding
+            or (
+                {
+                    "subject": bound_subject,
+                    "probe_url": probe_url,
+                    "container_name": container_name,
+                }
+                if bound_subject and probe_url
+                else None
+            )
+        )
         self.last_collection: Mapping[str, object] | None = None
 
     def verify(
@@ -280,6 +533,7 @@ class AttestedHealVerificationPort:
         emergency_stop: bool = False,
         independent_observer: HealIndependentProbePort | None = None,
         subject: str = "",
+        probe_binding: Mapping[str, object] | None = None,
     ) -> HealVerifyResult:
         # Caller-supplied maps are claims only — never independent evidence.
         _ = observed_probes
@@ -338,8 +592,10 @@ class AttestedHealVerificationPort:
                 http_status_ok=http_status_ok,
                 independent_evidence=False,
             )
-        if self._collector is None:
-            if independent_observer is None:
+        # Remediator subject binding wins. Collector attribute redirects are ignored.
+        binding = _normalize_probe_binding(probe_binding) or self._binding
+        if binding is None:
+            if self._collector is None and independent_observer is None:
                 reason = (
                     "http_200_is_not_verification"
                     if http_status_ok is True
@@ -350,7 +606,7 @@ class AttestedHealVerificationPort:
                     )
                 )
             else:
-                reason = "live_probe_evidence_not_obtained"
+                reason = "live_probe_binding_required"
             return HealVerifyResult(
                 id=f"hver_{uuid.uuid4().hex}",
                 plan_id=plan_id,
@@ -359,16 +615,37 @@ class AttestedHealVerificationPort:
                 http_status_ok=http_status_ok,
                 independent_evidence=False,
             )
-        collected = self._collector.collect(
-            plan_id=plan_id,
-            subject=subject or plan_id,
-            expected_probes=expected,
-        )
-        self.last_collection = collected if isinstance(collected, Mapping) else None
-        ok, reason = _collector_evidence(
-            collected if isinstance(collected, Mapping) else None,
+        recovery_subject = str(subject or "").strip()
+        if recovery_subject and binding["subject"] != recovery_subject:
+            return HealVerifyResult(
+                id=f"hver_{uuid.uuid4().hex}",
+                plan_id=plan_id,
+                verified=False,
+                reason="probe_subject_mismatch",
+                http_status_ok=http_status_ok,
+                independent_evidence=False,
+            )
+        # Collector.collect() payloads and probe_url attributes are claims only.
+        if self._collector is not None:
+            _ = self._collector.collect(
+                plan_id=plan_id,
+                subject=recovery_subject or binding["subject"],
+                expected_probes=expected,
+            )
+            # Ignore any collector.probe_url / container_name claim at verify time.
+            _ = _bound_text(self._collector, "probe_url")
+            _ = _bound_text(self._collector, "container_name")
+        ok, reason, collection = _verifier_live_probe(
+            probe_url=binding["probe_url"],
+            container_name=binding["container_name"] or None,
             expected=expected,
+            plan_id=plan_id,
+            subject=recovery_subject or binding["subject"],
         )
+        collection = dict(collection)
+        collection["bound_subject"] = binding["subject"]
+        collection["collector_binding_ignored"] = True
+        self.last_collection = collection
         return HealVerifyResult(
             id=f"hver_{uuid.uuid4().hex}",
             plan_id=plan_id,

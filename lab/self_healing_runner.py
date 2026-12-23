@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from lab.verification import ComposeRecoveryVerifier  # noqa: E402
 from lab.honesty import recovery_verified  # noqa: E402
 from lab.runner import (  # noqa: E402
     SCENARIO_IDS,
@@ -37,7 +38,6 @@ from lab.runner import (  # noqa: E402
     _toxiproxy_latency,
 )
 from resolver.application.adapters.self_healing import (  # noqa: E402
-    AttestedHealVerificationPort,
     StaticHealAdapterRegistry,
     UnavailableTwinScenarioPort,
 )
@@ -163,7 +163,7 @@ class Runtime:
         self.budgets = SqliteHealBudgetPort(
             db, budget_per_hour=budget_per_hour, cooldown_seconds=cooldown_seconds
         )
-        verification = AttestedHealVerificationPort(collector=self.collector)
+        verification = ComposeRecoveryVerifier()
         self.lifecycle = SelfHealSandboxLifecycle(
             store=self.store,
             policy=SelfHealPolicyGate(

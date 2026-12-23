@@ -3,6 +3,11 @@ from __future__ import annotations
 
 import unittest
 
+from lab.gates import (
+    latency_near_baseline,
+    monitoring_scrape_recovered,
+    packet_loss_in_intended_band,
+)
 from lab.honesty import (
     LAB_PASS,
     assert_honest_report,
@@ -131,3 +136,54 @@ class IsolatedLabDnsProtocolTests(unittest.TestCase):
         reply = build_response(query)
         self.assertGreaterEqual(len(reply), 16)
         self.assertEqual(reply[-4:], socket.inet_aton("10.90.0.20"))
+
+
+class IsolatedLabGateTests(unittest.TestCase):
+    def test_packet_loss_requires_intended_band_not_any_failure(self):
+        self.assertFalse(
+            packet_loss_in_intended_band(
+                {"samples": 32, "failures": 1, "successes": 31, "loss_ratio": 0.031}
+            )
+        )
+        self.assertFalse(
+            packet_loss_in_intended_band(
+                {"samples": 32, "failures": 32, "successes": 0, "loss_ratio": 1.0}
+            )
+        )
+        self.assertTrue(
+            packet_loss_in_intended_band(
+                {"samples": 32, "failures": 16, "successes": 16, "loss_ratio": 0.5}
+            )
+        )
+        self.assertTrue(
+            packet_loss_in_intended_band(
+                {"samples": 32, "failures": 22, "successes": 10, "loss_ratio": 0.688}
+            )
+        )
+
+    def test_latency_recovery_must_return_near_baseline(self):
+        baseline = {"healthy": True, "median_rtt_ms": 1.181}
+        delayed_only = {"healthy": True, "median_rtt_ms": 200.0}
+        restored = {"healthy": True, "median_rtt_ms": 1.409}
+        self.assertFalse(latency_near_baseline(baseline, delayed_only))
+        self.assertTrue(latency_near_baseline(baseline, restored))
+
+    def test_monitoring_recovery_requires_scrape_not_ready_only(self):
+        ready_only = {
+            "source": "prometheus_query",
+            "observed_by": "independent_observer",
+            "healthy": True,
+            "used_remediator_exit_code": False,
+            "ready": True,
+        }
+        scrape = {
+            "source": "prometheus_query",
+            "observed_by": "independent_observer",
+            "healthy": True,
+            "used_remediator_exit_code": False,
+            "expr": 'lab_up{service="http-a"}',
+            "value": "1",
+        }
+        self.assertFalse(monitoring_scrape_recovered(ready_only))
+        self.assertTrue(monitoring_scrape_recovered(scrape))
+        self.assertFalse(recovery_verified({"source": "prometheus_query", "observed_by": "remediator", "healthy": True}))

@@ -38,6 +38,10 @@ performs detection, RCA, policy, sandbox remediation, verification, rollback,
 and incident memory. `INTEGRATION_PASS` is not release PASS. Infrastructure
 `LAB_PASS` stays a separate result. `production_go=false`.
 
+Monitoring recovery requires a post-recovery scrape of `lab_up`, not only
+Prometheus `/-/ready`. Packet-loss detection requires the intended 50% loss
+band. Latency recovery must return near the pre-fault baseline.
+
 ## Out of scope
 
 - Production, NUC, Exact, auth bind, executor

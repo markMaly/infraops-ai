@@ -127,6 +127,8 @@ class DisposableHealTarget:
             self.name,
             "--publish",
             "127.0.0.1::8080",
+            "--label",
+            f"infraops.heal.subject={self.subject}",
             "--volume",
             f"{_SERVER_PATH}:/target/server.py:ro",
             self.image,
@@ -138,6 +140,8 @@ class DisposableHealTarget:
             "8080",
             "--initial",
             initial,
+            "--subject",
+            self.subject,
             timeout=40,
         )
         if run.returncode != 0:
@@ -224,8 +228,28 @@ class DisposableHealRemediator:
     def __init__(self, target: DisposableHealTarget):
         self._target = target
 
+    def probe_binding(self) -> Mapping[str, object]:
+        """Subject-locked binding for the remediator target — not a collector claim."""
+        return {
+            "subject": self._target.subject,
+            "probe_url": self._target.base_url,
+            "container_name": self._target.name,
+            "physical_writes": False,
+            "fabricated": False,
+        }
+
     def remediate(self, *, plan_id: str, subject: str) -> Mapping[str, object]:
         base = self._target.base_url
+        if subject and subject != self._target.subject:
+            return {
+                "command_ok": False,
+                "reason": "remediator_subject_mismatch",
+                "plan_id": plan_id,
+                "subject": subject,
+                "physical_writes": False,
+                "fabricated": False,
+                "command_is_not_recovery": True,
+            }
         if not base:
             return {
                 "command_ok": False,
@@ -282,6 +306,36 @@ class LiveHealProbeCollector:
         self._base_url = base_url
         self._target = target
 
+    @property
+    def probe_url(self) -> str | None:
+        return self._url()
+
+    @property
+    def container_name(self) -> str | None:
+        if self._target is None:
+            return None
+        name = str(self._target.name or "").strip()
+        return name or None
+
+    @property
+    def bound_subject(self) -> str | None:
+        if self._target is None:
+            return None
+        subject = str(self._target.subject or "").strip()
+        return subject or None
+
+    def probe_binding(self) -> Mapping[str, object] | None:
+        """Subject-locked binding only when backed by a disposable target."""
+        if self._target is None or not self.bound_subject or not self.probe_url:
+            return None
+        return {
+            "subject": self.bound_subject,
+            "probe_url": self.probe_url,
+            "container_name": self.container_name,
+            "physical_writes": False,
+            "fabricated": False,
+        }
+
     def _url(self) -> str | None:
         if self._target is not None and self._target.base_url:
             return self._target.base_url
@@ -321,14 +375,18 @@ class LiveHealProbeCollector:
                 health_value = "failed"
         elif reachable:
             health_value = "failed"
-        running = False
+        inspect_obtained = False
         if self._target is not None:
-            running = self._target.running()
-        elif reachable:
-            running = True
+            inspect_obtained = True
+            container_value = "ok" if self._target.running() else "failed"
+        else:
+            # HTTP reachability is not Docker inspect.
+            container_value = "not_inspected"
         observed["http_health"] = health_value
-        observed["container_running"] = "ok" if running else "failed"
-        observed["process_active"] = "ok" if running and health_value == "ok" else "failed"
+        observed["container_running"] = container_value
+        observed["process_active"] = (
+            "ok" if container_value == "ok" and health_value == "ok" else "failed"
+        )
         return {
             "source": COLLECTOR_SOURCE,
             "reachable": reachable,
@@ -340,5 +398,6 @@ class LiveHealProbeCollector:
             "reason": "live_probe_observed" if reachable else "live_probe_target_unreachable",
             "fabricated": False,
             "command_ok_ignored": True,
+            "inspect_obtained": inspect_obtained,
             "base_url": base,
         }

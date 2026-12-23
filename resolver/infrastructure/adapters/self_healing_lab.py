@@ -431,7 +431,15 @@ class LabLiveHealProbeCollector:
             http = evidence.get("http") if isinstance(evidence.get("http"), Mapping) else {}
             inspect = evidence.get("inspect") if isinstance(evidence.get("inspect"), Mapping) else {}
             reachable = http.get("error") != "observer_exec_failed"
-            observed["http_health"] = "ok" if http.get("healthy") is True else "failed"
+            body = http.get("body")
+            identity_ok = (
+                isinstance(body, Mapping)
+                and body.get("service_id") == subject
+                and body.get("acceptance_scope") == "isolated_lab"
+                and http.get("url") == f"http://{subject}:8080/observe"
+                and inspect.get("service") == subject
+            )
+            observed["http_health"] = "ok" if identity_ok and http.get("healthy") is True else "failed"
             observed["container_running"] = "ok" if inspect.get("running") is True else "failed"
             observed["process_active"] = (
                 "ok" if inspect.get("running") is True and http.get("healthy") is True else "failed"

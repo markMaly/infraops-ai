@@ -17,13 +17,20 @@ lab. Until the lab lands, Phase 6 starts a local disposable container.
 - Image: `python:3.12-alpine` (override with `PHASE6_DISPOSABLE_IMAGE`)
 - Server: `resolver/infrastructure/adapters/disposable_heal_target_server.py`
 - Bind: `127.0.0.1` published port only
-- `GET /health` — independent probe surface (`http_health`)
+- `GET /health` — independent probe surface (`http_health` + `subject`)
 - `POST /recover` — remediator command surface
 - `POST /fail` — restore the failed pre-state after a failed verify
+- Docker label `infraops.heal.subject` binds the container to the recovery subject
 
 The remediator records `command_ok`. Verification ignores that result.
-Recovery is verified only when `LiveHealProbeCollector` itself observes
-`GET /health` as healthy.
+Recovery is verified only when the verification port itself probes
+`GET /health` on a binding whose URL/target identity matches the recovery
+subject. Subject-string equality alone is not enough: a remediator that
+keeps the primary subject while pointing `probe_url` at a healthy decoy
+fails closed (`probe_target_unbound`). Collector `probe_url` /
+`container_name` / `probe_binding` redirects are ignored. An injected
+collector payload is ignored even when `source` is
+`verifier_owned_live_collector`.
 
 ## Probe observations
 
@@ -33,11 +40,17 @@ The collector source is `verifier_owned_live_collector`. It reports:
 |-------|---------|
 | `http_health` | `GET /health` JSON `status` is healthy |
 | `container_running` | Docker inspect reports the disposable container running |
-| `process_active` | container running and `http_health` healthy |
+| `process_active` | Docker inspect running and `http_health` healthy |
+
+`LiveHealProbeCollector(base_url=...)` does not infer `container_running`
+from HTTP reachability. Without a bound container name, inspect is
+`not_inspected` and a `container_running` claim fails closed.
 
 Unreachable targets, failed health, remediator HTTP 200 alone, caller probe
-maps, and self-asserted `attested` / `live_second_source` /
-`independently_anchored` flags all fail closed.
+maps, injected collector payloads, decoy `probe_url` redirects, primary
+subject + decoy URL bindings, subject mismatches, and self-asserted
+`attested` / `live_second_source` / `independently_anchored` flags all
+fail closed.
 
 ## Lab handoff (when the isolated compose lab is on main)
 
