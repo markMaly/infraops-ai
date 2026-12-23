@@ -76,5 +76,48 @@ class IntegratedE2EScenarioTests(unittest.TestCase):
         self.assertFalse(forecast.get("authorizes_physical_execution"))
 
 
+
+class CapacityMemoryIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from resolver.infrastructure.persistence.memory_store import SqliteMemoryStore
+        from resolver.application.use_cases.memory_intelligence import MemoryIntelligenceService
+
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = Path(directory) / "memory.sqlite"
+        self.path.touch(mode=0o600)
+        self.store = SqliteMemoryStore(self.path)
+        self.service = MemoryIntelligenceService(self.store)
+        self.now = 1_700_000_000.0
+        self.target = ("qnap_ts673a", "disk_used_percent")
+
+    def test_persisted_capacity_reaches_twin_via_bootstrap(self):
+        from resolver.infrastructure.persistence.memory_store import SqliteMemoryStore
+        # Test series only. The runtime never seeds Memory or manufactures observations.
+        self.service.forecast_capacity_from_samples(
+            asset_id=self.target[0], metric=self.target[1], threshold=90,
+            samples=[[self.now - 300 * i, 80 - i * 0.1] for i in range(289)],
+            evidence_ids=("fixture-disk-series",), now=self.now,
+        )
+        with build_integrated_e2e_runtime(
+            memory_store=SqliteMemoryStore(self.path), capacity_target=self.target,
+        ) as runtime:
+            result = runtime.run_scenario("6", now=self.now)
+            self.assertEqual(result.status, "PASSED", result.as_dict())
+            forecast = result.evidence["forecast"]
+            self.assertIn("fixture-disk-series", forecast["evidence_ids"])
+            self.assertEqual(forecast["forecast"]["capacity"]["status"], "projected_threshold")
+            self.assertTrue(forecast["forecast"]["simulation_only"])
+            self.assertFalse(result.physical_writes)
+
+    def test_missing_target_empty_memory_and_unknown_asset(self):
+        for target in (None, self.target, ("unknown-host", self.target[1])):
+            with self.subTest(target=target), build_integrated_e2e_runtime(
+                memory_store=self.store, capacity_target=target,
+            ) as runtime:
+                self.assertEqual(runtime.run_scenario("6", now=self.now).status, "UNAVAILABLE")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from typing import Any, Mapping
 
+from resolver.application.ports.twin_predictive_memory import TwinPredictiveMemoryPort
 from resolver.application.use_cases.digital_twin_platform import DigitalTwinPlatform
 from resolver.application.use_cases.event_driven_recovery_sandbox import (
     EventDrivenRecoverySandbox,
@@ -134,7 +135,11 @@ def _sandbox_policy() -> BusPolicyContext:
     )
 
 
-def build_integrated_e2e_runtime(*, root: Path | None = None) -> IntegratedE2ERuntime:
+def build_integrated_e2e_runtime(
+    *, root: Path | None = None,
+    memory_store: TwinPredictiveMemoryPort | None = None,
+    capacity_target: tuple[str, str] | None = None,
+) -> IntegratedE2ERuntime:
     """Build combined isolated runtime for scenarios 1–14."""
     owns_tmp = root is None
     tmp = tempfile.TemporaryDirectory(prefix="int-e2e-") if owns_tmp else None
@@ -152,8 +157,8 @@ def build_integrated_e2e_runtime(*, root: Path | None = None) -> IntegratedE2ERu
         enrolled_dependencies=DEFAULT_ENROLLED_DEPS,
         critical_devices=["technitium_dns", "mikrotik_ccr2004"],
     )
-    # INT-001 paired fold: Twin body + Memory DI helper (memory optional until store wired).
-    predictive = wire_twin_predictive_adapter(twin=twin)
+    # Tests must opt into a store and an explicit asset/metric pair.
+    predictive = wire_twin_predictive_adapter(twin=twin, store=memory_store)
     network = NetworkIntelligenceService()
     sandbox = EventDrivenRecoverySandbox(event_store=store, event_bus=bus)
 
@@ -166,6 +171,7 @@ def build_integrated_e2e_runtime(*, root: Path | None = None) -> IntegratedE2ERu
         event_store=store,
         twin=twin,
         predictive=predictive,
+        capacity_target=capacity_target,
         network=network,
         sandbox=sandbox,
         twin_http_dispatch=digital_twin_http_dispatch,

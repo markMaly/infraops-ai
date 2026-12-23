@@ -118,11 +118,13 @@ class IntegratedE2ERuntime:
         twin_http_dispatch: TwinHttpDispatchPort,
         close_hook: CloseHookPort | None = None,
         bus_name: str = "SqliteEventBus",
+        capacity_target: tuple[str, str] | None = None,
     ) -> None:
         self.bus = event_bus
         self.store = event_store
         self.twin = twin
         self.predictive = predictive
+        self._capacity_target = capacity_target
         self.network = network
         self.sandbox = sandbox
         self._twin_http_dispatch = twin_http_dispatch
@@ -290,10 +292,19 @@ class IntegratedE2ERuntime:
         )
 
     def _sc6_capacity(self, now: float) -> ScenarioResult:
-        refusal = self.predictive.capacity_impact_via_twin_graph(now=now)
-        assert_no_fabricated_twin_forecast(refusal)
-        forecast = refusal if isinstance(refusal, Mapping) else refusal.__dict__
-        status = str(getattr(refusal, "status", None) or forecast.get("status") or "")
+        asset, metric = self._capacity_target or ("", "")
+        if asset:
+            self.ensure_reconciled(now=now)
+            registry = self.twin.registry
+            if not (registry.get(asset) or registry.get_by_adapter(asset) or registry.get_by_name(asset)):
+                return ScenarioResult(
+                    scenario_id="6", name="capacity_prediction",
+                    status="UNAVAILABLE", detail="capacity_target_unknown",
+                )
+        result = self.predictive.capacity_impact_via_twin_graph(asset_id=asset, metric=metric, now=now)
+        assert_no_fabricated_twin_forecast(result)
+        forecast = result if isinstance(result, Mapping) else result.as_dict()
+        status = forecast.get("status")
         memory_bound = getattr(self.predictive, "memory", None) is not None
         evidence_ids = tuple(forecast.get("evidence_ids") or ())
         if status == "DEPENDENCY_BLOCKED":
@@ -314,8 +325,7 @@ class IntegratedE2ERuntime:
                 name="capacity_prediction",
                 status="UNAVAILABLE",
                 detail=str(
-                    getattr(refusal, "reason", None)
-                    or forecast.get("reason")
+                    forecast.get("reason")
                     or "capacity_forecast_unavailable"
                 ),
                 evidence={
