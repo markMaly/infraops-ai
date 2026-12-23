@@ -262,25 +262,35 @@ class IntegratedE2ERuntime:
         )
 
     def _sc4_qnap_plex(self, now: float) -> ScenarioResult:
+        return self._blocked(
+            "4", "qnap_to_plex", "INT-004 QNAP/Plex observations not connected",
+        )
+
+    def _qnap_plex_impact(self, now: float) -> ScenarioResult:
         self.ensure_reconciled(now=now)
         impact = self.twin.incident_impact_analysis("e2e-qnap-4", ["qnap_ts673a"])
-        impacted = set(impact.get("impacted_asset_ids") or [])
-        blast = impact.get("blast") if isinstance(impact.get("blast"), Mapping) else {}
-        blast_ids = blast.get("impacted_asset_ids") or []
-        has_plex = any("plex" in str(x) for x in impacted) or any(
-            "plex" in str(x) for x in blast_ids
+        # Graph identifiers are opaque. Resolve the adapter in the same registry.
+        plex = self.twin.registry.get_by_adapter("plex")
+        nas = self.twin.registry.get_by_adapter("qnap_ts673a")
+        has_plex = (
+            plex is not None and nas is not None
+            and nas.asset.id in (impact.get("origin_asset_ids") or ())
+            and plex.asset.id in (impact.get("impacted_asset_ids") or ())
+            and (impact.get("blast") or {}).get("simulation_only") is True
+            and impact.get("physical_writes") is False
+            and impact.get("authority") == "none"
         )
         if not has_plex:
             return self._blocked(
                 "4",
                 "qnap_to_plex",
-                "INT-004 read-only QNAP/Plex collectors not evidence-complete",
+                "QNAP to Plex dependency missing in isolated Twin",
             )
         return ScenarioResult(
             scenario_id="4",
             name="qnap_to_plex",
             status="PASSED",
-            detail="qnap_incident_impacts_plex_via_twin_graph",
+            detail="qnap_to_plex_topology_simulation_only",
             evidence={"impact": impact},
         )
 

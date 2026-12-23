@@ -137,6 +137,7 @@ def _sandbox_policy() -> BusPolicyContext:
 
 def build_integrated_e2e_runtime(
     *, root: Path | None = None,
+    runtime_type: type[IntegratedE2ERuntime] = IntegratedE2ERuntime,
     memory_store: TwinPredictiveMemoryPort | None = None,
     capacity_target: tuple[str, str] | None = None,
 ) -> IntegratedE2ERuntime:
@@ -166,7 +167,7 @@ def build_integrated_e2e_runtime(
         if owns_tmp and tmp is not None:
             tmp.cleanup()
 
-    return IntegratedE2ERuntime(
+    return runtime_type(
         event_bus=bus,
         event_store=store,
         twin=twin,
