@@ -86,13 +86,19 @@ class GrafanaWebhookGeneratedRuntimeE2E(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         secrets = Path("/run/secrets/openai")
+        required = os.environ.get("INFRAOPS_REQUIRE_GENERATED_RUNTIME_CI") == "1"
+        # Full-suite discover saturates the runner; generated runtime then reaches
+        # dispatching after the historical 90s poll (in-process load: analysis_running
+        # at ~97s). Dedicated job is the gate. Do not SkipTest on that required job.
+        if not required:
+            raise unittest.SkipTest(
+                "generated-runtime webhook E2E is gated to the dedicated CI job"
+            )
         # AUD-RC-02: required CI must not SkipTest when fixtures are missing.
         if not secrets.is_file():
-            if os.environ.get("INFRAOPS_REQUIRE_GENERATED_RUNTIME_CI") == "1":
-                raise AssertionError(
-                    "AUD-RC-02: required CI missing /run/secrets/openai — must not SkipTest"
-                )
-            raise unittest.SkipTest("CI runtime fixture /run/secrets/openai required")
+            raise AssertionError(
+                "AUD-RC-02: required CI missing /run/secrets/openai — must not SkipTest"
+            )
         cls.agent_src, cls.executor_src = _chain_v238_artifacts()
         assert "INFRAOPS_HERMETIC_DNS_ENDPOINT" in cls.agent_src
         assert "canonical_incident_fingerprint" in cls.agent_src
@@ -1084,10 +1090,13 @@ if "systemctl show" in command:
     )
     raise SystemExit(0)
 if "infraops-device-write" in command:
-    # Stay in dispatching until the harness removes the latch (or timeout).
-    deadline = time.time() + 60
-    while latch.exists() and time.time() < deadline:
+    # A timed-out hold must never authorize the simulated mutation.
+    deadline = time.monotonic() + 60
+    while latch.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
+    if latch.exists():
+        print("dispatch hold timed out", file=sys.stderr)
+        raise SystemExit(1)
     state["ActiveState"] = "active"
     state["SubState"] = "running"
     state["InvocationID"] = "inv-after"
@@ -1125,17 +1134,33 @@ raise SystemExit(1)
         t0, status, _ = self._fire(rt["port"], ident="INC-S3", fingerprint="fp-s3")
         self.assertEqual(status, 202)
         # Stabilize: only kill once persisted into dispatching (recon escalates that set).
-        # CI under load can exceed 50s before phase lands — wait longer before failing.
-        deadline = time.time() + 90
+        # Dedicated job / isolated runtime reaches dispatching in ~10–16s.
+        # Track phase trail so failures show progress instead of opaque None.
+        deadline = time.monotonic() + 90
         saw = None
-        while time.time() < deadline:
+        last_phase = None
+        phase_trail: list[str] = []
+        while time.monotonic() < deadline:
             with sqlite3.connect(rt["agent_db"]) as conn:
                 row = conn.execute("SELECT phase FROM resolver_cases WHERE id='INC-S3'").fetchone()
-            if row and row[0] == "dispatching":
-                saw = row[0]
+            phase = row[0] if row else None
+            if phase and phase != last_phase:
+                phase_trail.append(str(phase))
+                last_phase = phase
+            if phase == "dispatching":
+                saw = phase
                 break
+            if phase in {"resolved", "escalated", "quarantined", "awaiting_approval"}:
+                self.fail(f"recovery terminated before interrupt: {phase}; trail={phase_trail!r}")
+            for proc in (rt["app_proc"], rt["exe_proc"]):
+                if proc.poll() is not None:
+                    self.fail(f"runtime exited before interrupt: {proc.returncode}; trail={phase_trail!r}")
             time.sleep(0.1)
-        self.assertEqual(saw, "dispatching", "did not reach dispatching before interrupt")
+        self.assertEqual(
+            saw,
+            "dispatching",
+            f"did not reach dispatching before interrupt; last={last_phase!r} trail={phase_trail!r}",
+        )
         app = rt["app_proc"]
         exe = rt["exe_proc"]
         self._stop(app)
