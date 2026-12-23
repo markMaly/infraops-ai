@@ -295,3 +295,61 @@ def hybrid_policy_snapshot(decision: HybridPolicyDecision) -> dict[str, Any]:
         "physical_writes": False,
         "invented_data": False,
     }
+
+
+@dataclass(frozen=True)
+class ModelRoutingDecision:
+    """Evidence-based model routing — reuses single Hybrid budget + policy gates."""
+
+    decision: HybridPolicyDecision
+    redacted_prompt: str | None
+    injection_suspicious: bool
+    budget: Mapping[str, Any]
+    cost_tracking: Mapping[str, Any]
+    memory_grounding: Mapping[str, Any]
+    twin_grounding: Mapping[str, Any]
+    selected_backend: str
+    authority: Authority = "none"
+
+    def as_dict(self) -> dict[str, Any]:
+        snap = hybrid_policy_snapshot(self.decision)
+        snap.update(
+            {
+                "selected_backend": self.selected_backend,
+                "injection_suspicious": self.injection_suspicious,
+                "prompt_redacted": self.redacted_prompt is not None
+                and self.redacted_prompt != "",
+                "budget": dict(self.budget),
+                "cost_tracking": dict(self.cost_tracking),
+                "memory_grounding": dict(self.memory_grounding),
+                "twin_grounding": dict(self.twin_grounding),
+                "budget_authority": SINGLE_BUDGET_TABLE,
+                "dual_budget_fork": False,
+            }
+        )
+        return snap
+
+
+def build_routing_input_from_budget(
+    *,
+    budget_blocked: bool,
+    cloud_available: bool | None,
+    local_available: bool | None,
+    emergency_stop: bool = False,
+    unified_stop_active: bool = False,
+    production_path: bool = True,
+    provider_is_stub: bool = False,
+    prompt: str | None = None,
+) -> HybridOptimizationGateInput:
+    """Map Hybrid budget dashboard + health into the policy gate input."""
+    return HybridOptimizationGateInput(
+        cloud_available=cloud_available,
+        local_available=local_available,
+        budget_blocked=budget_blocked,
+        emergency_stop=emergency_stop,
+        unified_stop_active=unified_stop_active,
+        production_path=production_path,
+        provider_is_stub=provider_is_stub,
+        prompt=prompt,
+        allow_secret_redaction=True,
+    )

@@ -462,3 +462,90 @@ def assert_forbidden_action_denied(action: str) -> None:
     key = str(action or "").strip().lower()
     if key in FORBIDDEN_SECURITY_ACTIONS:
         raise ValueError(f"forbidden_security_action:{key}")
+
+
+@dataclass(frozen=True)
+class SecurityPostureEvidence:
+    """Evidence-based security posture — never invents green status."""
+
+    posture: Literal["hardened", "degraded", "fail_closed", "unknown"]
+    reasons: tuple[str, ...]
+    auth_ready: bool
+    privilege_ok: bool
+    audit_chain_ok: bool
+    hybrid_policy_ok: bool
+    live_cf_enroll_verified: bool = False
+    nuc_auth_verified: bool = False
+    observed_at: float = field(default_factory=time.time)
+    authority: Authority = "none"
+    schema_version: str = SECURITY_SCHEMA_VERSION
+    invented_data: bool = False
+
+    def __post_init__(self) -> None:
+        if self.posture not in ("hardened", "degraded", "fail_closed", "unknown"):
+            raise ValueError("posture_invalid")
+        object.__setattr__(self, "observed_at", _ts(self.observed_at))
+        if self.authority != "none":
+            raise ValueError("security_authority_must_be_none")
+        if self.invented_data:
+            raise ValueError("posture_cannot_invent_data")
+        if self.live_cf_enroll_verified or self.nuc_auth_verified:
+            raise ValueError("live_auth_cannot_claim_verified_without_operator_evidence")
+        if self.schema_version != SECURITY_SCHEMA_VERSION:
+            raise ValueError("schema_version_mismatch")
+
+
+def evaluate_security_posture(
+    *,
+    auth_contracts: Sequence[AuthRegressionContract],
+    privilege: PrivilegeIsolationContract,
+    audit_chain_ok: bool,
+    hybrid_denied: bool,
+    now: float | None = None,
+) -> SecurityPostureEvidence:
+    """Derive posture from evidence only — missing evidence → unknown/fail_closed."""
+    stamp = _ts(now)
+    reasons: list[str] = []
+    software_auth = [
+        c
+        for c in auth_contracts
+        if c.surface in ("admin_password", "admin_csrf", "admin_session", "privilege_isolation")
+    ]
+    auth_ready = bool(software_auth) and all(c.readiness in ("ready", "partial") for c in software_auth)
+    if not auth_ready:
+        reasons.append("auth_surfaces_not_ready")
+    if not privilege.ok:
+        reasons.append(privilege.reason or "privilege_isolation_failed")
+    if not audit_chain_ok:
+        reasons.append("audit_chain_invalid")
+    if hybrid_denied:
+        reasons.append("hybrid_policy_denied")
+
+    # Live CF enroll / NUC auth are never verified from software-only evidence.
+    # Cap posture at degraded until operator evidence exists (P34-05).
+    reasons.append("live_cf_enroll_not_verified")
+    reasons.append("nuc_auth_not_verified")
+
+    if not audit_chain_ok or not privilege.ok:
+        posture: Literal["hardened", "degraded", "fail_closed", "unknown"] = "fail_closed"
+    elif not auth_ready or hybrid_denied:
+        posture = "degraded"
+    elif auth_ready and privilege.ok and audit_chain_ok and not hybrid_denied:
+        # Software surfaces healthy, but live evidence missing → never claim hardened.
+        posture = "degraded"
+        reasons.append("software_only_posture_capped")
+    else:
+        posture = "unknown"
+        reasons.append("insufficient_evidence")
+
+    return SecurityPostureEvidence(
+        posture=posture,
+        reasons=tuple(reasons),
+        auth_ready=auth_ready,
+        privilege_ok=privilege.ok,
+        audit_chain_ok=audit_chain_ok,
+        hybrid_policy_ok=not hybrid_denied,
+        live_cf_enroll_verified=False,
+        nuc_auth_verified=False,
+        observed_at=stamp,
+    )
