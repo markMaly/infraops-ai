@@ -179,6 +179,9 @@ jobs:
           auth = Path("docs/v2381/aud-r4-08-v2381-candidate-bind.json")
           auth_bind = json.loads(auth.read_text())
           release = generate_release_agent_v2381()
+          print("Regenerated candidate digests", json.dumps({
+              key: release[key] for key in ("agent_sha256", "executor_sha256", "release_content_sha256")
+          }, sort_keys=True), flush=True)
           want = str(release.get("agent_sha256") or "")
           tip_locals = []
           for candidate in sorted(Path("docs/v2381").glob("*-tip-local/aud-r4-08-v2381-candidate-bind.json")):
