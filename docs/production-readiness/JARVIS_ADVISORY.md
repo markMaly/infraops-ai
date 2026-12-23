@@ -61,3 +61,18 @@ To revert in staging, unset INFRAOPS_JARVIS_READ_ONLY, restore the previous
 pinned image and configuration, and recreate the staging agent. Preserve the
 databases. If schema rollback is needed, restore consistent backups offline
 and verify event delivery and history before resuming.
+
+## Full HTTP startup checks
+
+The generated HTTP runtime also reads OPENAI_MODEL and /run/secrets/openai
+at import time. Use a dummy model and an inert fixture mounted read-only in
+isolated testing. Keep provider egress blocked. Preserve the existing Access
+configuration and administrator session controls. A production-mode process
+without the required Access configuration should deny requests.
+
+For each staging startup require one startup_reconciliation ok result
+before accepting the health checks. If the result is rejected, missing or
+failed, stop the rollout. Verify SQLite ownership, sidecar permissions and
+the state of both recovery_execution_claims and recovery_execution_journal.
+Preserve existing data and investigate missing execution history before
+proceeding. Never run the disposable fixture builder on an operator database.
