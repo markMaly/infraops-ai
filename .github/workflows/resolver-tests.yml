@@ -634,6 +634,14 @@ jobs:
           assert r.get('satisfies_prod_container_e2e') is False
           print('v2381_remount_evidence_ok', r['docker']['image_id'][:19])
           PY
+      - name: Exercise read-only JARVIS wiring inside the built package
+        run: |
+          set -euo pipefail
+          IMAGE_ID="$(python3 -c 'import json;print(json.load(open("docs/v2381/evidence/v2381-remount-image-evidence.json"))["docker"]["image_id"])')"
+          docker run --rm --pull never --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --user 10001:10001 \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777 \
+            --entrypoint python "$IMAGE_ID" -B -m scripts.check_jarvis_runtime
       - name: Remount image CycloneDX SBOM (not Exact frozen SBOM)
         run: |
           set -euo pipefail

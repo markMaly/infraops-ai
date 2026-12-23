@@ -7,6 +7,7 @@ This module does **not** ship a simplified placeholder UI. ``Handler`` and
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, is_dataclass
 from typing import Any, Mapping
 
@@ -23,11 +24,18 @@ _SENSITIVE_PREFIXES = (
     "/recovery-eligibility",
     "/recovery-readiness",
     "/v1/phase9",
+    "/v1/jarvis/features",
+    "/api/digital-twin",
     "/v1/network",
     "/wan-policy-brief",
     "/hidden-problems",
     "/mikrotik-config-drift",
 )
+
+_ADVISORY_GET = frozenset({
+    "/v1/jarvis/features", "/api/digital-twin/graph",
+    "/api/digital-twin/predictive/readiness", "/api/digital-twin/predictive",
+})
 
 _NETWORK_PATHS = frozenset(
     (
@@ -107,7 +115,8 @@ def network_http_payload(path: str, *, wan_path: str = "starlink") -> dict[str, 
         "physical_writes": False,
         "execution_authorization": False,
         "production_go": False,
-        "twin_memory": "unwired",
+        "twin_memory": "wired" if wiring and wiring.get("twin_wired") and wiring.get("memory_wired")
+                       else "unwired",
     }
 
 
@@ -200,10 +209,53 @@ def _wrap_handler(base_handler: type) -> type:
             self.send_error(401)
             return None
 
+        def _advisory_admin(self):
+            try:
+                from resolver.admin_browser_auth import CSRF_HEADER, application_admin_authorized
+                from resolver.rbac import PERM_SETTINGS_ADMIN
+
+                return application_admin_authorized(
+                    host_valid=self.valid(), method="GET", path=self.path.split("?", 1)[0],
+                    authorization_values=self.headers.get_all("Authorization") or [],
+                    cookie_header=self.headers.get("Cookie"), csrf_header=self.headers.get(CSRF_HEADER),
+                    origin_header=self.headers.get("Origin"), host_header=self.headers.get("Host"),
+                    sec_fetch_site=self.headers.get("Sec-Fetch-Site"), access_headers=self.headers,
+                    trusted_hosts=[h.strip() for h in os.getenv("JARVIS_TRUSTED_HOSTS", "").split(",")
+                                   if h.strip()],
+                    permission=PERM_SETTINGS_ADMIN,
+                ) is True
+            except Exception:
+                return False
+
+        def _advisory_read(self, path):
+            if not self._advisory_admin():
+                return self.respond(403, json.dumps({"ok": False, "error": "administrator_required"}))
+            features = getattr(_CONTAINER, "advisory", None)
+            unavailable = {"ok": False, "error": "advisory_unavailable", "production_go": False}
+            if features is None:
+                return self.respond(503, json.dumps(unavailable))
+            try:
+                if path == "/v1/jarvis/features":
+                    body = features.summary()
+                    status = 200 if body["ok"] else 503
+                else:
+                    from resolver.presentation.api.digital_twin import digital_twin_http_dispatch
+
+                    status, body = digital_twin_http_dispatch(
+                        self.path, method="GET", platform_factory=lambda: features.twin,
+                        authorized=True,
+                    )
+                data = json.dumps(body, allow_nan=False)
+            except Exception:
+                status, data = 503, json.dumps(unavailable)
+            return self.respond(status, data)
+
         def do_GET(self):  # noqa: N802
             path = self.path.split("?", 1)[0]
             if self._parity_must_authorize(path) and not self._parity_authorized():
                 return self._parity_deny()
+            if path in _ADVISORY_GET:
+                return self._advisory_read(path)
             if path in ("/v1/phase9/smarthome", "/v1/phase9/incidents"):
                 return self._phase9_read(path)
             if path in _NETWORK_PATHS:

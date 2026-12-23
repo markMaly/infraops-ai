@@ -1,6 +1,7 @@
 """Explicit dependency wiring (no automatic production mutation enrollment)."""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -37,6 +38,7 @@ class ApplicationContainer:
     production_registries_empty: bool
     runtime_ports: Any = None
     event_bus_stack: dict[str, Any] | None = None
+    advisory: Any = None
     network: Any = None
     network_wiring: dict[str, Any] | None = None
     phase9_smarthome: Any = None
@@ -121,7 +123,18 @@ def bootstrap_application(*, environ: Mapping[str, str] | None = None) -> Applic
     event_store = None
     if isinstance(event_bus_stack, dict):
         event_store = event_bus_stack.get("event_store")
-    network = wire_network_intelligence(event_store=event_store)
+    advisory = None
+    network_inputs = {}
+    settings = os.environ if env is None else env
+    if settings.get("INFRAOPS_JARVIS_READ_ONLY") == "1":
+        from resolver.bootstrap.jarvis_advisory import build_advisory
+
+        advisory = build_advisory(settings, event_bus_stack)
+        network_inputs = dict(twin_graph=advisory.graph, memory_store=advisory.memory)
+    network = wire_network_intelligence(
+        event_store=event_store, twin_registry=advisory.twin.registry if advisory else None,
+        **network_inputs,
+    )
     return ApplicationContainer(
         config=config,
         freeze=freeze,
@@ -133,7 +146,8 @@ def bootstrap_application(*, environ: Mapping[str, str] | None = None) -> Applic
         runtime_ports=runtime_ports,
         event_bus_stack=event_bus_stack,
         network=network,
-        network_wiring=network_wiring_status(),
+        advisory=advisory,
+        network_wiring=network_wiring_status(**network_inputs),
         phase9_smarthome=phase9_smarthome,
         phase9_incidents=phase9_incidents,
     )

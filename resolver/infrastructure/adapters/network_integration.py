@@ -462,7 +462,7 @@ class EvidenceTwinNetworkAdapter:
             risk=risk,
             readiness=readiness,  # type: ignore[arg-type]
             reason="",
-            confidence="inferred" if readiness == "ready" else "observed",
+            confidence="inferred" if readiness == "ready" else "unknown",
             evidence_ids=affected,
             observed_path=origin,
             observed_at=stamp,
