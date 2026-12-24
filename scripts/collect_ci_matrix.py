@@ -64,6 +64,8 @@ def _http_json(url: str, token: str) -> Any:
 
 
 def fetch_check_conclusions(sha: str, *, token: str, repository: str = REPOSITORY) -> dict[str, str]:
+    if repository != REPOSITORY:
+        raise ValueError("unexpected_repository")
     conclusions: dict[str, str] = {}
     page = 1
     while True:
@@ -73,7 +75,9 @@ def fetch_check_conclusions(sha: str, *, token: str, repository: str = REPOSITOR
         )
         data = _http_json(url, token)
         runs = data.get("check_runs") if isinstance(data, dict) else None
-        if not isinstance(runs, list) or not runs:
+        if not isinstance(runs, list):
+            raise ValueError("invalid_check_runs_response")
+        if not runs:
             break
         for run in runs:
             if not isinstance(run, dict):
@@ -81,7 +85,15 @@ def fetch_check_conclusions(sha: str, *, token: str, repository: str = REPOSITOR
             name = str(run.get("name") or "")
             if not name:
                 continue
-            conclusions[name] = str(run.get("conclusion") or run.get("status") or "")
+            app = run.get("app") or {}
+            if name in conclusions:
+                conclusions[name] = "ambiguous"
+            elif (run.get("head_sha") != sha or app.get("slug") != "github-actions"
+                  or app.get("id") != 15368):
+                conclusions[name] = "untrusted_identity"
+            else:
+                conclusions[name] = (str(run.get("conclusion") or "")
+                                     if run.get("status") == "completed" else "incomplete")
         if len(runs) < 100:
             break
         page += 1
@@ -147,12 +159,12 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(matrix, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({"ok": True, "path": str(out), "matrix": {
+    print(json.dumps({"ok": complete, "path": str(out), "matrix": {
         k: matrix[k] for k in (
             "prod_equivalent_accept", "extended", "security_suite", "unique_required_ci"
         )
     }}, indent=2))
-    return 0
+    return 0 if complete else 1
 
 
 if __name__ == "__main__":
