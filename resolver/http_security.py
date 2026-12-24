@@ -97,6 +97,23 @@ def hsts_enabled() -> bool:
     return (os.environ.get("JARVIS_COOKIE_SECURE") or "1") != "0"
 
 
+def _bundled_csp_sources(tag: str) -> str:
+    """Authorize only immutable agent templates, never request or response data."""
+    import base64
+    import re
+
+    sources = set()
+    for name in ("HTML", "JARVIS_OFFLINE"):
+        document = globals().get(name)
+        if not isinstance(document, str):
+            continue
+        for block in re.findall(f"<{tag}>(.*?)</{tag}>", document, re.DOTALL):
+            normalized = block.replace("\r\n", "\n").replace("\r", "\n")
+            digest = hashlib.sha256(normalized.encode("utf-8")).digest()
+            sources.add("'sha256-" + base64.b64encode(digest).decode("ascii") + "'")
+    return " ".join(sorted(sources)) or "'none'"
+
+
 def security_response_headers(content_type: str | None = None) -> list[tuple[str, str]]:
     """Baseline ASVS response headers for all agent HTTP replies."""
     ctype = (content_type or "").lower()
@@ -115,8 +132,8 @@ def security_response_headers(content_type: str | None = None) -> list[tuple[str
             "base-uri 'none'; "
             "frame-ancestors 'none'; "
             "form-action 'self'; "
-            "script-src 'unsafe-inline'; "
-            "style-src 'unsafe-inline'; "
+            f"script-src {_bundled_csp_sources('script')}; "
+            f"style-src {_bundled_csp_sources('style')}; "
             "img-src 'self' data:; "
             "font-src 'self' data:; "
             "connect-src 'self'; "

@@ -13,6 +13,7 @@
 <link rel="icon" href="/ui-icon.svg" type="image/svg+xml">
 <title>JARVIS · Infrastructure</title>
 <style>
+#command-list{margin-top:12px}
 
 :root{
 	color-scheme:dark;
@@ -633,7 +634,7 @@ html[data-theme=light] body.pic-shell{
 <div class="dialog-head"><h2>Command palette</h2><button type="button" id="close-cmd">Close</button></div>
 <label class="screen-reader" for="command-input">Command</label>
 <input id="command-input" type="search" placeholder="Search pages and diagnostics…" autocomplete="off">
-<div id="command-list" class="stack" style="margin-top:12px"></div>
+<div id="command-list" class="stack"></div>
 </dialog>
 <noscript><p class="card">JavaScript is required for this local workspace. No third-party scripts are loaded.</p></noscript>
 <script>

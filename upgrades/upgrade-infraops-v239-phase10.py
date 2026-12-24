@@ -106,6 +106,9 @@ def patch_source(source: str, *, package: bool = False) -> str:
         return source
     source = _embed_premium_ux_modules(source)
     source = _align_cookie_session_reads(source)
+    handler = "class Handler(BaseHTTPRequestHandler):\n"
+    if handler in source and "    def version_string(self):" not in source:
+        source = source.replace(handler, handler + "    def version_string(self):\n        return 'JARVIS'\n", 1)
 
     # Flattened generated agents already define dispatch at module level.
     # Importing the same name collides with the def; mutable fallbacks collide too.
