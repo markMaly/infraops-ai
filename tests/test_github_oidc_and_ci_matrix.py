@@ -157,5 +157,42 @@ class GithubOidcAndCiMatrixTests(unittest.TestCase):
         self.assertTrue(matrix["incomplete_is_not_pass"])
 
 
+    def test_check_identity_and_duplicates_fail_closed(self):
+        from unittest.mock import patch
+
+        sha = "a" * 40
+        valid = {"name": "tests", "head_sha": sha,
+                 "app": {"slug": "github-actions", "id": 15368},
+                 "status": "completed", "conclusion": "success"}
+        cases = [
+            ([valid], "success"),
+            ([valid, valid], "ambiguous"),
+            ([{**valid, "head_sha": "b" * 40}], "untrusted_identity"),
+            ([{**valid, "app": {"slug": "other", "id": 1}}], "untrusted_identity"),
+            ([{**valid, "status": "in_progress"}], "incomplete"),
+        ]
+        for runs, expected in cases:
+            with self.subTest(expected=expected):
+                with patch.object(collect_ci_matrix, "_http_json",
+                                  return_value={"check_runs": runs}):
+                    result = collect_ci_matrix.fetch_check_conclusions(sha, token="fixture")
+                self.assertEqual(result["tests"], expected)
+
+    def test_incomplete_cli_returns_failure_and_preserves_evidence(self):
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "matrix.json"
+            with patch.dict("os.environ", {"GITHUB_TOKEN": "fixture"}), patch.object(
+                collect_ci_matrix, "fetch_check_conclusions", return_value={}
+            ):
+                result = collect_ci_matrix.main(
+                    ["--sha", "a" * 40, "--out", str(output)]
+                )
+            self.assertEqual(result, 1)
+            self.assertFalse(json.loads(output.read_text())["unique_required_ci"])
+
+
 if __name__ == "__main__":
     unittest.main()
