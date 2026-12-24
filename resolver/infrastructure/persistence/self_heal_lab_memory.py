@@ -13,6 +13,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from resolver.application.ports.self_healing import HealIncidentClaimConflict
 from resolver.domain.contracts.self_healing import HealBudgetState
 
 
@@ -218,6 +219,11 @@ class SqliteHealLabIncidentMemory:
                         (idempotency_key, incident_id, now),
                     )
                 db.execute("COMMIT")
+            except sqlite3.IntegrityError as exc:
+                db.execute("ROLLBACK")
+                if claim_delivery and self.receipt(idempotency_key) is not None:
+                    raise HealIncidentClaimConflict(idempotency_key) from exc
+                raise
             except Exception:
                 db.execute("ROLLBACK")
                 raise
