@@ -187,9 +187,14 @@ class SelfHealLabPipeline:
                 "duplicate": bool(delivery.get("duplicate")),
             },
         )
-        appended = self._event_store.append(event)
         if self._bus is not None:
-            self._bus.publish(event)
+            if getattr(self._bus, "persist_on_publish", False) is not True:
+                raise RuntimeError("atomic_event_publish_required")
+            appended = self._bus.publish(event)
+            if appended.get("ok") is not True or appended.get("atomic") is not True:
+                raise RuntimeError("heal_detection_publish_failed")
+        else:
+            appended = self._event_store.append(event)
 
         assessment = rca_assess(
             rca_context_for(snapshot, scenario=scenario),
