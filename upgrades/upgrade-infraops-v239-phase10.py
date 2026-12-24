@@ -128,6 +128,15 @@ def patch_source(source: str, *, package: bool = False) -> str:
         source = source[:offset] + source[offset:].replace(anchor, """                analytics = snap.get('analytics')
                 if isinstance(analytics, dict):
                     analytics.pop('observed_at', None)
+                # The dashboard uses elapsed ages. Absolute worker times stay
+                # on the dedicated health route. Leave incident evidence intact.
+                health = snap.get('grafana_health')
+                if isinstance(health, dict):
+                    health = snap['grafana_health'] = dict(health)
+                    health.pop('last_sync', None)
+                    if isinstance(health.get('backlog'), dict):
+                        health['backlog'] = dict(health['backlog'])
+                        health['backlog'].pop('last_successful_processing_at', None)
 """ + anchor, 1)
 
     # Flattened generated agents already define dispatch at module level.
