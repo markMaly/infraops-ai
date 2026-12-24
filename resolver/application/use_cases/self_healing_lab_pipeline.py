@@ -6,10 +6,10 @@ existing INT-003 components. Command success is never recovery.
 """
 from __future__ import annotations
 
-import sqlite3
 import time
 from typing import Any, Callable, Mapping, Sequence
 
+from resolver.application.ports.self_healing import HealIncidentClaimConflict
 from resolver.application.use_cases.self_healing_detection import HealDetectionService
 from resolver.application.use_cases.self_healing_sandbox_lifecycle import (
     SandboxLifecycleResult,
@@ -192,7 +192,7 @@ class SelfHealLabPipeline:
                 evidence={"snapshot_status": status, "symptoms": list(symptoms)},
                 claim_delivery=True,
             )
-        except sqlite3.IntegrityError:
+        except HealIncidentClaimConflict:
             receipt = self._memory.receipt(key)
             if receipt is None:
                 raise
