@@ -39,7 +39,16 @@ from trusted_release_provenance import (  # type: ignore  # noqa: E402
 )
 
 
-def authorize(
+def authorize(**kwargs):
+    """Standalone verification cannot authorize a detached installer."""
+    ok, reason, evidence = verify_and_consume(**kwargs)
+    if ok:
+        reason = "verified_inputs_installer_boundary_not_integrated"
+        evidence["reason"] = reason
+    return False, reason, evidence
+
+
+def verify_and_consume(
     *,
     provenance: dict[str, Any],
     acceptance: dict[str, Any],
@@ -293,8 +302,7 @@ def authorize(
     if not ok or reason != approval_id:
         evidence["reason"] = "operator_approval_no_longer_valid"
         return False, evidence["reason"], evidence
-    # Single-use consume even though installer is not integrated: a verified
-    # ceremony cannot be replayed. Production remains denied.
+    # Only the in-process installer may use the result. Consume before import.
     consumed_ok, consume_reason = ledger.consume(
         approval_id=approval_id,
         provenance_sha256=str(provenance.get("content_sha256") or ""),
@@ -306,8 +314,8 @@ def authorize(
     evidence["authorization_id"] = approval_id
     evidence["ledger_available"] = True
     evidence["ledger_consumed"] = True
-    evidence["reason"] = "verified_inputs_installer_boundary_not_integrated"
-    return False, evidence["reason"], evidence
+    evidence["reason"] = "verified_single_use_inputs"
+    return True, evidence["reason"], evidence
 
 
 
