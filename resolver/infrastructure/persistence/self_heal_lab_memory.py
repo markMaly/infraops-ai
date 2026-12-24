@@ -173,6 +173,7 @@ class SqliteHealLabIncidentMemory:
         observation_id: str,
         idempotency_key: str,
         evidence: Mapping[str, Any] | None = None,
+        claim_delivery: bool = False,
     ) -> Mapping[str, Any]:
         prior = self.prior_resolved(fingerprint)
         recurrence_of = str(prior[-1]["id"]) if prior else None
@@ -210,6 +211,12 @@ class SqliteHealLabIncidentMemory:
                         None,
                     ),
                 )
+                if claim_delivery:
+                    db.execute(
+                        "INSERT INTO self_heal_lab_event_receipts "
+                        "(idempotency_key, incident_id, received_at, deliveries) VALUES (?,?,?,1)",
+                        (idempotency_key, incident_id, now),
+                    )
                 db.execute("COMMIT")
             except Exception:
                 db.execute("ROLLBACK")
