@@ -3,7 +3,7 @@
 Handlers receive an ``ExecutionContext`` (aliased as ``DeliveryContext``) on
 ``event["__delivery__"]`` / ``event["__execution__"]``. Cancellation is
 cooperative *and* transactional: business effects must go through
-``run_effect`` / ``ensure_active`` so a lost lease cannot commit stale work.
+``run_protected`` so a lost lease cannot commit stale work.
 
 Identity fields are set at construction and not reassigned. Cancel state lives
 on a shared ``CancelToken`` so the context remains safely shareable across the
@@ -148,18 +148,6 @@ class ExecutionContext:
         if self.deadline and time.time() > float(self.deadline):
             # Renew thread may be mid-flight; claim_alive already passed.
             self.extend_deadline(time.time() + 0.05)
-
-    def run_effect(self, fn: Callable[[], T]) -> T:
-        """Legacy ensure→effect→ensure — NOT transactional.
-
-        Protected local DB effects MUST use ``run_protected`` (EDA-010). This
-        path remains only for non-durable side effects; discarding a handler
-        return is not a rollback of work already committed inside ``fn``.
-        """
-        self.ensure_active()
-        result = fn()
-        self.ensure_active()
-        return result
 
     def run_protected(self, effect: UowEffect) -> Any:
         """Fenced Unit of Work: ownership + business + receipt in one txn.
