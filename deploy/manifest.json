@@ -2,11 +2,11 @@
   "schema": 1,
   "latest": "2.38.1",
   "artifact_checksums": {
-    "note": "Filled by scripts/release_artifacts.py for the release commit. V2.38.1 remount — Exact f98a2ed9 not rebuilt until operator approval.",
-    "upgrade_infraops_v237_py": "584672fadcc69fc9928a5c35da4113d729e992ae456e02d1eecf5b7304c8e3d4",
-    "deploy_package": "c77e061bf3ce38afa0b6e3ab9e55fe64617ca1542901061dd4dea6c0269ea65c",
+    "note": "Filled by scripts/release_artifacts.py for the release commit.",
+    "upgrade_infraops_v237_py": "3cb4569580fba1c228f28502f5b7c95973defa130d3f329a9a01077e52c8240e",
+    "deploy_package": "e46cbd68bb71316c0ea0587b865fd6f5f088f78506100d678d971c9ea9400ec0",
     "release_checksums_path": "deploy/release-checksums.json",
-    "commit": "5faddb6758d20ffb78a6a7caa854656e93b5ee93"
+    "commit": "b75738f706efefc1da34f4f6f9e717967d529375"
   },
   "upgrades": [
     {
