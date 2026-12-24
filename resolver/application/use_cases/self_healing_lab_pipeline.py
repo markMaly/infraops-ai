@@ -155,6 +155,21 @@ class SelfHealLabPipeline:
                 incident_id=str(existing_receipt.get("incident_id")),
             )
             existing = self._memory.get(str(delivery.get("incident_id")))
+            terminal = bool(existing and existing.get("status") in {
+                "resolved", "failed", "rolled_back",
+            })
+            if not terminal:
+                return {
+                    "ok": False,
+                    "reason": "incident_reconciliation_required",
+                    "duplicate": True,
+                    "duplicate_side_effects": 0,
+                    "incident": existing,
+                    "verified": False,
+                    "physical_writes": False,
+                    "fabricated": False,
+                    "production_go": False,
+                }
             return {
                 "ok": bool(existing and existing.get("verified")),
                 "reason": "duplicate_event_delivery",
