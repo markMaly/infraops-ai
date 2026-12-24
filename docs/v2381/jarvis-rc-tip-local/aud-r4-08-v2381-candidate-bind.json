@@ -52,9 +52,9 @@
     "requirements": "requirements-integrations.lock.txt",
     "requirements_sha256": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72",
     "app_py": "generated_upgrade_chain_v2381",
-    "app_py_sha256": "91953607777f114b5fbc992bc720756d14df7d804859af50193c2675aa156b3e",
+    "app_py_sha256": "a6c536606bb6337ddf83c4cb8608896ae8db6d64a5998fbb56786a7b93ba3498",
     "executor_sha256": "41ab43728a1a222170da7f6795396531e3652b5c73e9edf9e5ae8940b56f31aa",
-    "release_content_sha256": "99c50f0627895fb0e80727f09985165cf366b439db18ff556a2ed4ee5b5369a3",
+    "release_content_sha256": "eaea61a560f002cd554f6354562fe28e1a98d8d193b3e1b52f95c33d165b9847",
     "provenance": {
       "kind": "generated_upgrade_chain",
       "route": "supported chain → 2.37 → upgrade-infraops-v238.py → 2.38 → upgrade-infraops-v2381.py → 2.38.1 (Phase 10 premium UX routes folded)",
