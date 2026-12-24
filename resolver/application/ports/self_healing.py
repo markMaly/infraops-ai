@@ -208,3 +208,7 @@ class HealSandboxStorePort(Protocol):
         stale_after_seconds: float = 30.0,
         now: float | None = None,
     ) -> Mapping[str, object]: ...
+
+
+class HealIncidentClaimConflict(RuntimeError):
+    """An incident delivery claim already exists for the requested identity."""
