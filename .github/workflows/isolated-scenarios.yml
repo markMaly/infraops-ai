@@ -1,0 +1,53 @@
+name: Isolated scenario matrix
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-scenarios:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: sandbox
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        working-directory: candidate
+        run: |
+          python -m pip install -r requirements-integrations.txt -r requirements-ui-e2e.txt
+          python -m playwright install --with-deps chromium
+      - name: Check missing inputs, default behavior and replay
+        working-directory: candidate
+        run: python -m unittest tests.test_integrated_e2e_scenarios tests.test_isolated_scenario_evidence
+      - name: Exercise rollback and independently verified recovery
+        working-directory: sandbox
+        run: |
+          docker info >/dev/null
+          python -B lab/self_healing_runner.py --scenario failed_remediation --scenario recovery_verification --evidence "$RUNNER_TEMP/healing.json"
+      - name: Run isolated scenarios including Chromium
+        working-directory: candidate
+        run: |
+          python -m scripts.isolated_e2e.run --lab-report "$RUNNER_TEMP/healing.json" --output "$RUNNER_TEMP/scenarios.json"
+      - name: Remove disposable services
+        if: always()
+        working-directory: sandbox
+        run: docker compose -f lab/docker-compose.yml -p infraops-isolated-lab down -v
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolated-scenario-results
+          path: |
+            ${{ runner.temp }}/healing.json
+            ${{ runner.temp }}/scenarios.json
+          if-no-files-found: warn

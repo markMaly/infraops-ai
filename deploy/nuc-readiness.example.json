@@ -1,0 +1,18 @@
+{
+  "agent_container": "REPLACE_WITH_ENROLLED_CONTAINER",
+  "database": "/opt/infraops-ai/data/history.db",
+  "deploy_config": "/root/infraops-deploy.json",
+  "production_config": "/root/infraops-production.config.json",
+  "backup": "/var/lib/infraops-checks/backup.sqlite",
+  "backup_sha256": "REPLACE_WITH_RETAINED_DIGEST",
+  "scratch": "/opt/infraops-ai/.storage-probe",
+  "services": {
+    "grafana": {"url": "http://127.0.0.1:3000/api/health"},
+    "prometheus": {"url": "http://127.0.0.1:9090/api/v1/status/buildinfo"},
+    "loki": {"url": "http://127.0.0.1:3100/ready"},
+    "mikrotik": {"url": "https://router.invalid/rest/system/resource", "username": "", "password": "", "expected": ""},
+    "fibaro": {"url": "https://hc3.invalid/api/settings/info", "username": "", "password": "", "expected": ""},
+    "starlink": {"url": "https://monitor.invalid/starlink/health", "expected": ""},
+    "teltonika": {"url": "https://monitor.invalid/teltonika/health", "expected": ""}
+  }
+}

@@ -139,7 +139,28 @@ FIXTURES = {
         "invented_data": False,
         "contract_note": "nodes are device ids (strings); site locality comes from JI-01 /unified-infrastructure-context or enrollment — not invented from node ids",
     },
-    "/wan-health": {"probes": [{"name": "starlink", "ok": True}]},
+    "/wan-health": [
+        {
+            "id": "starlink",
+            "status": "ok",
+            "reachable_probes": 3,
+            "dns_success": True,
+            "authority": "none",
+        }
+    ],
+    "/recovery-readiness": [
+        {
+            "device": "qnap",
+            "assessment": {"status": "metadata_only", "valid_exports": 1, "latest_age_hours": 6},
+        }
+    ],
+    "/infrastructure-simulation": {
+        "ok": True,
+        "authority": "none",
+        "physical_writes": False,
+        "automatic_write": False,
+        "invented_data": False,
+    },
     "/ai-quality": {"score": 0.9},
     "/model-registry": {"models": []},
     "/personal-automation": {"rules": []},
@@ -546,12 +567,26 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # noqa: A003
         return
 
-    def _send(self, code: int, body: bytes, ctype: str) -> None:
+    def _send(self, code: int, body: bytes, ctype: str, extra_headers: list[tuple[str, str]] | None = None) -> None:
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-store")
+        for key, value in extra_headers or ():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
+
+    def _deny_unauthenticated(self) -> None:
+        payload = {
+            "ok": False,
+            "error": "administrator_authorization_required",
+            "error_id": "administrator_authorization_required",
+            "authority": "none",
+            "physical_writes": False,
+            "production_go": False,
+            "final_acceptance": False,
+        }
+        self._send(403, json.dumps(payload).encode(), "application/json")
 
     def _scenario(self, qs: dict) -> str:
         env = (os.environ.get("INFRAOPS_UI_MOCK_SCENARIO") or "").strip().lower()
@@ -573,18 +608,76 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, (UI / "icon.svg").read_bytes(), "image/svg+xml")
         if path == "/offline.html":
             return self._send(200, (UI / "offline.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/auth/session":
+            # Issue a mock admin cookie so subsequent same-origin fetches are credentialed.
+            # Missing cookie on later API reads still fail closed.
+            session = FIXTURES["/auth/session"]
+            return self._send(
+                200,
+                json.dumps(session).encode(),
+                "application/json",
+                extra_headers=[("Set-Cookie", "jarvis_session=mock-admin; Path=/; SameSite=Lax")],
+            )
         if path == "/history":
+            if not self._mock_admin_authorized():
+                return self._deny_unauthenticated()
             session = (qs.get("session") or ["legacy"])[0] or "legacy"
             rows = CHAT_HISTORY.get(session, [])
             return self._send(200, json.dumps(rows).encode(), "application/json")
         # Populated gallery scenarios (ACTIVE_FIXTURES) win; else UX-FIX grafana_unavailable overlay.
+        public = path in ("/health", "/health/inventory")
+        if not public and not self._mock_admin_authorized():
+            if (
+                path in FIXTURES
+                or (ACTIVE_FIXTURES is not None and path in ACTIVE_FIXTURES)
+                or path in GRAFANA_UNAVAILABLE
+                or path.startswith("/api/premium-ux")
+                or path.startswith("/premium-ux")
+            ):
+                # Honesty premium-ux reads stay available; operations remain auth-gated in dispatch.
+                if path.startswith("/api/premium-ux") or path.startswith("/premium-ux"):
+                    return self._premium_ux(path)
+                return self._deny_unauthenticated()
         if ACTIVE_FIXTURES is not None and path in ACTIVE_FIXTURES:
             return self._send(200, json.dumps(ACTIVE_FIXTURES[path]).encode(), "application/json")
         if scenario == "grafana_unavailable" and path in GRAFANA_UNAVAILABLE:
             return self._send(200, json.dumps(GRAFANA_UNAVAILABLE[path]).encode(), "application/json")
         if path in FIXTURES:
             return self._send(200, json.dumps(FIXTURES[path]).encode(), "application/json")
+        if path.startswith("/api/premium-ux") or path.startswith("/premium-ux"):
+            return self._premium_ux(path)
         return self._send(404, b'{"error":"not_found"}', "application/json")
+
+    def _mock_admin_authorized(self) -> bool:
+        cookie = self.headers.get("Cookie") or ""
+        auth = self.headers.get("Authorization") or ""
+        if os.environ.get("INFRAOPS_UI_MOCK_FORCE_UNAUTH") == "1":
+            return False
+        if "jarvis_session=" in cookie or auth.startswith("Bearer "):
+            return True
+        return False
+
+    def _premium_ux_authorized(self) -> bool:
+        return self._mock_admin_authorized()
+
+    def _premium_ux(self, path: str) -> None:
+        sys_path_scripts = str(ROOT)
+        if sys_path_scripts not in __import__("sys").path:
+            __import__("sys").path.insert(0, sys_path_scripts)
+        from resolver.presentation.api.premium_ux import (
+            default_operations_factory,
+            default_pack_factory,
+            premium_ux_http_dispatch,
+        )
+
+        authorized = self._premium_ux_authorized()
+        status, payload = premium_ux_http_dispatch(
+            path,
+            pack_factory=default_pack_factory(ROOT, hermetic_ci_green=True),
+            operations_factory=default_operations_factory(use_default_providers=False, providers={}),
+            authorized=authorized,
+        )
+        self._send(int(status), json.dumps(payload, default=str).encode(), "application/json")
 
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
@@ -598,7 +691,12 @@ class Handler(BaseHTTPRequestHandler):
                 "csrf": "mock-csrf-token-for-ui-e2e",
                 "next": "#home",
             }
-            return self._send(200, json.dumps(body).encode(), "application/json")
+            return self._send(
+                200,
+                json.dumps(body).encode(),
+                "application/json",
+                extra_headers=[("Set-Cookie", "jarvis_session=mock-admin; Path=/; SameSite=Lax")],
+            )
         if path == "/auth/logout":
             return self._send(200, json.dumps({"ok": True}).encode(), "application/json")
         if path == "/chat":

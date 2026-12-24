@@ -19,7 +19,9 @@ class ZapAuthenticatedDastHarnessTests(unittest.TestCase):
         text = script.read_text(encoding="utf-8")
         self.assertIn("AUD-R3-07", text)
         self.assertIn("AUD-R2-01", text)
-        self.assertIn("_chain_v238", text)
+        self.assertIn("_chain_v2381", text)
+        self.assertIn("generate_release_agent_v2381", text)
+        self.assertNotIn("_chain_v238()", text)
         self.assertIn("physical_mutations", text)
         self.assertIn("viewer_cannot_admin_write", text)
         self.assertIn("webhook_no_token_denied", text)
@@ -30,6 +32,26 @@ class ZapAuthenticatedDastHarnessTests(unittest.TestCase):
         self.assertIn("admin_get_budget_functional", text)
         self.assertIn("admin-budget-authenticated", text)
         self.assertIn("/budget", text)
+        # Phase 10 operational surfaces must be on the authenticated ZAP route list.
+        self.assertIn("/api/premium-ux/operations", text)
+        self.assertIn("/wan-health", text)
+        self.assertIn("/recovery-readiness", text)
+        self.assertIn("unauth_get_api_premium_ux_operations", text)
+        self.assertIn("unauth_post_api_premium_ux_go_nogo", text)
+        self.assertIn("admin_cookie_wan_health", text)
+        self.assertIn("admin_cookie_recovery_readiness", text)
+        self.assertIn("admin_cookie_premium_ux_operations", text)
+        self.assertIn("admin_post_premium_ux_go_nogo_refused", text)
+        self.assertIn("admin_post_premium_ux_accepted_refused", text)
+        self.assertIn("final_acceptance_refused", text)
+        self.assertIn("false_accepted_refused", text)
+        # v2381 cookie-probes WAN/recovery; 404 on premium-ux is coverage failure.
+        session_idx = text.index("admin_session_paths = (")
+        session_block = text[session_idx : session_idx + 550]
+        self.assertIn('"/wan-health"', session_block)
+        self.assertIn('"/recovery-readiness"', session_block)
+        self.assertIn('"/api/premium-ux/operations"', session_block)
+        self.assertIn("surface_ok = code == 200", text)
         self.assertIn("login_no_user_enumeration", text)
         self.assertIn("unauth_post_auth_password", text)
         self.assertIn("access_jwt_missing_interactive_denied", text)
@@ -50,7 +72,7 @@ class ZapAuthenticatedDastHarnessTests(unittest.TestCase):
         self.assertIn('if "import datetime  # restore" in agent_src', text)
         self.assertNotRegex(text, r"(?m)^import datetime  # restore")
         self.assertNotIn("zap-agent:8090/health", text)
-        self.assertIn("zaproxy:2.16.1@sha256:", text)
+        self.assertIn("zaproxy:2.17.1@sha256:", text)
         self.assertNotRegex(text, r"zaproxy/zaproxy:(stable|weekly|latest)\b")
         # CI failure 151089730335: host --user → Java home "?" → /zap/?/.ZAP/
         self.assertNotIn('f"{os.getuid()}', text)
@@ -64,6 +86,11 @@ class ZapAuthenticatedDastHarnessTests(unittest.TestCase):
         # AUD-R3-07: never soft-accept on report existence alone.
         self.assertNotIn("still accept if reports land", text)
         self.assertIn("execution_ok", text)
+        # PR #35: GHCR mid-layer reset flake — pre-pull with retry + --pull never.
+        self.assertIn("_docker_pull_with_retry", text)
+        self.assertIn("_is_transient_docker_pull_error", text)
+        self.assertIn("connection reset by peer", text)
+        self.assertIn('"--pull", "never"', text)
 
     def test_plan_is_active_fail_closed(self):
         plan = (ROOT / "deploy" / "zap" / "authenticated-dast.yaml").read_text(encoding="utf-8")
@@ -223,12 +250,81 @@ class ZapAuthenticatedDastHarnessTests(unittest.TestCase):
                 stdout = "Automation plan succeeded!\n"
                 stderr = ""
 
-            with mock.patch.object(harness.subprocess, "run", return_value=_Result()):
+            with mock.patch.object(
+                harness,
+                "_docker_pull_with_retry",
+                return_value={"ok": True, "attempts": 1, "transient": False, "detail": "pulled"},
+            ), mock.patch.object(harness.subprocess, "run", return_value=_Result()):
                 meta = harness.run_zap(out, session="sess", csrf="csrf")
         self.assertTrue(meta["reports_ok"])
         self.assertFalse(meta["execution_ok"])
         self.assertFalse(meta["findings_ok"])
         self.assertFalse(meta["ok"])
+        self.assertTrue((meta.get("docker_pull") or {}).get("ok"))
+
+    def test_transient_docker_pull_error_detection(self):
+        harness = self._load_harness()
+        self.assertTrue(
+            harness._is_transient_docker_pull_error(
+                "docker: failed to copy: read tcp 10.0.0.1:1->185.199.108.154:443: "
+                "read: connection reset by peer"
+            )
+        )
+        self.assertFalse(
+            harness._is_transient_docker_pull_error("manifest unknown: not found")
+        )
+
+    def test_docker_pull_retries_transient_then_succeeds(self):
+        harness = self._load_harness()
+        sleeps: list[float] = []
+        calls = {"n": 0}
+
+        class _PullResult:
+            def __init__(self, code: int, stderr: str = "", stdout: str = ""):
+                self.returncode = code
+                self.stderr = stderr
+                self.stdout = stdout
+
+        def _runner(cmd, **kwargs):
+            calls["n"] += 1
+            self.assertEqual(cmd[:2], ["docker", "pull"])
+            if calls["n"] < 3:
+                return _PullResult(
+                    1,
+                    stderr="failed to copy: connection reset by peer",
+                )
+            return _PullResult(0, stdout="Digest: sha256:abc\nStatus: Downloaded")
+
+        meta = harness._docker_pull_with_retry(
+            "ghcr.io/zaproxy/zaproxy:2.17.1@sha256:deadbeef",
+            attempts=4,
+            base_delay_seconds=0.01,
+            sleeper=sleeps.append,
+            runner=_runner,
+        )
+        self.assertTrue(meta["ok"])
+        self.assertEqual(meta["attempts"], 3)
+        self.assertEqual(calls["n"], 3)
+        self.assertEqual(len(sleeps), 2)
+
+    def test_docker_pull_fail_closed_on_non_transient(self):
+        harness = self._load_harness()
+
+        class _PullResult:
+            returncode = 1
+            stderr = "Error response from daemon: manifest unknown"
+            stdout = ""
+
+        meta = harness._docker_pull_with_retry(
+            "ghcr.io/zaproxy/zaproxy:2.17.1@sha256:deadbeef",
+            attempts=4,
+            base_delay_seconds=0.01,
+            sleeper=lambda _d: None,
+            runner=lambda *a, **k: _PullResult(),
+        )
+        self.assertFalse(meta["ok"])
+        self.assertEqual(meta["attempts"], 1)
+        self.assertFalse(meta["transient"])
 
 
 if __name__ == "__main__":

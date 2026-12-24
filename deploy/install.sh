@@ -19,10 +19,7 @@ if [[ ! "${CANDIDATE}" =~ ^[0-9a-f]{40}$ ]]; then
   exit 2
 fi
 
-# Single entrypoint: unified preflight + signed exact-SHA apply (unattended-capable).
-# deploy.py verifies release checksums, auth/signers, bootstraps missing host
-# dependencies, runs unified preflight, then builds and smoke-tests the exact
-# candidate Docker image before stopping production services.
+# Package upgrades require interactive signed authorization and preinstalled dependencies.
 # Recovered already-running pending candidates use deploy.py
 # --finalize-running-candidate (never this script; no restart/rebuild).
 EXTRA_ARGS=()

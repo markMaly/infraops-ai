@@ -277,6 +277,17 @@ class PreparedAgent:
     compose_prefix: tuple[str, ...] = ()
     pids_limit: int = 512
     memory_limit: int = 2147483648
+    runtime_kind: str = "legacy_flattened"
+
+
+def prepared_runtime_command(prepared: PreparedAgent) -> dict:
+    """Explicit startup contract; reject unknown runtime kinds."""
+    if prepared.runtime_kind == "legacy_flattened":
+        return {"command": ["python", "app.py"]}
+    if prepared.runtime_kind == "package_native":
+        return {"entrypoint": ["python"],
+                "command": ["-m", "resolver.bootstrap.agent_main"]}
+    raise RuntimeDependencyError("unsupported_prepared_runtime_kind")
 
 
 def _compose_recipe(config, *, run):
@@ -381,8 +392,8 @@ def prepare_agent(config, plan, sources, work, lock, *, run):
     (context / "app.py").write_bytes(agent)
     # Service umask 0077 would otherwise leave COPY sources mode 0600 and fail the
     # nobody (65534) smoke-test read. Make build context world-readable explicitly.
-    for name in ("Dockerfile", "requirements.txt", "app.py"):
-        path = context / name
+    for filename in ("Dockerfile", "requirements.txt", "app.py"):
+        path = context / filename
         info = path.lstat()
         if path.is_symlink() or not stat.S_ISREG(info.st_mode):
             raise RuntimeDependencyError("docker_build_context_untrusted")
@@ -435,6 +446,49 @@ def prepare_agent(config, plan, sources, work, lock, *, run):
     _run(run, [*isolated[:2], "--pids-limit", str(pids), "--memory", "2g",
                *isolated[2:], "-B", "-c", thread_probe], "docker_thread_budget", timeout=90)
     return PreparedAgent(image, name, compose_up, expected, prefix, pids)
+
+
+def prepare_imported_package_agent(config, sources, *, image_id, run):
+    """Check an already imported immutable image without rebuilding or promoting it.
+
+    Only the trusted installer may import an archive after consuming approval.
+    This preparation helper does not authorize or perform that import.
+    """
+    if not isinstance(image_id, str) or not IMAGE_ID.fullmatch(image_id):
+        raise RuntimeDependencyError("docker_image_id_invalid")
+    if image_id == "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca":
+        raise RuntimeDependencyError("exact_image_forbidden")
+    name, compose_up, prefix = _compose_recipe(config, run=run)
+    actual = _run(run, [DOCKER, "image", "inspect", "--format", "{{.Id}}", image_id],
+                  "package_image_inspect", timeout=15).decode().strip()
+    if actual != image_id:
+        raise RuntimeDependencyError("package_image_identity_mismatch")
+    agent = sources["agent_path"]
+    expected = hashlib.sha256(agent).hexdigest()
+    executor = hashlib.sha256(sources["executor_path"]).hexdigest()
+    check = (
+        "import hashlib, pathlib, os; "
+        "assert os.geteuid() == 10001 and os.getegid() == 10001; "
+        "assert hashlib.sha256(pathlib.Path('/app/runtime/app.py').read_bytes()).hexdigest() == "
+        + repr(expected)
+        + "; assert hashlib.sha256(pathlib.Path('/app/runtime/executor.py').read_bytes()).hexdigest() == "
+        + repr(executor)
+    )
+    isolated = [DOCKER, "run", "--rm", "--pull", "never", "--network", "none",
+                "--read-only", "--cap-drop", "ALL", "--security-opt",
+                "no-new-privileges", "--user", "10001:10001",
+                "--pids-limit", "512", "--memory", "2g",
+                "--entrypoint", "python", image_id]
+    _run(run, [*isolated, "-B", "-c", check],
+         "package_runtime_hash_verification", timeout=90)
+    workers = sum(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                  and n.func.id in ("start_observed_worker", "Thread")
+                  for n in ast.walk(ast.parse(agent)))
+    pids = max(512, 4 * (workers + 16))
+    if pids > 4096:
+        raise RuntimeDependencyError("worker_budget_excessive")
+    return PreparedAgent(image_id, name, compose_up, expected, prefix, pids,
+                         runtime_kind="package_native")
 
 
 def start_prepared_agent(config, prepared, *, run):
@@ -543,6 +597,7 @@ def configure_runtime(config, prepared, commit, prod_config, agent_env, backup, 
     than rewriting the user's Compose YAML. The override is also used on future
     deployments; it contains no secret material.
     """
+    startup = prepared_runtime_command(prepared)
     if not re.fullmatch(r"[a-f0-9]{40}", commit or ""):
         raise RuntimeDependencyError("runtime_release_invalid")
     if os.geteuid() != 0:
@@ -631,7 +686,7 @@ def configure_runtime(config, prepared, commit, prod_config, agent_env, backup, 
                 "pids_limit": max(prepared.pids_limit, int(spec.get("pids_limit") or 0), 512),
                 "mem_limit": max(prepared.memory_limit, int(spec.get("mem_limit") or 0), 2147483648),
                 "environment": {**base, "INFRAOPS_AGENT_STOP_DATABASE": "/data/history.db"},
-                "command": ["python", "app.py"]}}}
+                **startup}}}
     _forbid_docker_sock(desired["services"][service])
     # SQLite sidecars inherit the secured database's mode. Preserve bounded
     # resources; do not disable seccomp, caps, or the container sandbox.

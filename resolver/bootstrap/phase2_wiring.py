@@ -20,6 +20,10 @@ from resolver.application.use_cases.event_bus_domain_consumers import (
     make_policy_observe_consumer,
 )
 from resolver.domain.contracts.bus_policy import BusPolicyContext
+from resolver.application.use_cases.disaster_recovery import DisasterRecoveryService
+from resolver.infrastructure.persistence.disaster_recovery_store import (
+    SqliteDisasterRecoveryStore,
+)
 from resolver.infrastructure.persistence.event_bus_lifecycle import (
     build_dispatcher,
     verify_eda_lifecycle,
@@ -30,6 +34,28 @@ from resolver.infrastructure.persistence.sqlite_event_bus import SqliteEventBus
 
 def event_store_factory(database: str | Path) -> SqliteEventStore:
     return SqliteEventStore(database)
+
+
+def disaster_recovery_store_factory(database: str | Path) -> SqliteDisasterRecoveryStore:
+    """DR transactional outbox store on the same durable DB as the sole EDA bus."""
+    store = SqliteDisasterRecoveryStore(database)
+    store.ensure_schema()
+    return store
+
+
+def drain_disaster_recovery_outbox(
+    *,
+    disaster_recovery_store: SqliteDisasterRecoveryStore,
+    event_bus: SqliteEventBus,
+    max_batch: int = 100,
+) -> dict[str, Any]:
+    """Drain the DR outbox onto the existing ADR-005 EventBusPort. Not a second bus."""
+    service = DisasterRecoveryService(disaster_recovery_store, event_bus=event_bus)
+    result = dict(service.publish_pending_to_bus(max_batch=max_batch))
+    result["second_bus"] = False
+    result["event_bus_composition"] = "WIRED"
+    result["physical_writes"] = False
+    return result
 
 
 def event_bus_factory(
@@ -126,18 +152,21 @@ def wire_event_bus_stack(
         else {"ok": True, "registered": [], "placeholder_acks_forbidden": True}
     )
     dispatcher = build_dispatcher(bus)
+    dr_store = disaster_recovery_store_factory(database)
     return {
         "ok": True,
         "event_store": store,
         "event_bus": bus,
         "dispatcher": dispatcher,
         "consumers": consumers,
+        "disaster_recovery_store": dr_store,
         "policy_context": ctx.as_dict(),
         "physical_writes": False,
         "execution_authorization": False,
         "sandbox": False,
         "production_path": True,
         "wired_via": "wire_event_bus_stack",
+        "event_bus_composition": "WIRED",
     }
 
 
@@ -146,6 +175,7 @@ def wire_phase2_runtime_ports() -> RuntimePorts:
     return build_runtime_ports(
         event_store_factory=event_store_factory,
         event_bus_factory=event_bus_factory,
+        disaster_recovery_store_factory=disaster_recovery_store_factory,
     )
 
 
@@ -266,8 +296,19 @@ def production_runtime_event_bus_tick(
         drain=drain,
         publish=publish,
     )
+    dr_drain = None
+    dr_store = stack.get("disaster_recovery_store")
+    event_bus = stack.get("event_bus")
+    if drain and dr_store is not None and event_bus is not None:
+        dr_drain = drain_disaster_recovery_outbox(
+            disaster_recovery_store=dr_store,
+            event_bus=event_bus,
+        )
     return {
         **tick,
         "wired_via": stack.get("wired_via") or "wire_event_bus_stack",
         "database": stack.get("database"),
+        "dr_outbox_drain": dr_drain,
+        "event_bus_composition": "WIRED",
+        "second_bus": False,
     }

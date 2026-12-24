@@ -8,6 +8,11 @@ on:
   pull_request:
     branches: ["main"]
 
+# Branch-scoped concurrency — cancel superseded PR runs; keep main runs.
+concurrency:
+  group: staging-acceptance-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   # AUD-R4-08: mandatory acceptance against Chainguard/Wolfi production candidate.
   # Debian staging compose job below stays useful and separate — do not merge them.
@@ -148,6 +153,19 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p security-evidence
+          # Tip-local binds (phase3/phase9/…) must not rewrite the BUILD-003 auth
+          # bind. When exactly one tip-local file exists, pin it via env; when
+          # several are stacked (Integration candidate), leave unset so the
+          # Python harness picks the tip-local matching the tip generator.
+          shopt -s nullglob
+          tip_locals=(docs/v2381/*-tip-local/aud-r4-08-v2381-candidate-bind.json)
+          shopt -u nullglob
+          if [[ ${#tip_locals[@]} -eq 1 && -f "${tip_locals[0]}" ]]; then
+            export INFRAOPS_V2381_CANDIDATE_BIND_PATH="${tip_locals[0]}"
+            echo "using tip-local v2381 candidate bind: ${tip_locals[0]}"
+          elif [[ ${#tip_locals[@]} -gt 1 ]]; then
+            echo "multiple tip-local binds (${#tip_locals[@]}); deferring selection to aud_r4_08 harness"
+          fi
           set +e
           python3 -B scripts/aud_r4_08_prod_staging_accept.py \
             --evidence-dir security-evidence \

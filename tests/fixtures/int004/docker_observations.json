@@ -1,0 +1,18 @@
+[
+  {
+    "Id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "State": "running",
+    "Name": "prometheus",
+    "Health": "none",
+    "RestartPolicy": "unless-stopped",
+    "service": "prometheus"
+  },
+  {
+    "Id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "State": "exited",
+    "Name": "loki",
+    "Health": "none",
+    "RestartPolicy": "unless-stopped",
+    "service": "loki"
+  }
+]

@@ -34,6 +34,11 @@ _AI_PATHS = frozenset(
         "/intelligent-discovery",
     }
 )
+# Phase 3 Digital Twin REST surfaces — admin rate class (auth enforced by handler).
+_TWIN_PATH_PREFIXES = (
+    "/api/digital-twin",
+    "/digital-twin",
+)
 _AUTH_PATHS = frozenset({"/auth/login", "/auth/logout", "/auth/password", "/auth/session"})
 _WEBHOOK_PATHS = frozenset({"/grafana-webhook", "/grafana-alertmanager-webhook", "/remote-site-observations"})
 _PUBLIC_PATHS = frozenset(
@@ -47,6 +52,13 @@ _PUBLIC_PATHS = frozenset(
         "/ui-icon.svg",
     }
 )
+# Phase 10 Premium UX honesty / acceptance — admin rate class; GO flip refused in handler.
+_PREMIUM_UX_PATH_PREFIXES = (
+    "/api/premium-ux",
+    "/premium-ux",
+)
+# Union of Phase 3 + Phase 10 prefix arms — keep both; do not replace either.
+_ADMIN_PATH_PREFIXES = _TWIN_PATH_PREFIXES + _PREMIUM_UX_PATH_PREFIXES
 
 # Stable public error codes — never echo exception text to clients.
 PUBLIC_ERRORS = {
@@ -85,6 +97,23 @@ def hsts_enabled() -> bool:
     return (os.environ.get("JARVIS_COOKIE_SECURE") or "1") != "0"
 
 
+def _bundled_csp_sources(tag: str) -> str:
+    """Authorize only immutable agent templates, never request or response data."""
+    import base64
+    import re
+
+    sources = set()
+    for name in ("HTML", "JARVIS_OFFLINE"):
+        document = globals().get(name)
+        if not isinstance(document, str):
+            continue
+        for block in re.findall(f"<{tag}>(.*?)</{tag}>", document, re.DOTALL):
+            normalized = block.replace("\r\n", "\n").replace("\r", "\n")
+            digest = hashlib.sha256(normalized.encode("utf-8")).digest()
+            sources.add("'sha256-" + base64.b64encode(digest).decode("ascii") + "'")
+    return " ".join(sorted(sources)) or "'none'"
+
+
 def security_response_headers(content_type: str | None = None) -> list[tuple[str, str]]:
     """Baseline ASVS response headers for all agent HTTP replies."""
     ctype = (content_type or "").lower()
@@ -103,8 +132,8 @@ def security_response_headers(content_type: str | None = None) -> list[tuple[str
             "base-uri 'none'; "
             "frame-ancestors 'none'; "
             "form-action 'self'; "
-            "script-src 'unsafe-inline'; "
-            "style-src 'unsafe-inline'; "
+            f"script-src {_bundled_csp_sources('script')}; "
+            f"style-src {_bundled_csp_sources('style')}; "
             "img-src 'self' data:; "
             "font-src 'self' data:; "
             "connect-src 'self'; "
@@ -142,6 +171,8 @@ def api_rate_bucket_for_path(path: str, method: str = "GET") -> str:
         return "ai"
     if path0 in _PUBLIC_PATHS or path0 == "/":
         return "public"
+    if any(path0 == p or path0.startswith(p + "/") for p in _ADMIN_PATH_PREFIXES):
+        return "admin"
     # Authenticated application API (default-deny elsewhere).
     return "admin"
 

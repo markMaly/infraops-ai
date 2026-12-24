@@ -30,7 +30,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -151,11 +151,26 @@ def _cleanup_fixture_tree(path: Path) -> dict:
     return detail
 
 
+def _startup_reconciled(logs: str) -> bool:
+    outcomes = [line.strip() for line in logs.splitlines()
+                if line.strip().startswith("startup_reconciliation")]
+    return outcomes == ["startup_reconciliation ok"]
+
+
 def _seed_db(path: Path) -> None:
+    _create_fixture_database(path)
+    _chown(path, AGENT_UID, AGENT_GID)
+
+
+def _create_fixture_database(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        path.unlink()
-    with sqlite3.connect(str(path)) as db:
+    from resolver.execution_admission import ensure_execution_schema
+
+    # Only enroll a brand new disposable database. The legacy fixture has a
+    # claims-only stub and must never be used to repair an existing ledger.
+    path.touch(mode=0o600, exist_ok=False)
+    ensure_execution_schema(path)
+    with closing(sqlite3.connect(str(path))) as db:
         db.executescript(FIXTURE_SQL.read_text(encoding="utf-8"))
         # Fresh inventory sync timestamps so /health/inventory is HTTP 200.
         now = time.time()
@@ -170,7 +185,6 @@ def _seed_db(path: Path) -> None:
             )
         db.commit()
     os.chmod(path, 0o600)
-    _chown(path, AGENT_UID, AGENT_GID)
 
 
 def _rm_ctr(name: str) -> None:
@@ -1091,6 +1105,10 @@ print(json.dumps(out))
             "ok": overlay_hits == 0,
         }
         (evidence_dir / "prod-container-agent.log").write_text(combined_logs, encoding="utf-8")
+        reconciled = logs2.returncode == 0 and _startup_reconciled(combined_logs)
+        report["checks"]["startup_reconciliation"] = {"ok": reconciled}
+        if not reconciled:
+            return _fail("startup_reconciliation_not_verified", AGENT_CTR)
         if overlay_hits:
             return _fail("operator_config_database_untrusted_residual", AGENT_CTR)
 
@@ -2105,8 +2123,19 @@ print(json.dumps(info))
         raw_tar = evidence_dir / "infraops-ai-2.38.1-remount.docker.tar"
         raw_tar.unlink(missing_ok=True)
         archive_path.unlink(missing_ok=True)
+        # Save by tag so manifest RepoTags is the remount tag, not null.
+        # Saving by bare image Id leaves RepoTags=null and fails archive contract.
+        archive_tag = str(getattr(args, "image_tag", None) or "infraops-ai:2.38.1-remount")
+        tag = subprocess.run(
+            ["docker", "tag", image_id, archive_tag],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if tag.returncode != 0:
+            return _fail("archive_tag_failed", EXEC_CTR, AGENT_CTR)
         save = subprocess.run(
-            ["docker", "save", "-o", str(raw_tar), image_id],
+            ["docker", "save", "-o", str(raw_tar), archive_tag],
             capture_output=True,
             text=True,
             timeout=900,

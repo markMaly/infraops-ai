@@ -1215,6 +1215,9 @@ def close_incident(payload):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def version_string(self):
+        return "JARVIS"
+
     def log_message(self, fmt, *args):
         sys.stderr.write("staging-agent: " + (fmt % args) + "\n")
 

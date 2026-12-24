@@ -1921,6 +1921,9 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 	manifest = {**plan, 'backup_hashes': {key + '.bak': digest(data) for key, data in original.items()}}
 	if prepared_agent is not None:
 		manifest['prepared_agent_image'] = {'id': prepared_agent.image_id, 'agent_sha256': prepared_agent.agent_sha256}
+	if prepared_agent is not None and getattr(prepared_agent, 'runtime_kind', None) == 'package_native':
+		import nuc_rollback
+		manifest['previous_runtime'] = nuc_rollback.capture(config, prepared_agent, backup, config_path)
 	if previous_state is not None:
 		manifest['backup_hashes']['state.json.bak'] = digest(previous_state)
 	atomic_write(backup / 'deployment.json', json.dumps(manifest, indent=2).encode())
@@ -2006,6 +2009,12 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 				'runtime_config_paths': runtime_bind.get('runtime_config_paths') or [],
 			}
 			atomic_write(backup/'deployment.json',json.dumps(manifest,indent=2).encode())
+			if 'previous_runtime' in manifest:
+				manifest['previous_runtime']['runtime_hashes'] = [
+					digest(path.read_bytes()) if path.is_file() else None
+					for path in (backup / f'runtime-config-{i}.bak' for i in range(4))
+				]
+				atomic_write(backup/'deployment.json', json.dumps(manifest, indent=2).encode())
 			# Persist the boundary before startup: the candidate may migrate the
 			# database or dispatch an external operation even if startup fails.
 			marker=json.loads(pending_path(config).read_text(encoding='utf-8'))
@@ -2073,6 +2082,8 @@ def install(config, plan, sources, *, config_path=None, production_config_path=N
 			'failures': runtime_verify.get('failures'),
 		}
 		atomic_write(backup/'deployment.json',json.dumps(manifest,indent=2).encode())
+		if 'previous_runtime' in manifest:
+			print('Retain rollback manifest SHA256:', digest((backup/'deployment.json').read_bytes()))
 	except Exception as error:
 		failures = []
 		if lifecycle_attempted and not stop_confirmed:
@@ -2289,6 +2300,14 @@ def apply_authorized_plan(
 	if sys.platform != 'linux':
 		raise ValueError('Apply requires Linux/NUC host')
 
+	package_release = plan.get('target') == '2.38.1' and bool(plan.get('route'))
+	if package_release:
+		import nuc_install
+		nuc_install.require_manual_release(config, plan, interactive=require_interactive_confirm and sys.stdin.isatty())
+		if signed_git(repo, 'rev-parse', 'HEAD').decode().strip() != plan['commit'] or signed_git(
+			repo, 'status', '--porcelain', '--untracked-files=no').strip():
+			raise PermissionError('clean_signed_checkout_required')
+
 	report = run_unified_preflight(
 		repo=repo,
 		config_path=config_path,
@@ -2304,6 +2323,8 @@ def apply_authorized_plan(
 	checks = report.get('checks') or {}
 	dependency_code = (checks.get('dependencies') or {}).get('code')
 	if dependency_code in ('dependency_missing', 'bubblewrap_missing', 'bubblewrap_not_executable'):
+		if package_release:
+			raise PermissionError('provision_host_dependencies_before_release')
 		if os.environ.get('INFRAOPS_ALLOW_PRODUCTION_DEPLOY') != '1':
 			raise PermissionError('host_dependency_install_requires_freeze_lift')
 		if any((checks.get(key) or {}).get('status') != 'PASS'
@@ -2379,9 +2400,13 @@ def apply_authorized_plan(
 					'requirements-integrations.lock.txt', {}
 				).get('sha256'):
 					raise runtime_dependencies.RuntimeDependencyError('requirements_lock_digest_mismatch')
-				prepared_agent = runtime_dependencies.prepare_agent(
-					config, plan, sources, Path(temporary), lock, run=run
-				)
+				if package_release:
+					tree = signed_git(repo, 'rev-parse', plan['commit'] + '^{tree}').decode().strip()
+					prepared_agent = nuc_install.prepare(config, plan, sources, tree=tree, run=run)
+				else:
+					prepared_agent = runtime_dependencies.prepare_agent(
+						config, plan, sources, Path(temporary), lock, run=run
+					)
 				print('DOCKER RUNTIME DEPENDENCIES VERIFIED; candidate image prepared before service stop')
 			backup = install(
 				config,

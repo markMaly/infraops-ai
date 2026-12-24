@@ -9,19 +9,27 @@
   "tip_sha": null,
   "build_003": "NOT IMPLEMENTED",
   "build_003_path": "EXTERNAL_CI_ARTIFACT",
-  "build_003_note": "R13 NO-GO: tip_sha+image must not be committed into git (self-invalidating). Authoritative bind = signed CI artifact build-003-release-evidence.json for frozen remedia tip. Hold remount bind until remedia tip freeze.",
+  "build_003_note": "tip_sha+image must not be committed into git (self-invalidating). Unkeyed SHA-256 content-addressing is insufficient. Authentic BUILD-003 requires trusted_release_provenance_v1 (Ed25519) CI artifact. Hold Exact remount bind; production_go false.",
   "external_evidence": {
     "schema": "build003_release_evidence_v1",
     "assembler": "scripts/build003_release_evidence.py",
     "evidence_filename": "build-003-release-evidence.json",
+    "trusted_schema": "trusted_release_provenance_v1",
+    "trusted_assembler": "scripts/trusted_release_provenance.py",
+    "trusted_evidence_filename": "trusted-release-provenance.json",
+    "acceptance_schema": "independent_acceptance_evidence_v1",
+    "acceptance_filename": "independent-acceptance-evidence.json",
+    "deploy_authorization": "scripts/deploy_authorization.py",
+    "unkeyed_sha256_insufficient": true,
     "artifact_names": [
       "build-003-release-evidence",
+      "trusted-release-provenance",
       "v2381-tested-docker-archive",
       "v2381-remount-image-evidence"
     ],
     "forbid_tip_sha_chore_commits": true,
     "env_override": "INFRAOPS_BUILD003_EVIDENCE_PATH",
-    "reject": "stale/mismatched/unsigned/incomplete evidence"
+    "reject": "stale/mismatched/unsigned/unkeyed-only/incomplete evidence"
   },
   "image": {
     "id": "see-external-build-003-release-evidence",
