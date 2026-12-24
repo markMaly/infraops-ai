@@ -172,7 +172,7 @@ def patch_source(source: str, *, package: bool = False) -> str:
                 _pack_factory=globals().get('premium_ux_default_pack_factory') or globals().get('default_pack_factory')
                 _ops_factory=globals().get('premium_ux_default_operations_factory') or globals().get('default_operations_factory')
                 factory=_pack_factory() if callable(_pack_factory) else None
-                ops_factory=_ops_factory() if callable(_ops_factory) else None
+                ops_factory=_ops_factory(database=globals().get('DB')) if callable(_ops_factory) else None
                 _dispatch=globals().get('premium_ux_http_dispatch')
                 # Operations compose is sensitive — dispatch itself 403s when authorized=False.
                 status,payload=_dispatch(_pux_path,method=self.command,body=body,pack_factory=factory,operations_factory=ops_factory,authorized=authorized) if callable(_dispatch) else (503,{'ok':False,'error':'premium_ux_dispatch_unavailable','error_id':'premium_ux_dispatch_unavailable','authority':'none','physical_writes':False,'production_go':False,'final_acceptance':False})

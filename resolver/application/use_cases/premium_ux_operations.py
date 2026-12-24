@@ -76,6 +76,16 @@ def _classify_payload(payload: Mapping[str, Any] | None) -> tuple[PanelState, st
     items = payload.get("active_incidents") or payload.get("forecasts") or payload.get("items")
     if isinstance(items, list):
         if items:
+            unavailable = {"unknown", "unavailable", "stale", "stale_observation", "missing"}
+            for row in items:
+                if not isinstance(row, Mapping) or not row:
+                    return "unknown", "Evidence row is invalid.", "invalid_evidence_row"
+                assessment = row.get("assessment")
+                fields = [row.get(k) for k in ("status", "freshness", "forecast_status")]
+                if isinstance(assessment, Mapping):
+                    fields.append(assessment.get("status"))
+                if row.get("invented_data") or any(str(v).lower() in unavailable for v in fields):
+                    return "unknown", "Evidence includes stale or unconfirmed rows.", "unconfirmed_rows"
             return "live", f"{len(items)} evidence row(s) from runtime service.", None
         return "unknown", "Service reachable; no enrolled evidence rows.", "no_enrolled_evidence"
     # Hybrid / security: live only on observed health, never on ok/truthy alone.

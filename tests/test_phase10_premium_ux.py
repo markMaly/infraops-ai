@@ -366,6 +366,13 @@ class OperationalComposeTests(unittest.TestCase):
         twin = next(r for r in rows if r.screen_id == "digital_twin")
         self.assertNotEqual(twin.state, "live")
 
+    def test_stale_backup_wan_and_forecasts_never_report_live(self):
+        from resolver.application.use_cases.premium_ux_operations import _classify_payload
+        for row in ({"assessment": {"status": "stale_observation"}}, {"status": "stale"},
+                    {"freshness": "stale"}, {"forecast_status": "stale"}, {"invented_data": True}):
+            with self.subTest(row=row):
+                self.assertEqual(_classify_payload({"items": [row]})[0], "unknown")
+
     def test_security_ok_shortcut_is_not_live(self):
         rows = build_operational_screens(
             providers={
@@ -686,6 +693,7 @@ class UiHonestySurfaceTests(unittest.TestCase):
         agent = generate_release_agent_v2381()["agent"].decode("utf-8")
         self.assertIn("def premium_ux_http_dispatch(", agent)
         self.assertIn("def default_operations_factory(", agent)
+        self.assertIn("ops_factory=_ops_factory(database=globals().get('DB'))", agent)
         self.assertNotIn("from resolver.presentation.api.premium_ux import", agent)
         self.assertNotIn('\nSCHEMA_VERSION = "jarvis-premium-ux-v1"', agent)
         self.assertIn("PREMIUM_UX_SCHEMA_VERSION", agent)
