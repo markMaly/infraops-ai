@@ -167,3 +167,18 @@ class OperatorTests(unittest.TestCase):
                                     dict(agent_path=b"fixture", executor_path=b"fixture"),
                                     tree="b"*40, run=run)
         run.assert_not_called()
+
+    def test_endorsement_preserves_original_ci_payload(self):
+        key = Ed25519PrivateKey.generate()
+        def sign(data):
+            return trust.sign_document(data, key, key_source="ephemeral_ci")
+        remount = sign({"image_id": "fixture"})
+        original = sign({"remount_provenance": remount, "source_sha": "a"*40})
+        inner = dict(remount, original_ci=remount, key_source="operator_custodian")
+        outer = dict(original, original_ci=original, remount_provenance=inner,
+                     key_source="operator_custodian")
+        nuc_release.verify_endorsement(outer)
+        for doc in (dict(outer, source_sha="b"*40),
+                    dict(outer, remount_provenance=dict(inner, image_id="different"))):
+            with self.assertRaisesRegex(ValueError, "ci_payload_changed"):
+                nuc_release.verify_endorsement(doc)

@@ -72,6 +72,19 @@ def register(directory, days):
     return roots
 
 
+def verify_endorsement(doc):
+    original = doc["original_ci"]
+    remount = doc["remount_provenance"]
+    require(remount["original_ci"] == original["remount_provenance"], "ci_remount_changed")
+    for signed, ci in ((doc, original), (remount, remount["original_ci"])):
+        require(trust.verify_ed25519_signature(ci)[0], "ci_signature_invalid")
+        require(signed.get("key_source") == "operator_custodian", "production_signature_required")
+        excluded = trust._SIG_DROP | {"key_source", "original_ci", "remount_provenance"}
+        def body(record):
+            return {k: v for k, v in record.items() if k not in excluded}
+        require(body(signed) == body(ci), "ci_payload_changed")
+
+
 def verify_build(doc, source, tree, image, roots, *, ci=False):
     identity = doc["workflow_identity"]
     require(identity["ref"] == "refs/heads/main" and identity["event_name"] == "push"
@@ -81,7 +94,7 @@ def verify_build(doc, source, tree, image, roots, *, ci=False):
         require_ci_identity=True, require_complete_gates=True,
         require_trusted_signer=not ci, pinned_trust_roots=roots)
     require(ok, reason)
-    from collect_ci_matrix import fetch_check_conclusions, matrix_from_conclusions
+    from collect_ci_matrix import API, _http_json, fetch_check_conclusions, matrix_from_conclusions
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     require(token, "read_only_github_token_required")
     fresh = matrix_from_conclusions(fetch_check_conclusions(source, token=token), source_sha=source)
@@ -94,7 +107,14 @@ def verify_build(doc, source, tree, image, roots, *, ci=False):
     require(str(job["run_id"]) == str(identity["run_id"])
             and str(job["attempt"]) == str(identity["run_attempt"]), "stale_remount")
     if not ci:
-        require(doc.get("key_source") == "operator_custodian", "production_signature_required")
+        verify_endorsement(doc)
+    # This gate runs outside Actions, after the finalizer has completed.
+    run = _http_json(f"{API}/actions/runs/{job['run_id']}", token)
+    require(run["id"] == job["run_id"] and run["workflow_id"] == job["workflow_id"]
+            and run["run_attempt"] == job["attempt"] and run["head_sha"] == source
+            and run["event"] == "push" and run["head_branch"] == "main"
+            and run["status"] == "completed" and run["conclusion"] == "success",
+            "final_workflow_incomplete")
 
 
 def verify_acceptance(doc, build, roots):
