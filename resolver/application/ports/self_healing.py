@@ -31,6 +31,12 @@ class CascadePrecheckPort(Protocol):
     ) -> CascadePrecheckEvidence: ...
 
 
+class HealAttemptReservationPort(Protocol):
+    """Reserve one recovery attempt before invoking any external command."""
+
+    def reserve_attempt(self, subject: str) -> bool: ...
+
+
 class HealBudgetPort(Protocol):
     """Control-plane budget/cooldown (P6-A5)."""
 
@@ -172,6 +178,7 @@ class HealSandboxStorePort(Protocol):
         status: str,
         detail: Mapping[str, object] | None = None,
         event: Mapping[str, object] | None = None,
+        event_bus: Any | None = None,
         event_store: Any | None = None,
     ) -> Mapping[str, object]: ...
 

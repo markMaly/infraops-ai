@@ -121,6 +121,8 @@ class SelfHealLabPipeline:
         )
         signal = self._detector.detect(observation)
         detection_at = time.monotonic()
+        if idempotency_key is not None and not idempotency_key.strip():
+            raise ValueError("empty_delivery_key")
         key = idempotency_key or f"lab-heal:{scenario}:{observation.id}"
         fingerprint = fingerprint_for(scenario=scenario, subject=subject)
 
@@ -151,7 +153,10 @@ class SelfHealLabPipeline:
         prior = self._memory.prior_resolved(fingerprint)
         existing_receipt = self._memory.receipt(key)
         if existing_receipt is not None:
-            bound = self._memory.get(str(existing_receipt.get("incident_id")))
+            bound = self._memory.reconcile_delivery(
+                idempotency_key=key, fingerprint=fingerprint,
+                incident_id=str(existing_receipt.get("incident_id")),
+            )
             if bound is None or bound.get("fingerprint") != fingerprint:
                 raise HealIncidentClaimConflict(key)
             delivery = self._memory.record_delivery(
@@ -233,9 +238,8 @@ class SelfHealLabPipeline:
             operating_mode=operating_mode,
             expected_probes=list(expected_probes),
             require_memory_persist=require_memory_persist,
+            reservation=self._budgets,
         )
-        if self._budgets is not None:
-            self._budgets.record_attempt(subject)
         recovered_at = time.monotonic()
         verified = bool(result.verified)
         rolled_back = bool(result.rolled_back)

@@ -197,6 +197,41 @@ class SelfHealingLabHonestyTests(unittest.TestCase):
                     memory.resolve_incident(incident_id=incident["id"], verified=True,
                                             rolled_back=False, status="resolved")
 
+    def test_one_worker_reserves_last_attempt(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with tempfile.TemporaryDirectory() as tmp:
+            budget = SqliteHealBudgetPort(Path(tmp) / "b.db", budget_per_hour=1, cooldown_seconds=0)
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                self.assertEqual(sum(pool.map(budget.reserve_attempt, ["dns"] * 6)), 1)
+            self.assertTrue(budget.budget_for("dns").exhausted)
+
+    def test_restart_requires_matching_independent_verification(self):
+        from resolver.infrastructure.persistence.self_heal_sandbox_store import SqliteSelfHealSandboxStore
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "lab.db"
+            memory = SqliteHealLabIncidentMemory(path)
+            store = SqliteSelfHealSandboxStore(path)
+            for proof in (False, True):
+                key = str(proof)
+                incident = memory.open_incident(
+                    fingerprint="failure:dns", subject="dns", scenario="failure",
+                    observation_id=key, idempotency_key=key, claim_delivery=True)
+                store.begin_run(run_id=key, subject="dns", correlation_id=key)
+                if proof:
+                    store.advance_stage(run_id=key, stage="independent_verification",
+                                        status="ok", detail=dict(verify_id="v", verified=True,
+                                        independent_evidence=True, command_ok_ignored=True))
+                store.record_outcome(run_id=key, verified=True, rolled_back=False,
+                                     memory_persisted=True, memory_status="ok", reason="ok",
+                                     evidence={"verify_id": "v"})
+                restarted = SqliteHealLabIncidentMemory(path)
+                result = restarted.reconcile_delivery(idempotency_key=key,
+                    incident_id=incident["id"], fingerprint="failure:dns")
+                self.assertEqual(result["verified"], proof)
+                self.assertEqual(result["status"], "resolved" if proof else "open")
+                with self.assertRaises(RuntimeError):
+                    store.advance_stage(run_id=key, stage="sandbox_execution", status="ok")
+
     def test_durable_budget_exhausts(self):
         with tempfile.TemporaryDirectory() as tmp:
             budget = SqliteHealBudgetPort(Path(tmp) / "b.db", budget_per_hour=1, cooldown_seconds=0)

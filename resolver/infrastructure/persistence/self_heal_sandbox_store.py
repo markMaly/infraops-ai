@@ -100,21 +100,6 @@ class SqliteSelfHealSandboxStore:
         payload["fabricated"] = False
         return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
-    def _run_status_for(self, stage: str, status: str, detail: Mapping[str, object] | None) -> str:
-        if status in {"halted", "blocked"}:
-            return status
-        if stage == "verified_outcome_memory":
-            verified = bool((detail or {}).get("verified"))
-            rolled = bool((detail or {}).get("rolled_back"))
-            if verified:
-                return "completed"
-            if rolled:
-                return "rolled_back"
-            return "failed"
-        if status == "failed":
-            return "running"
-        return "running"
-
     def begin_run(
         self,
         *,
@@ -203,7 +188,7 @@ class SqliteSelfHealSandboxStore:
             """,
             (
                 stage,
-                self._run_status_for(stage, status, detail),
+                "running",
                 now,
                 now + DEFAULT_LEASE_SECONDS,
                 run_id,
@@ -218,6 +203,7 @@ class SqliteSelfHealSandboxStore:
         status: str,
         detail: Mapping[str, object] | None = None,
         event: Mapping[str, object] | None = None,
+        event_bus: Any | None = None,
         event_store: Any | None = None,
     ) -> Mapping[str, object]:
         now = time.time()
@@ -228,16 +214,28 @@ class SqliteSelfHealSandboxStore:
             if not hasattr(event_store, "append_on_connection"):
                 raise RuntimeError("event_store_missing_append_on_connection")
             event_store.ensure_schema()
-        with closing(sqlite3.connect(self.path)) as db:
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                self._write_stage(db, run_id=run_id, stage=stage, status=status, detail=detail, now=now)
+
+        def write_stage(db: sqlite3.Connection) -> None:
+            if not db.execute(
+                "SELECT 1 FROM self_heal_sandbox_runs WHERE run_id=? "
+                "AND status='running' AND lease_until>?", (run_id, time.time()),
+            ).fetchone():
+                raise RuntimeError("sandbox_lease_lost")
+            self._write_stage(db, run_id=run_id, stage=stage, status=status,
+                              detail=detail, now=time.time())
+
+        if event is not None and event_bus is not None:
+            if event_bus.store is not event_store or not event_bus.persist_on_publish:
+                raise RuntimeError("stage_event_atomicity_requires_shared_sqlite")
+            appended = event_bus.publish(event, _admit=write_stage)
+            if not appended.get("published") or not appended.get("atomic"):
+                raise RuntimeError("stage_publication_failed")
+        else:
+            with closing(sqlite3.connect(self.path)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                write_stage(db)
                 if event is not None:
                     appended = event_store.append_on_connection(db, event)
-                db.execute("COMMIT")
-            except Exception:
-                db.execute("ROLLBACK")
-                raise
         result: dict[str, object] = {
             "run_id": run_id,
             "stage": stage,
@@ -279,6 +277,11 @@ class SqliteSelfHealSandboxStore:
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
+                if not db.execute(
+                    "SELECT 1 FROM self_heal_sandbox_runs WHERE run_id=? "
+                    "AND status='running' AND lease_until>?", (run_id, time.time()),
+                ).fetchone():
+                    raise RuntimeError("sandbox_lease_lost")
                 db.execute(
                     """
                     INSERT INTO self_heal_sandbox_outcomes(
@@ -337,6 +340,11 @@ class SqliteSelfHealSandboxStore:
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
+                if not db.execute(
+                    "SELECT 1 FROM self_heal_sandbox_runs WHERE run_id=? "
+                    "AND status='running' AND lease_until>?", (run_id, time.time()),
+                ).fetchone():
+                    raise RuntimeError("sandbox_lease_lost")
                 row = db.execute(
                     "SELECT pre_json FROM self_heal_sandbox_state WHERE run_id=?",
                     (run_id,),
@@ -491,24 +499,32 @@ class SqliteSelfHealSandboxStore:
             run_id = str(run["run_id"])
             if self.get_outcome(run_id) is not None:
                 continue
-            lease_until = float(run.get("lease_until") or 0.0)
-            updated_at = float(run.get("updated_at") or 0.0)
-            leased = lease_until > stamp
-            fresh = (stamp - updated_at) < float(stale_after_seconds)
-            if leased and fresh:
-                skipped.append(run_id)
-                continue
-            restore = self.restore_sandbox_state(run_id=run_id)
-            self.record_outcome(
-                run_id=run_id,
-                verified=False,
-                rolled_back=bool(restore.get("rolled_back")),
-                memory_persisted=False,
-                memory_status="unavailable",
-                reason="crash_orphan_quarantined",
-                evidence={"restore": dict(restore), "current_stage": run.get("current_stage")},
-                terminal_status="quarantined",
-            )
+            with closing(sqlite3.connect(self.path)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                claimed = db.execute(
+                    "UPDATE self_heal_sandbox_runs SET status='quarantined', updated_at=? "
+                    "WHERE run_id=? AND status='running' AND lease_until<=? AND updated_at<=? "
+                    "AND NOT EXISTS (SELECT 1 FROM self_heal_sandbox_outcomes WHERE run_id=?)",
+                    (stamp, run_id, stamp, stamp - stale_after_seconds, run_id),
+                )
+                if claimed.rowcount != 1:
+                    skipped.append(run_id)
+                    continue
+                restored = db.execute(
+                    "UPDATE self_heal_sandbox_state SET current_json=pre_json, applied=0, "
+                    "restored=1, updated_at=? WHERE run_id=? AND applied=1",
+                    (stamp, run_id),
+                ).rowcount == 1
+                restore = {"rolled_back": restored, "sandbox_state_restored": restored,
+                           "physical_rollback": False, "adapter_undo": False}
+                db.execute(
+                    "INSERT INTO self_heal_sandbox_outcomes "
+                    "(run_id,verified,rolled_back,memory_persisted,memory_status,reason,"
+                    "evidence_json,observed_at) VALUES (?,0,?,0,'unavailable',"
+                    "'crash_orphan_quarantined',?,?)",
+                    (run_id, int(restored), json.dumps({"restore": restore,
+                     "current_stage": run.get("current_stage")}), stamp),
+                )
             reconciled.append(
                 {
                     "run_id": run_id,

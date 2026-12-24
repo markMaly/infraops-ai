@@ -23,6 +23,7 @@ from resolver.application.adapters.self_healing import (
     UnavailableTwinScenarioPort,
 )
 from resolver.application.ports.self_healing import (
+    HealAttemptReservationPort,
     CascadePrecheckPort,
     HealDeviceRouterPort,
     HealDisposableRemediatorPort,
@@ -142,22 +143,20 @@ class SelfHealSandboxLifecycle:
             detail=detail,
             event=event,
             event_store=self._event_store if event is not None else None,
+            event_bus=getattr(self._outbox, "bus", None) if event is not None else None,
         )
         completed.append(stage)
 
     def _emit_after(self, event: Mapping[str, Any], emitted: list[str]) -> None:
         emitted.append(str(event.get("type") or "unknown"))
         # Durable append happens atomically with stage when event_store is shared.
-        # Outbox is an in-process collector / bus publish after the durable txn.
+        # Only update the in-process audit list after the durable commit.
         if self._outbox is not None and self._event_store is None:
             self._outbox.append(event)  # type: ignore[arg-type]
         elif self._outbox is not None and self._event_store is not None:
             remember = getattr(self._outbox, "remember", None)
             if callable(remember):
                 remember(event)  # type: ignore[arg-type]
-            bus = getattr(self._outbox, "bus", None)
-            if bus is not None:
-                bus.publish(event)
 
     def _deps_from_twin(self, *, target: str) -> Mapping[str, object]:
         """Optional TwinTopologyPort soft-connect — honest unavailable when missing."""
@@ -193,6 +192,7 @@ class SelfHealSandboxLifecycle:
         require_twin_simulation: bool = False,
         require_memory_persist: bool = False,
         stale_after_seconds: float = 30.0,
+        reservation: HealAttemptReservationPort | None = None,
     ) -> SandboxLifecycleResult:
         self._store.ensure_schema()
         self._store.reconcile_orphaned_runs(stale_after_seconds=stale_after_seconds)
@@ -213,6 +213,7 @@ class SelfHealSandboxLifecycle:
             return self._run_stages(
                 observation,
                 run_id=run_id,
+                reservation=reservation,
                 completed=completed,
                 emitted=emitted,
                 emergency_stop=emergency_stop,
@@ -256,6 +257,7 @@ class SelfHealSandboxLifecycle:
         http_status_ok: bool | None,
         require_twin_simulation: bool,
         require_memory_persist: bool,
+        reservation: HealAttemptReservationPort | None,
     ) -> SandboxLifecycleResult:
         twin_status = "unavailable"
         memory_status = "unavailable"
@@ -474,6 +476,8 @@ class SelfHealSandboxLifecycle:
 
         # 7) Sandbox execution — device adapters stay blocked. Disposable
         # remediator command success is recorded and never treated as recovery.
+        if reservation is not None and not reservation.reserve_attempt(signal.subject):
+            return _halt("sandbox_execution", "budget_exhausted")
         adapter_exec = self._adapters.execute(signal=signal, plan_id=plan_id)
         attempt_id = f"hatt_{plan_id}"
         command_result: Mapping[str, object] | None = None
@@ -644,16 +648,6 @@ class SelfHealSandboxLifecycle:
                     "rolled_back": rolled_back,
                 },
                 completed,
-            )
-            self._store.record_outcome(
-                run_id=run_id,
-                verified=verified,
-                rolled_back=rolled_back,
-                memory_persisted=False,
-                memory_status=memory_status,
-                reason="memory_unavailable",
-                evidence={"verify_id": verify.id, "plan_id": plan_id},
-                terminal_status="rolled_back" if rolled_back else ("failed" if not verified else "completed"),
             )
             return _halt("verified_outcome_memory", f"memory_unavailable:{memory_status}")
 

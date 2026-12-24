@@ -125,6 +125,52 @@ class SqliteHealLabIncidentMemory:
             "deliveries": row[3],
         }
 
+    def reconcile_delivery(self, *, idempotency_key: str, incident_id: str,
+                           fingerprint: str) -> Mapping[str, Any] | None:
+        """Recover committed lifecycle evidence only. Never replay a command."""
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            incident = db.execute(
+                "SELECT subject, observation_id, status FROM self_heal_lab_incidents "
+                "WHERE id=? AND idempotency_key=? AND fingerprint=?",
+                (incident_id, idempotency_key, fingerprint),
+            ).fetchone()
+            if incident is None:
+                raise HealIncidentClaimConflict(idempotency_key)
+            if incident[2] == "open":
+                rows = db.execute(
+                    "SELECT r.run_id,r.status,o.verified,o.rolled_back,o.memory_persisted,"
+                    "o.evidence_json FROM self_heal_sandbox_runs r LEFT JOIN "
+                    "self_heal_sandbox_outcomes o ON r.run_id=o.run_id "
+                    "WHERE r.subject=? AND r.correlation_id=?", incident[:2],
+                ).fetchall()
+                if len(rows) == 1:
+                    run, status, verified, rolled, persisted, evidence = rows[0]
+                    terminal = None
+                    if (status == "completed" and verified == 1 and persisted == 1
+                            and rolled == 0 and json.loads(evidence).get("verify_id")):
+                        proof = db.execute(
+                            "SELECT detail_json FROM self_heal_sandbox_stages "
+                            "WHERE run_id=? AND stage='independent_verification' AND status='ok'",
+                            (run,),
+                        ).fetchone()
+                        detail = json.loads(proof[0]) if proof else {}
+                        if (detail.get("verified") is True
+                                and detail.get("command_ok_ignored") is True
+                                and detail.get("independent_evidence") is True
+                                and detail.get("verify_id") == json.loads(evidence)["verify_id"]):
+                            terminal = "resolved"
+                    elif status in ("failed", "blocked", "halted", "rolled_back") and verified == 0:
+                        terminal = "rolled_back" if rolled else "failed"
+                    if terminal:
+                        db.execute(
+                            "UPDATE self_heal_lab_incidents SET status=?, verified=?, rolled_back=?, "
+                            "resolved_at=?, evidence_json=? WHERE id=? AND status='open'",
+                            (terminal, verified, rolled, time.time(),
+                             json.dumps({"run_id": run, "reconciled": True}), incident_id),
+                        )
+        return self.get(incident_id)
+
     def record_delivery(self, *, idempotency_key: str, incident_id: str) -> Mapping[str, Any]:
         now = time.time()
         with closing(sqlite3.connect(self.path)) as db:
@@ -375,6 +421,20 @@ class SqliteHealBudgetPort:
             window_seconds=3600,
             observed_at=now_ts,
         )
+
+    def reserve_attempt(self, subject: str) -> bool:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            used, last = db.execute(
+                "SELECT COUNT(CASE WHEN attempted_at>=? THEN 1 END), MAX(attempted_at) "
+                "FROM self_heal_lab_budget WHERE subject=?", (now - 3600, subject),
+            ).fetchone()
+            if used >= self.budget_per_hour or (last is not None and now - last < self.cooldown_seconds):
+                return False
+            db.execute("INSERT INTO self_heal_lab_budget(subject, attempted_at) VALUES (?,?)",
+                       (subject, now))
+            return True
 
     def record_attempt(self, subject: str, *, now: float | None = None) -> HealBudgetState:
         now_ts = time.time() if now is None else float(now)
