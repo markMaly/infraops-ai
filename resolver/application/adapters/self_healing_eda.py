@@ -26,10 +26,16 @@ class EventStoreHealOutbox:
             clean["admission_auto_granted"] = False
             clean["fabricated"] = False
             payload["payload"] = clean
-        appended = self._store.append(payload)
         published: Mapping[str, Any] | None = None
         if self.bus is not None:
+            if getattr(self.bus, "persist_on_publish", False) is not True:
+                raise RuntimeError("atomic_event_publish_required")
             published = self.bus.publish(payload)
+            if published.get("ok") is not True or published.get("atomic") is not True:
+                raise RuntimeError("heal_event_publish_failed")
+            appended = published
+        else:
+            appended = self._store.append(payload)
         record = dict(payload)
         record["_append"] = appended
         if published is not None:
