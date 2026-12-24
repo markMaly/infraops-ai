@@ -7,6 +7,7 @@
   "provenance_keys": [],
   "acceptance_keys": [],
   "operator_keys": [],
+  "key_policy": {},
   "github_oidc": {
     "issuer": "https://token.actions.githubusercontent.com",
     "audience": "infraops-ai-release-provenance",

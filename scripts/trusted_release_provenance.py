@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import time
 import hashlib
 import json
 import os
@@ -714,11 +715,27 @@ def load_pinned_trust_roots(path: Path | None = None) -> dict[str, Any]:
     if data.get("production_go") is True:
         raise ValueError("pinned_trust_roots_production_go_forbidden")
     out: dict[str, Any] = {"path": str(roots_path)}
+    policy = data.get("key_policy", {})
+    if not isinstance(policy, dict):
+        raise ValueError("pinned_key_policy_invalid")
+    seen = set()
+    now = time.time()
     for role, field in _PINNED_KEY_FIELDS.items():
         keys = data.get(field) or []
         if not isinstance(keys, list) or any(not isinstance(k, str) or not k.strip() for k in keys):
             raise ValueError(f"pinned_trust_roots_{role}_invalid")
-        out[role] = {k.strip() for k in keys}
+        for key in keys:
+            raw = _b64d(key)
+            if len(raw) != 32 or _b64(raw) != key or key in seen:
+                raise ValueError("pinned_key_invalid_or_reused")
+            seen.add(key)
+            entry = policy.get(key)
+            if not isinstance(entry, dict) or entry.get("revoked") is not False:
+                raise ValueError("pinned_key_revoked_or_missing_policy")
+            start, end = entry.get("not_before"), entry.get("expires_at")
+            if type(start) is not int or type(end) is not int or not start <= now < end:
+                raise ValueError("pinned_key_outside_validity")
+        out[role] = set(keys)
     return out
 
 
