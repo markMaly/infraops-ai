@@ -113,6 +113,52 @@ class SelfHealingLabHonestyTests(unittest.TestCase):
             self.assertEqual(second["incident_id"], "inc1")
             self.assertEqual(second["deliveries"], 2)
 
+    def test_atomic_claim_concurrent_workers(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from resolver.application.ports.self_healing import HealIncidentClaimConflict
+        with tempfile.TemporaryDirectory() as tmp:
+            memory = SqliteHealLabIncidentMemory(Path(tmp) / "m.db")
+            barrier = Barrier(2)
+            def claim():
+                barrier.wait(timeout=5)
+                try:
+                    return memory.open_incident(
+                        fingerprint="failure:http-b", subject="http-b",
+                        scenario="failure", observation_id="obs",
+                        idempotency_key="same", claim_delivery=True,
+                    )["id"]
+                except HealIncidentClaimConflict:
+                    return None
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(lambda _: claim(), range(2)))
+            winners = [value for value in results if value is not None]
+            self.assertEqual(len(winners), 1)
+            self.assertEqual(memory.receipt("same")["incident_id"], winners[0])
+
+    def test_atomic_claim_rolls_back_incident_on_receipt_failure(self):
+        import sqlite3
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "m.db"
+            memory = SqliteHealLabIncidentMemory(path)
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TRIGGER reject_receipt BEFORE INSERT ON "
+                           "self_heal_lab_event_receipts BEGIN "
+                           "SELECT RAISE(ABORT, 'injected failure'); END")
+                db.commit()
+            with self.assertRaises(sqlite3.IntegrityError):
+                memory.open_incident(
+                    fingerprint="failure:http-b", subject="http-b",
+                    scenario="failure", observation_id="obs",
+                    idempotency_key="rollback", claim_delivery=True,
+                )
+            self.assertIsNone(memory.receipt("rollback"))
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute(
+                    "SELECT COUNT(*) FROM self_heal_lab_incidents"
+                ).fetchone()[0], 0)
+
     def test_durable_budget_exhausts(self):
         with tempfile.TemporaryDirectory() as tmp:
             budget = SqliteHealBudgetPort(Path(tmp) / "b.db", budget_per_hour=1, cooldown_seconds=0)
