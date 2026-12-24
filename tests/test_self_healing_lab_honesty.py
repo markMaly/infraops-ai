@@ -159,6 +159,44 @@ class SelfHealingLabHonestyTests(unittest.TestCase):
                     "SELECT COUNT(*) FROM self_heal_lab_incidents"
                 ).fetchone()[0], 0)
 
+    def test_outbox_failure_rolls_back_admission_and_allows_clean_retry(self):
+        import sqlite3
+        from contextlib import closing
+        from resolver.infrastructure.persistence.sqlite_event_bus import SqliteEventBus
+        from resolver.domain.contracts.self_healing_events import heal_detected_event
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "lab.db"
+            memory = SqliteHealLabIncidentMemory(path)
+            bus = SqliteEventBus(path)
+
+            def admit():
+                return memory.open_incident(
+                    fingerprint="failure:http-b", subject="http-b", scenario="failure",
+                    observation_id="obs", idempotency_key="key", claim_delivery=True,
+                    event_bus=bus, event_factory=lambda identity: heal_detected_event(
+                        subject="http-b", signal_id="signal", kind="failure",
+                        correlation_id=identity, idempotency_key="key"),
+                )
+
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TRIGGER reject_outbox BEFORE INSERT ON bus_outbox "
+                           "BEGIN SELECT RAISE(ABORT, 'outbox failure'); END")
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "outbox failure"):
+                    admit()
+                self.assertIsNone(memory.receipt("key"))
+                self.assertIsNone(memory.find_open("failure:http-b"))
+                db.execute("DROP TRIGGER reject_outbox")
+                incident = admit()
+                self.assertTrue(incident["publication"]["appended"])
+                self.assertEqual(memory.receipt("key")["incident_id"], incident["id"])
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM bus_outbox").fetchone()[0], 1)
+                memory.resolve_incident(incident_id=incident["id"], verified=False,
+                                        rolled_back=False, status="failed")
+                with self.assertRaisesRegex(ValueError, "incident_not_open"):
+                    memory.resolve_incident(incident_id=incident["id"], verified=True,
+                                            rolled_back=False, status="resolved")
+
     def test_durable_budget_exhausts(self):
         with tempfile.TemporaryDirectory() as tmp:
             budget = SqliteHealBudgetPort(Path(tmp) / "b.db", budget_per_hour=1, cooldown_seconds=0)

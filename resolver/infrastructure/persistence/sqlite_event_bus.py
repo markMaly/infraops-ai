@@ -833,6 +833,7 @@ class SqliteEventBus:
         event: Mapping[str, Any],
         *,
         _fail_after_append: bool = False,
+        _admit: Callable[[sqlite3.Connection], None] | None = None,
     ) -> dict[str, Any]:
         """Persist + enqueue atomically when store and bus share one SQLite file.
 
@@ -858,12 +859,18 @@ class SqliteEventBus:
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
+                if _admit is not None:
+                    if not self.persist_on_publish:
+                        raise RuntimeError("atomic_event_publish_required")
+                    _admit(db)
                 if self.persist_on_publish:
                     store_result = self.store.append_on_connection(db, row)
                     row = dict(store_result.get("row") or row)
                     sequence = int(store_result["sequence"])
                     appended = bool(store_result.get("appended"))
                     row["sequence"] = sequence
+                    if _admit is not None and not appended:
+                        raise RuntimeError("incident_event_conflict")
                 if _fail_after_append:
                     raise RuntimeError("injected_crash_after_append")
 
@@ -877,6 +884,8 @@ class SqliteEventBus:
                     (str(row["event_id"]),),
                 ).fetchone()
                 if dup:
+                    if _admit is not None:
+                        raise RuntimeError("incident_outbox_conflict")
                     db.execute("COMMIT")
                     return {
                         "ok": True,

@@ -151,6 +151,9 @@ class SelfHealLabPipeline:
         prior = self._memory.prior_resolved(fingerprint)
         existing_receipt = self._memory.receipt(key)
         if existing_receipt is not None:
+            bound = self._memory.get(str(existing_receipt.get("incident_id")))
+            if bound is None or bound.get("fingerprint") != fingerprint:
+                raise HealIncidentClaimConflict(key)
             delivery = self._memory.record_delivery(
                 idempotency_key=key,
                 incident_id=str(existing_receipt.get("incident_id")),
@@ -191,6 +194,12 @@ class SelfHealLabPipeline:
                 idempotency_key=key,
                 evidence={"snapshot_status": status, "symptoms": list(symptoms)},
                 claim_delivery=True,
+                event_bus=self._bus,
+                event_factory=lambda identity: heal_detected_event(
+                    subject=subject, signal_id=signal.id, kind=signal.kind,
+                    correlation_id=identity, idempotency_key=key,
+                    payload={"scenario": scenario, "incident_id": identity, "duplicate": False},
+                ),
             )
         except HealIncidentClaimConflict:
             receipt = self._memory.receipt(key)
@@ -210,27 +219,7 @@ class SelfHealLabPipeline:
                 "fabricated": False,
                 "production_go": False,
             }
-        delivery = {"duplicate": False, "incident_id": incident["id"]}
-        event = heal_detected_event(
-            subject=subject,
-            signal_id=signal.id,
-            kind=signal.kind,
-            correlation_id=str(incident["id"]),
-            idempotency_key=key,
-            payload={
-                "scenario": scenario,
-                "incident_id": incident["id"],
-                "duplicate": bool(delivery.get("duplicate")),
-            },
-        )
-        if self._bus is not None:
-            if getattr(self._bus, "persist_on_publish", False) is not True:
-                raise RuntimeError("atomic_event_publish_required")
-            appended = self._bus.publish(event)
-            if appended.get("ok") is not True or appended.get("atomic") is not True:
-                raise RuntimeError("heal_detection_publish_failed")
-        else:
-            appended = self._event_store.append(event)
+        appended = incident["publication"]
 
         assessment = rca_assess(
             rca_context_for(snapshot, scenario=scenario),

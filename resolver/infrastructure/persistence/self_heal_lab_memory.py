@@ -11,7 +11,7 @@ import time
 import uuid
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from resolver.application.ports.self_healing import HealIncidentClaimConflict
 from resolver.domain.contracts.self_healing import HealBudgetState
@@ -175,65 +175,91 @@ class SqliteHealLabIncidentMemory:
         idempotency_key: str,
         evidence: Mapping[str, Any] | None = None,
         claim_delivery: bool = False,
+        event_factory: Callable[[str], Mapping[str, Any]] | None = None,
+        event_bus: Any = None,
     ) -> Mapping[str, Any]:
-        prior = self.prior_resolved(fingerprint)
-        recurrence_of = str(prior[-1]["id"]) if prior else None
-        recurrence_count = (int(prior[-1]["recurrence_count"]) + 1) if prior else 1
+        if not idempotency_key.strip():
+            raise ValueError("empty_delivery_key")
         incident_id = f"hinc_{uuid.uuid4().hex}"
         now = time.time()
         payload = dict(evidence or {})
         payload["fabricated"] = False
         payload["physical_writes"] = False
-        with closing(sqlite3.connect(self.path)) as db:
-            db.execute("BEGIN IMMEDIATE")
-            try:
+
+        recurrence_of = None
+        recurrence_count = 1
+
+        def insert(db: sqlite3.Connection) -> None:
+            nonlocal recurrence_of, recurrence_count
+            prior = db.execute(
+                "SELECT id, recurrence_count FROM self_heal_lab_incidents "
+                "WHERE fingerprint=? AND status IN ('resolved','failed','rolled_back') "
+                "ORDER BY detected_at DESC, rowid DESC LIMIT 1", (fingerprint,),
+            ).fetchone()
+            if prior:
+                recurrence_of, recurrence_count = prior[0], prior[1] + 1
+            db.execute(
+                """
+                INSERT INTO self_heal_lab_incidents(
+                    id, fingerprint, subject, scenario, observation_id, idempotency_key,
+                    status, verified, rolled_back, recurrence_of, recurrence_count,
+                    evidence_json, detected_at, resolved_at, fabricated
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)
+                """,
+                (
+                    incident_id,
+                    fingerprint,
+                    subject,
+                    scenario,
+                    observation_id,
+                    idempotency_key,
+                    "open",
+                    0,
+                    0,
+                    recurrence_of,
+                    recurrence_count,
+                    json.dumps(payload, sort_keys=True, separators=(",", ":")),
+                    now,
+                    None,
+                ),
+            )
+            if claim_delivery:
                 db.execute(
-                    """
-                    INSERT INTO self_heal_lab_incidents(
-                        id, fingerprint, subject, scenario, observation_id, idempotency_key,
-                        status, verified, rolled_back, recurrence_of, recurrence_count,
-                        evidence_json, detected_at, resolved_at, fabricated
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)
-                    """,
-                    (
-                        incident_id,
-                        fingerprint,
-                        subject,
-                        scenario,
-                        observation_id,
-                        idempotency_key,
-                        "open",
-                        0,
-                        0,
-                        recurrence_of,
-                        recurrence_count,
-                        json.dumps(payload, sort_keys=True, separators=(",", ":")),
-                        now,
-                        None,
-                    ),
+                    "INSERT INTO self_heal_lab_event_receipts "
+                    "(idempotency_key, incident_id, received_at, deliveries) VALUES (?,?,?,1)",
+                    (idempotency_key, incident_id, now),
                 )
-                if claim_delivery:
-                    db.execute(
-                        "INSERT INTO self_heal_lab_event_receipts "
-                        "(idempotency_key, incident_id, received_at, deliveries) VALUES (?,?,?,1)",
-                        (idempotency_key, incident_id, now),
-                    )
-                db.execute("COMMIT")
-            except sqlite3.IntegrityError as exc:
-                db.execute("ROLLBACK")
-                if claim_delivery and self.receipt(idempotency_key) is not None:
-                    raise HealIncidentClaimConflict(idempotency_key) from exc
-                raise
-            except Exception:
-                db.execute("ROLLBACK")
-                raise
+
+        publication = {}
+        try:
+            if event_factory is None:
+                with closing(sqlite3.connect(self.path)) as db, db:
+                    db.execute("BEGIN IMMEDIATE")
+                    insert(db)
+            else:
+                if (not claim_delivery or event_bus is None
+                        or event_bus.bus_path.resolve() != Path(self.path).resolve()):
+                    raise RuntimeError("shared_incident_database_required")
+                event = event_factory(incident_id)
+                if (event.get("correlation_id") != incident_id
+                        or event.get("subject") != subject
+                        or event.get("idempotency_key") != idempotency_key):
+                    raise ValueError("incident_event_identity_mismatch")
+                publication = event_bus.publish(event, _admit=insert)
+                if not publication.get("published") or not publication.get("atomic"):
+                    raise RuntimeError("heal_detection_publish_failed")
+        except sqlite3.IntegrityError as exc:
+            if claim_delivery and self.receipt(idempotency_key) is not None:
+                raise HealIncidentClaimConflict(idempotency_key) from exc
+            raise
         return {
             "id": incident_id,
             "fingerprint": fingerprint,
             "subject": subject,
             "scenario": scenario,
             "status": "open",
-            "recurrence": bool(prior),
+            "recurrence": recurrence_of is not None,
+            "publication": publication,
             "recurrence_of": recurrence_of,
             "recurrence_count": recurrence_count,
             "detected_at": now,
@@ -249,6 +275,8 @@ class SqliteHealLabIncidentMemory:
         status: str,
         evidence: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any]:
+        if status != ("resolved" if verified else "rolled_back" if rolled_back else "failed"):
+            raise ValueError("invalid_incident_outcome")
         now = time.time()
         payload = dict(evidence or {})
         payload["fabricated"] = False
@@ -259,7 +287,7 @@ class SqliteHealLabIncidentMemory:
                     """
                     UPDATE self_heal_lab_incidents
                     SET status=?, verified=?, rolled_back=?, resolved_at=?, evidence_json=?
-                    WHERE id=?
+                    WHERE id=? AND status='open'
                     """,
                     (
                         status,
@@ -270,6 +298,8 @@ class SqliteHealLabIncidentMemory:
                         incident_id,
                     ),
                 )
+                if db.execute("SELECT changes()").fetchone()[0] != 1:
+                    raise ValueError("incident_not_open")
                 db.execute("COMMIT")
             except Exception:
                 db.execute("ROLLBACK")
