@@ -111,7 +111,7 @@ ACCESS_INTERACTIVE_PATHS = ("/", "/auth/session", "/budget", "/ready")
 # AUD-R2-06: never :stable/:weekly — pin version+digest.
 # Constant used for subprocess argv (avoid env-tainted argv for Semgrep).
 ZAP_IMAGE_PIN = (
-    "ghcr.io/zaproxy/zaproxy:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab"
+    "ghcr.io/zaproxy/zaproxy:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c"
 )
 
 

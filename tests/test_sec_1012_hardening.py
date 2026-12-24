@@ -83,7 +83,7 @@ class Sec1012ContractTests(unittest.TestCase):
         self.assertIn("install_trivy_pinned.py", text)
         self.assertIn("version: v0.77.0", text)
         self.assertIn("semgrep/semgrep:1.110.0@sha256:", text)
-        self.assertIn("zaproxy/zaproxy:2.16.1@sha256:", text)
+        self.assertIn("zaproxy/zaproxy:2.17.1@sha256:", text)
         self.assertNotRegex(text, r"zaproxy/zaproxy:(stable|weekly|latest)\b")
         self.assertNotRegex(text, r"aquasecurity/trivy/.*/contrib/install\.sh")
         # AUD-R2-02 must not collide with SEC-12 requirements SBOM path.

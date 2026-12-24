@@ -405,16 +405,16 @@ jobs:
           # Scan the public probe (/health → 200). Root path returns 401 without Bearer
           # (SEC-05 fail-closed) and is not the isolated public surface under test.
           # -I ignores WARN-only; FAIL alerts still fail the job (no suppress-to-green).
-          # AUD-R2-06: never :stable/:weekly — pin 2.16.1@sha256:…
+          # AUD-R2-06: never :stable/:weekly — pin 2.17.1@sha256:…
           docker run --rm --network infraops-zap-net \
             -v "$PWD/zap-out:/zap/wrk:rw" \
-            ghcr.io/zaproxy/zaproxy:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab \
+            ghcr.io/zaproxy/zaproxy:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c \
             zap-baseline.py -t http://zap-agent:8090/health -r zap-baseline.html -J zap-baseline.json -I
           test -s zap-out/zap-baseline.html
           test -s zap-out/zap-baseline.json
           date -u +%Y-%m-%dT%H:%M:%SZ > zap-out/zap-finished-at.txt
           printf '%s\n' \
-            'image=ghcr.io/zaproxy/zaproxy:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab' \
+            'image=ghcr.io/zaproxy/zaproxy:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c' \
             'mutable_tag=false' \
             > zap-out/zap-image-pin.txt
       - name: Upload ZAP evidence
@@ -460,7 +460,7 @@ jobs:
       - name: Authenticated active DAST (generated RC + OWASP ZAP, no production)
         env:
           # AUD-R2-06 digest pin — same image as zap-isolated-rc (never :stable).
-          INFRAOPS_ZAP_IMAGE: ghcr.io/zaproxy/zaproxy:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab
+          INFRAOPS_ZAP_IMAGE: ghcr.io/zaproxy/zaproxy:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c
         run: |
           set -euo pipefail
           # Plan: deploy/zap/authenticated-dast.yaml (loaded by scripts/zap_authenticated_dast.py).

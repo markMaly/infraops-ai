@@ -91,7 +91,7 @@ jobs:
         env:
           INFRAOPS_REQUIRE_NET_SNMP_CI: '1'
           OPENAI_MODEL: gpt-test
-        run: coverage run --branch --source=resolver,upgrades,scripts -m unittest discover -s tests -p 'test_*.py'
+        run: coverage run --branch --source=resolver,upgrades,scripts -m unittest discover -s tests -p 'test_*.py' -v
       - if: always()
         run: coverage report -m --fail-under=70 --show-missing
       - if: always()

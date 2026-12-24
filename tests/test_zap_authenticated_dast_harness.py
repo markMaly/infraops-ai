@@ -72,7 +72,7 @@ class ZapAuthenticatedDastHarnessTests(unittest.TestCase):
         self.assertIn('if "import datetime  # restore" in agent_src', text)
         self.assertNotRegex(text, r"(?m)^import datetime  # restore")
         self.assertNotIn("zap-agent:8090/health", text)
-        self.assertIn("zaproxy:2.16.1@sha256:", text)
+        self.assertIn("zaproxy:2.17.1@sha256:", text)
         self.assertNotRegex(text, r"zaproxy/zaproxy:(stable|weekly|latest)\b")
         # CI failure 151089730335: host --user → Java home "?" → /zap/?/.ZAP/
         self.assertNotIn('f"{os.getuid()}', text)
@@ -296,7 +296,7 @@ class ZapAuthenticatedDastHarnessTests(unittest.TestCase):
             return _PullResult(0, stdout="Digest: sha256:abc\nStatus: Downloaded")
 
         meta = harness._docker_pull_with_retry(
-            "ghcr.io/zaproxy/zaproxy:2.16.1@sha256:deadbeef",
+            "ghcr.io/zaproxy/zaproxy:2.17.1@sha256:deadbeef",
             attempts=4,
             base_delay_seconds=0.01,
             sleeper=sleeps.append,
@@ -316,7 +316,7 @@ class ZapAuthenticatedDastHarnessTests(unittest.TestCase):
             stdout = ""
 
         meta = harness._docker_pull_with_retry(
-            "ghcr.io/zaproxy/zaproxy:2.16.1@sha256:deadbeef",
+            "ghcr.io/zaproxy/zaproxy:2.17.1@sha256:deadbeef",
             attempts=4,
             base_delay_seconds=0.01,
             sleeper=lambda _d: None,

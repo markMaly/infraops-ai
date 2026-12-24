@@ -110,6 +110,26 @@ def patch_source(source: str, *, package: bool = False) -> str:
     if handler in source and "    def version_string(self):" not in source:
         source = source.replace(handler, handler + "    def version_string(self):\n        return 'JARVIS'\n", 1)
 
+    # Disclose only the calendar day of ledger initialization to the browser.
+    budget = "if self.path=='/budget': return self.respond(200,json.dumps(cost_overview()))"
+    source = source.replace(budget, """if self.path=='/budget':
+            from datetime import datetime as _budget_date, timezone as _budget_zone
+            overview = dict(cost_overview())
+            started = overview.pop('started', None)
+            if type(started) in (int, float):
+                overview['started_day_utc'] = _budget_date.fromtimestamp(started, _budget_zone.utc).date().isoformat()
+            return self.respond(200,json.dumps(overview))""", 1)
+    # The analytics generation clock is not incident evidence. Retain all
+    # incident timestamps and freshness values used by operators.
+    center = "snap=incident_center_snapshot(rows,database=DB)"
+    anchor = "                return self.respond(200,json.dumps(snap,default=str))"
+    if center in source and "analytics.pop('observed_at', None)" not in source:
+        offset = source.index(center)
+        source = source[:offset] + source[offset:].replace(anchor, """                analytics = snap.get('analytics')
+                if isinstance(analytics, dict):
+                    analytics.pop('observed_at', None)
+""" + anchor, 1)
+
     # Flattened generated agents already define dispatch at module level.
     # Importing the same name collides with the def; mutable fallbacks collide too.
     flattened = "def premium_ux_http_dispatch(" in source
