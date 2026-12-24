@@ -190,6 +190,17 @@ class SelfHealLabPipeline:
             evidence={"snapshot_status": status, "symptoms": list(symptoms)},
         )
         delivery = self._memory.record_delivery(idempotency_key=key, incident_id=str(incident["id"]))
+        if delivery.get("duplicate") is not False or delivery.get("incident_id") != incident["id"]:
+            return {
+                "ok": False,
+                "reason": "incident_reconciliation_required",
+                "duplicate": True,
+                "duplicate_side_effects": 0,
+                "verified": False,
+                "physical_writes": False,
+                "fabricated": False,
+                "production_go": False,
+            }
         event = heal_detected_event(
             subject=subject,
             signal_id=signal.id,
