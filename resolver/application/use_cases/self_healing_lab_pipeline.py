@@ -6,6 +6,7 @@ existing INT-003 components. Command success is never recovery.
 """
 from __future__ import annotations
 
+import sqlite3
 import time
 from typing import Any, Callable, Mapping, Sequence
 
@@ -181,15 +182,34 @@ class SelfHealLabPipeline:
                 "physical_writes": False,
                 "fabricated": False,
             }
-        incident = self._memory.open_incident(
-            fingerprint=fingerprint,
-            subject=subject,
-            scenario=scenario,
-            observation_id=observation.id,
-            idempotency_key=key,
-            evidence={"snapshot_status": status, "symptoms": list(symptoms)},
-            claim_delivery=True,
-        )
+        try:
+            incident = self._memory.open_incident(
+                fingerprint=fingerprint,
+                subject=subject,
+                scenario=scenario,
+                observation_id=observation.id,
+                idempotency_key=key,
+                evidence={"snapshot_status": status, "symptoms": list(symptoms)},
+                claim_delivery=True,
+            )
+        except sqlite3.IntegrityError:
+            receipt = self._memory.receipt(key)
+            if receipt is None:
+                raise
+            existing = self._memory.get(str(receipt.get("incident_id")))
+            if existing is None or existing.get("fingerprint") != fingerprint:
+                raise
+            return {
+                "ok": False,
+                "reason": "incident_reconciliation_required",
+                "duplicate": True,
+                "duplicate_side_effects": 0,
+                "incident": existing,
+                "verified": False,
+                "physical_writes": False,
+                "fabricated": False,
+                "production_go": False,
+            }
         delivery = {"duplicate": False, "incident_id": incident["id"]}
         event = heal_detected_event(
             subject=subject,
