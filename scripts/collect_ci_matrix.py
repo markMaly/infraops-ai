@@ -13,7 +13,6 @@ import os
 import re
 import time
 import http.client
-import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -49,6 +48,14 @@ UNIQUE_CHECKS = (
     "ui-playwright-e2e",
     "ui-acceptance-gallery",
 )
+
+
+class CheckEvidence(dict):
+    """Keep the signing summary and its job identities together."""
+
+    def __init__(self):
+        super().__init__()
+        self.bindings = {}
 
 
 def _http_json(url: str, token: str) -> Any:
@@ -114,7 +121,7 @@ def fetch_check_conclusions(sha: str, *, token: str, repository: str = REPOSITOR
         raise ValueError("unexpected_source")
     path = f"actions/runs?head_sha={sha}"
     runs = _pages(path, "workflow_runs", token)
-    conclusions = {}
+    conclusions = CheckEvidence()
     seen = set()
     for run in runs:
         for stem, (workflow_id, names) in WORKFLOWS.items():
@@ -145,6 +152,10 @@ def fetch_check_conclusions(sha: str, *, token: str, repository: str = REPOSITOR
                         or _positive_id(job.get("run_attempt")) != attempt
                         or job.get("check_run_url") != url):
                     raise ValueError("invalid_job_binding")
+                conclusions.bindings.setdefault(name, []).append({
+                    "repository_id": 1481354243, "workflow_id": workflow_id,
+                    "path": filename, "run_id": rid, "attempt": attempt, "job_id": job["id"],
+                })
                 check = _http_json(url, token)
                 if not isinstance(check, dict):
                     raise ValueError("invalid_check")
@@ -184,6 +195,7 @@ def matrix_from_conclusions(conclusions: dict[str, str], *, source_sha: str) -> 
         "security_jobs": security,
         "unique_jobs": unique,
         "observed_conclusions": conclusions,
+        "job_bindings": getattr(conclusions, "bindings", {}),
         "incomplete_is_not_pass": True,
     }
 
@@ -199,15 +211,19 @@ def main(argv: list[str] | None = None) -> int:
         help="Poll until required checks are terminal success; incomplete stays fail",
     )
     parser.add_argument("--timeout-seconds", type=int, default=5400)
-    parser.add_argument("--poll-seconds", type=int, default=30)
+    parser.add_argument("--poll-seconds", type=int, default=180)
     args = parser.parse_args(argv)
     token = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
 
+    matrix: dict[str, Any] = {}
+
     def fail(reason):
         diagnostic = matrix_from_conclusions({}, source_sha=args.sha)
-        diagnostic.update(ok=False, reason=reason)
+        diagnostic.update(ok=False, reason=reason, last_observation=matrix)
+        if reason == "wait_timed_out":
+            diagnostic["wait_timed_out"] = True
         out.write_text(json.dumps(diagnostic, indent=2) + "\n", encoding="utf-8")
         print(json.dumps({"ok": False, "reason": reason}))
         return 1
@@ -215,8 +231,10 @@ def main(argv: list[str] | None = None) -> int:
     if not token:
         return fail("github_actions_token_unavailable")
     deadline = time.monotonic() + max(1, int(args.timeout_seconds))
-    matrix: dict[str, Any] = {}
+    out.write_text(json.dumps(matrix_from_conclusions({}, source_sha=args.sha)) + "\n")
     while True:
+        if time.monotonic() >= deadline:
+            return fail("wait_timed_out")
         try:
             conclusions = fetch_check_conclusions(args.sha, token=token, repository=args.repository)
         except (OSError, http.client.HTTPException, ValueError) as exc:
@@ -226,15 +244,12 @@ def main(argv: list[str] | None = None) -> int:
             matrix.get(k) is True
             for k in ("security_suite", "unique_required_ci", "prod_equivalent_accept", "extended")
         )
+        if time.monotonic() >= deadline:
+            return fail("wait_timed_out")
         if complete or not args.wait_for_complete:
             break
-        if time.monotonic() >= deadline:
-            matrix["wait_timed_out"] = True
-            break
         time.sleep(min(max(5, args.poll_seconds), max(0, deadline - time.monotonic())))
-    matrix["collected_after_suite"] = bool(args.wait_for_complete)
-    out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
+    matrix["collected_after_suite"] = bool(args.wait_for_complete and complete)
     out.write_text(json.dumps(matrix, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"ok": complete, "path": str(out), "matrix": {
         k: matrix[k] for k in (

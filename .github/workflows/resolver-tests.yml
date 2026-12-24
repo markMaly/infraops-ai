@@ -1046,6 +1046,13 @@ jobs:
               assert m.get(key) is True, (key, m.get(key), m.get("observed_conclusions"))
           print("post_suite_ci_matrix_ok")
           PY
+      - name: Preserve incomplete CI evidence
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: incomplete-release-matrix
+          path: docs/v2381/evidence/ci-matrix.json
+          if-no-files-found: warn
       - name: Re-sign provenance with post-suite matrix and require complete gates
         env:
           PYTHONPATH: 'tests:.'

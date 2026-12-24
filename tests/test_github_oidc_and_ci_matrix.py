@@ -203,6 +203,35 @@ class GithubOidcAndCiMatrixTests(unittest.TestCase):
             ), self.assertRaises(ValueError):
                 collect_ci_matrix.fetch_check_conclusions("a"*40, token="fixture")
 
+    def test_timeout_or_api_error_replaces_previous_pass(self):
+        import tempfile
+        from unittest.mock import patch
+        for error in (TimeoutError(), ValueError("invalid_job_binding")):
+            with tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "matrix.json"
+                output.write_text('{"security_suite":true}')
+                with patch.dict("os.environ", {"GITHUB_TOKEN": "fixture"}), patch.object(
+                    collect_ci_matrix, "fetch_check_conclusions", side_effect=error
+                ):
+                    self.assertEqual(collect_ci_matrix.main(
+                        ["--sha", "a" * 40, "--out", str(output)]), 1)
+                result = json.loads(output.read_text())
+                self.assertFalse(result["security_suite"])
+                self.assertFalse(result["ok"])
+
+    def test_paginated_jobs_must_be_complete(self):
+        from unittest.mock import patch
+        rows = [{"id": i} for i in range(1, 102)]
+        first = {"total_count": 101, "jobs": rows[:100]}
+        with patch.object(collect_ci_matrix, "_http_json", side_effect=[
+            first, {"total_count": 101, "jobs": rows[100:]}
+        ]):
+            self.assertEqual(collect_ci_matrix._pages("jobs?", "jobs", "fixture"), rows)
+        with patch.object(collect_ci_matrix, "_http_json", side_effect=[
+            first, {"total_count": 101, "jobs": []}
+        ]), self.assertRaises(ValueError):
+            collect_ci_matrix._pages("jobs?", "jobs", "fixture")
+
     def test_incomplete_cli_returns_failure_and_preserves_evidence(self):
         import tempfile
         from unittest.mock import patch
