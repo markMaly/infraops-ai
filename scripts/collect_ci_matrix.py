@@ -10,7 +10,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import sys
+import re
+import time
+import http.client
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -63,40 +65,107 @@ def _http_json(url: str, token: str) -> Any:
         return json.loads(resp.read().decode("utf-8"))
 
 
+WORKFLOWS = {
+    "resolver-tests": (440077529, set(UNIQUE_CHECKS) - {
+        "isolated-lab", "isolated-scenarios", "staging", "smoke", "monitoring-rules"}),
+    "isolated-lab": (462913386, {"isolated-lab"}),
+    "isolated-scenarios": (465927834, {"isolated-scenarios"}),
+    "m610-security": (444422785, set(SECURITY_CHECKS)),
+    "m69-stability": (444200009, {"monitoring-rules", "smoke", "extended"}),
+    "staging-acceptance": (445284144, {"staging", "prod-equivalent-accept"}),
+}
+API = f"https://api.github.com/repos/{REPOSITORY}"
+
+
+def _positive_id(value):
+    if type(value) is not int or value <= 0:
+        raise ValueError("invalid_identity")
+    return value
+
+
+def _pages(path, field, token):
+    total = None
+    rows = []
+    for page in range(1, 11):
+        data = _http_json(f"{API}/{path}&per_page=100&page={page}", token)
+        if not isinstance(data, dict) or not isinstance(data.get(field), list):
+            raise ValueError("invalid_page")
+        count = data.get("total_count")
+        if type(count) is not int or not 0 <= count <= 1000 or total not in (None, count):
+            raise ValueError("invalid_count")
+        total = count
+        batch = data[field]
+        if len(batch) != min(100, total - len(rows)):
+            raise ValueError("truncated_page")
+        for item in batch:
+            if not isinstance(item, dict):
+                raise ValueError("invalid_item")
+            _positive_id(item.get("id"))
+        rows.extend(batch)
+        if len(rows) == total:
+            if len({item["id"] for item in rows}) != total:
+                raise ValueError("duplicate_page_identity")
+            return rows
+    raise ValueError("pagination_limit")
+
+
 def fetch_check_conclusions(sha: str, *, token: str, repository: str = REPOSITORY) -> dict[str, str]:
-    if repository != REPOSITORY:
-        raise ValueError("unexpected_repository")
-    conclusions: dict[str, str] = {}
-    page = 1
-    while True:
-        url = (
-            f"https://api.github.com/repos/{repository}/commits/{sha}/check-runs"
-            f"?per_page=100&page={page}&filter=latest"
-        )
-        data = _http_json(url, token)
-        runs = data.get("check_runs") if isinstance(data, dict) else None
-        if not isinstance(runs, list):
-            raise ValueError("invalid_check_runs_response")
-        if not runs:
-            break
-        for run in runs:
-            if not isinstance(run, dict):
+    if repository != REPOSITORY or not re.fullmatch("[0-9a-f]{40}", sha):
+        raise ValueError("unexpected_source")
+    path = f"actions/runs?head_sha={sha}"
+    runs = _pages(path, "workflow_runs", token)
+    conclusions = {}
+    seen = set()
+    for run in runs:
+        for stem, (workflow_id, names) in WORKFLOWS.items():
+            filename = f".github/workflows/{stem}.yml"
+            if run.get("path") != filename and run.get("workflow_id") != workflow_id:
                 continue
-            name = str(run.get("name") or "")
-            if not name:
-                continue
-            app = run.get("app") or {}
-            if name in conclusions:
-                conclusions[name] = "ambiguous"
-            elif (run.get("head_sha") != sha or app.get("slug") != "github-actions"
-                  or app.get("id") != 15368):
-                conclusions[name] = "untrusted_identity"
-            else:
-                conclusions[name] = (str(run.get("conclusion") or "")
-                                     if run.get("status") == "completed" else "incomplete")
-        if len(runs) < 100:
-            break
-        page += 1
+            if (run.get("path") != filename or _positive_id(run.get("workflow_id")) != workflow_id
+                    or run.get("head_sha") != sha or run.get("event") not in ("push", "pull_request")
+                    or workflow_id in seen):
+                raise ValueError("ambiguous_or_untrusted_workflow")
+            seen.add(workflow_id)
+            for key in ("repository", "head_repository"):
+                repo = run.get(key)
+                if (not isinstance(repo, dict) or repo.get("full_name") != repository
+                        or _positive_id(repo.get("id")) != 1481354243):
+                    raise ValueError("unexpected_repository")
+            rid = run["id"]
+            attempt = _positive_id(run.get("run_attempt"))
+            jobs = _pages(f"actions/runs/{rid}/attempts/{attempt}/jobs?", "jobs", token)
+            for job in jobs:
+                name = job.get("name")
+                if not isinstance(name, str) or not name:
+                    raise ValueError("invalid_job")
+                if name not in names:
+                    continue
+                url = f"{API}/check-runs/{job['id']}"
+                if (_positive_id(job.get("run_id")) != rid or job.get("head_sha") != sha
+                        or _positive_id(job.get("run_attempt")) != attempt
+                        or job.get("check_run_url") != url):
+                    raise ValueError("invalid_job_binding")
+                check = _http_json(url, token)
+                if not isinstance(check, dict):
+                    raise ValueError("invalid_check")
+                app = check.get("app")
+                if name in conclusions:
+                    conclusions[name] = "ambiguous"
+                elif (not isinstance(app, dict) or app.get("slug") != "github-actions"
+                      or _positive_id(app.get("id")) != 15368 or check.get("head_sha") != sha
+                      or check.get("name") != name or _positive_id(check.get("id")) != job["id"]
+                      or check.get("details_url") != f"https://github.com/{repository}/actions/runs/{rid}/job/{job['id']}"):
+                    conclusions[name] = "untrusted_identity"
+                elif job.get("status") != "completed" or check.get("status") != "completed":
+                    conclusions[name] = "incomplete"
+                elif job.get("conclusion") != check.get("conclusion") or not isinstance(job.get("conclusion"), str):
+                    raise ValueError("inconsistent_conclusion")
+                else:
+                    conclusions[name] = job["conclusion"]
+    def identity(items):
+        return [(r["id"], r.get("run_attempt")) for r in items]
+    if identity(runs) != identity(_pages(path, "workflow_runs", token)):
+        raise ValueError("runs_changed_during_collection")
     return conclusions
 
 
@@ -133,17 +202,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--poll-seconds", type=int, default=30)
     args = parser.parse_args(argv)
     token = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
-    if not token:
-        print(json.dumps({"ok": False, "reason": "github_actions_token_unavailable"}))
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    def fail(reason):
+        diagnostic = matrix_from_conclusions({}, source_sha=args.sha)
+        diagnostic.update(ok=False, reason=reason)
+        out.write_text(json.dumps(diagnostic, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps({"ok": False, "reason": reason}))
         return 1
-    deadline = __import__("time").time() + max(1, int(args.timeout_seconds))
+
+    if not token:
+        return fail("github_actions_token_unavailable")
+    deadline = time.monotonic() + max(1, int(args.timeout_seconds))
     matrix: dict[str, Any] = {}
     while True:
         try:
             conclusions = fetch_check_conclusions(args.sha, token=token, repository=args.repository)
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
-            print(json.dumps({"ok": False, "reason": "github_checks_unavailable", "error": str(exc)}))
-            return 1
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            return fail(str(exc) if type(exc) is ValueError else type(exc).__name__)
         matrix = matrix_from_conclusions(conclusions, source_sha=args.sha)
         complete = all(
             matrix.get(k) is True
@@ -151,10 +228,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         if complete or not args.wait_for_complete:
             break
-        if __import__("time").time() >= deadline:
+        if time.monotonic() >= deadline:
             matrix["wait_timed_out"] = True
             break
-        __import__("time").sleep(max(5, int(args.poll_seconds)))
+        time.sleep(min(max(5, args.poll_seconds), max(0, deadline - time.monotonic())))
     matrix["collected_after_suite"] = bool(args.wait_for_complete)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

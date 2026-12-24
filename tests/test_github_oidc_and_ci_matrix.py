@@ -173,10 +173,35 @@ class GithubOidcAndCiMatrixTests(unittest.TestCase):
         ]
         for runs, expected in cases:
             with self.subTest(expected=expected):
-                with patch.object(collect_ci_matrix, "_http_json",
-                                  return_value={"check_runs": runs}):
+                repo = {"id": 1481354243, "full_name": collect_ci_matrix.REPOSITORY}
+                workflow = {"id": 7, "workflow_id": 440077529, "head_sha": sha,
+                            "path": ".github/workflows/resolver-tests.yml", "run_attempt": 2,
+                            "event": "pull_request", "repository": repo, "head_repository": repo}
+                page = {"total_count": 1, "workflow_runs": [workflow]}
+                jobs = [dict(valid, id=i, run_id=7, run_attempt=2,
+                             check_run_url=f"{collect_ci_matrix.API}/check-runs/{i}")
+                        for i in range(1, len(runs)+1)]
+                checks = [dict(row, id=i, details_url=(
+                    f"https://github.com/{collect_ci_matrix.REPOSITORY}/actions/runs/7/job/{i}"))
+                    for i, row in enumerate(runs, 1)]
+                responses = [page, {"total_count": len(jobs), "jobs": jobs}, *checks, page]
+                with patch.object(collect_ci_matrix, "_http_json", side_effect=responses):
                     result = collect_ci_matrix.fetch_check_conclusions(sha, token="fixture")
                 self.assertEqual(result["tests"], expected)
+
+    def test_invalid_workflow_or_page_rejected(self):
+        from unittest.mock import patch
+        for data in (
+            {}, {"total_count": 101, "workflow_runs": []},
+            {"total_count": 1, "workflow_runs": [None]},
+            {"total_count": 1, "workflow_runs": [{"id": 3, "workflow_id": 440077529,
+                                                "path": ".github/workflows/other.yml"}]},
+            {"total_count": 2, "workflow_runs": [{"id": 1}, {"id": 1}]},
+        ):
+            with self.subTest(data=data), patch.object(
+                collect_ci_matrix, "_http_json", return_value=data
+            ), self.assertRaises(ValueError):
+                collect_ci_matrix.fetch_check_conclusions("a"*40, token="fixture")
 
     def test_incomplete_cli_returns_failure_and_preserves_evidence(self):
         import tempfile
