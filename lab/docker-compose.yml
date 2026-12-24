@@ -21,7 +21,7 @@ volumes:
 
 services:
   dns:
-    image: python:3.12-slim
+    image: python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
     command: ["python", "-B", "/lab/dns_service.py"]
     volumes:
       - ./dns_service.py:/lab/dns_service.py:ro
@@ -35,7 +35,7 @@ services:
     restart: "no"
 
   redis:
-    image: redis:7.4-alpine
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     networks:
       lab:
@@ -43,7 +43,7 @@ services:
     restart: "no"
 
   http-a:
-    image: python:3.12-slim
+    image: python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
     command: ["python", "-B", "/lab/http_service.py"]
     volumes:
       - ./http_service.py:/lab/http_service.py:ro
@@ -58,7 +58,7 @@ services:
     restart: "no"
 
   http-b:
-    image: python:3.12-slim
+    image: python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
     command: ["python", "-B", "/lab/http_service.py"]
     volumes:
       - ./http_service.py:/lab/http_service.py:ro
@@ -73,7 +73,7 @@ services:
     restart: "no"
 
   http-dep:
-    image: python:3.12-slim
+    image: python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
     command: ["python", "-B", "/lab/http_service.py"]
     volumes:
       - ./http_service.py:/lab/http_service.py:ro
@@ -90,7 +90,7 @@ services:
     restart: "no"
 
   loki:
-    image: grafana/loki:2.9.10
+    image: grafana/loki:2.9.10@sha256:35b02acc67654ddc38273e519b4f26f3967a907b9db5489af300c21f37ee1ae7
     command: ["-config.file=/etc/loki/loki.yml"]
     volumes:
       - ./loki/loki.yml:/etc/loki/loki.yml:ro
@@ -101,7 +101,7 @@ services:
     restart: "no"
 
   prometheus:
-    image: prom/prometheus:v2.54.1
+    image: prom/prometheus:v2.54.1@sha256:f6639335d34a77d9d9db382b92eeb7fc00934be8eae81dbc03b31cfe90411a94
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -115,18 +115,23 @@ services:
     restart: "no"
 
   grafana:
-    image: grafana/grafana:11.2.0
+    image: grafana/grafana:11.2.0@sha256:408afb9726de5122b00a2576763a8a57a3c86d5b0eff5305bc994ceb3eb96c3f
     environment:
       GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD_FILE: /run/secrets/grafana_admin_password
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_SERVER_HTTP_ADDR: 0.0.0.0
       GF_AUTH_ANONYMOUS_ENABLED: "false"
     volumes:
       - lab-grafana:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
-    secrets:
-      - grafana_admin_password
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        password=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+        test "$${#password}" -eq 64
+        export GF_SECURITY_ADMIN_PASSWORD="$$password"
+        exec /run.sh
     networks:
       lab:
         ipv4_address: 10.90.0.41
@@ -136,7 +141,7 @@ services:
     restart: "no"
 
   toxiproxy:
-    image: ghcr.io/shopify/toxiproxy:2.12.0
+    image: ghcr.io/shopify/toxiproxy:2.12.0@sha256:9378ed52a28bc50edc1350f936f518f31fa95f0d15917d6eb40b8e376d1a214e
     command: ["-host=0.0.0.0", "-config=/etc/toxiproxy/toxiproxy.json"]
     volumes:
       - ./toxiproxy/toxiproxy.json:/etc/toxiproxy/toxiproxy.json:ro
@@ -149,7 +154,7 @@ services:
     restart: "no"
 
   loss-proxy:
-    image: python:3.12-slim
+    image: python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
     command: ["python", "-B", "/lab/loss_proxy.py"]
     volumes:
       - ./loss_proxy.py:/lab/loss_proxy.py:ro
@@ -161,7 +166,7 @@ services:
     restart: "no"
 
   netem:
-    image: nicolaka/netshoot:v0.13
+    image: nicolaka/netshoot:v0.13@sha256:a20c2531bf35436ed3766cd6cfe89d352b050ccc4d7005ce6400adf97503da1b
     cap_add:
       - NET_ADMIN
     network_mode: "service:http-a"
@@ -171,7 +176,7 @@ services:
     restart: "no"
 
   probe:
-    image: python:3.12-slim
+    image: python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
     command: ["sleep", "infinity"]
     working_dir: /lab
     volumes:
@@ -192,7 +197,3 @@ services:
       - toxiproxy
       - loss-proxy
     restart: "no"
-
-secrets:
-  grafana_admin_password:
-    file: ./secrets/grafana_admin_password.txt
