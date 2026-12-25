@@ -6,7 +6,9 @@ on:
     # left merges without a main-ref acceptance run.
     branches: ["main", "fix/**"]
   pull_request:
-    branches: ["main"]
+    # RC remediation must exercise the same staging/prod-equivalent acceptance
+    # before it can be considered for the main-facing release PR.
+    branches: ["main", "codex/jarvis-rc-all-features"]
 
 # Branch-scoped concurrency — cancel superseded PR runs; keep main runs.
 concurrency:
