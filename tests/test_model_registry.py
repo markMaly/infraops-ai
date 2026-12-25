@@ -84,12 +84,12 @@ class ModelRegistryTests(unittest.TestCase):
     def test_provider_discovery_lifecycle_capability_selection_and_fallback(self):
         class Discovery:
             def discover(self):
-                return [{"provider":"ollama-main","kind":"ollama","backend":"local","endpoint":"https://ai.example","capabilities":["diagnosis"]}]
+                return [{"provider":"ollama-main","kind":"ollama","backend":"local","endpoint":"https://ai.example","capabilities":["diagnosis"],"metadata":{"models":["diagnoser"]}}]
 
         now=time.time()
+        register_local_model(self.db,"diagnoser",self.digest,capabilities=["diagnosis"],priority=5)
         discovered=discover_providers(self.db,Discovery(),now=now)
         self.assertEqual(discovered["providers"],1)
-        register_local_model(self.db,"diagnoser",self.digest,capabilities=["diagnosis"],priority=5)
         self.assertEqual(select_model_for_capability(self.db,"diagnosis")["fallback"],"deterministic")
         transition_model(self.db,"diagnoser","validated",now=now)
         with sqlite3.connect(self.db) as db:

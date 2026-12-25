@@ -21,6 +21,11 @@ class ProviderDiscoveryPort(Protocol):
 
 def model_registry_schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS ai_model_registry (model TEXT PRIMARY KEY, artifact_sha256 TEXT NOT NULL, registered REAL NOT NULL, state TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS ai_model_provider_evidence (model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, provider TEXT NOT NULL, provider_kind TEXT NOT NULL, endpoint TEXT NOT NULL, discovered REAL NOT NULL, PRIMARY KEY(model, provider, endpoint), FOREIGN KEY(model) REFERENCES ai_model_registry(model))")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(ai_model_provider_evidence)")}
+    if columns and "provider" not in columns:
+        db.execute("ALTER TABLE ai_model_provider_evidence RENAME TO ai_model_provider_evidence_ambiguous")
+        db.execute("CREATE TABLE ai_model_provider_evidence (model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, provider TEXT NOT NULL, provider_kind TEXT NOT NULL, endpoint TEXT NOT NULL, discovered REAL NOT NULL, PRIMARY KEY(model, provider, endpoint), FOREIGN KEY(model) REFERENCES ai_model_registry(model))")
     db.execute("CREATE TABLE IF NOT EXISTS ai_model_switches (id INTEGER PRIMARY KEY, previous TEXT NOT NULL, selected TEXT NOT NULL, action TEXT NOT NULL, observed REAL NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS ai_model_acceptance (model TEXT PRIMARY KEY, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS ai_provider_registry (provider TEXT PRIMARY KEY, kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, state TEXT NOT NULL, capabilities_json TEXT NOT NULL, observed REAL NOT NULL, metadata_json TEXT NOT NULL)")
@@ -81,6 +86,9 @@ def discover_providers(database, discovery: ProviderDiscoveryPort, *, now=None):
         model_registry_schema(db)
         for provider,kind,backend,endpoint,capabilities,metadata in normalized:
             db.execute("INSERT INTO ai_provider_registry(provider,kind,backend,endpoint,state,capabilities_json,observed,metadata_json) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(provider) DO UPDATE SET kind=excluded.kind,backend=excluded.backend,endpoint=excluded.endpoint,state='active',capabilities_json=excluded.capabilities_json,observed=excluded.observed,metadata_json=excluded.metadata_json",(provider,kind,backend,endpoint,"active",json.dumps(capabilities),observed,json.dumps(metadata,sort_keys=True)))
+            for model in metadata.get("models", ()) if isinstance(metadata.get("models", ()), (list, tuple)) else ():
+                if valid_model_name(model):
+                    db.execute("INSERT OR REPLACE INTO ai_model_provider_evidence(model,artifact_sha256,provider,provider_kind,endpoint,discovered) SELECT model,artifact_sha256,?,?,?,? FROM ai_model_registry WHERE model=?",(provider,kind,endpoint,observed,model))
     return {"providers": len(normalized), "observed": observed, "authority": "none"}
 
 
@@ -102,7 +110,7 @@ def transition_model(database, model, state, *, reason="operator", now=None):
     return {"model":model,"previous":previous,"state":state,"observed":observed,"authority":"none"}
 
 
-def select_model_for_capability(database, capability, *, backend=None):
+def select_model_for_capability(database, capability, *, backend=None, provider=None, endpoint=None):
     if capability not in MODEL_CAPABILITIES:
         raise ValueError("invalid_model_capability")
     with closing(sqlite3.connect(database)) as db:
@@ -110,12 +118,19 @@ def select_model_for_capability(database, capability, *, backend=None):
         query = "SELECT r.model,r.artifact_sha256,c.priority FROM ai_model_registry r JOIN ai_model_capabilities c ON c.model=r.model WHERE c.capability=? AND r.state IN ('validated','active')"
         args = [capability]
         if backend:
-            query += " AND EXISTS (SELECT 1 FROM ai_provider_registry p WHERE p.backend=? AND p.state='active')"
+            query += " AND EXISTS (SELECT 1 FROM ai_provider_registry p WHERE p.backend=? AND p.state='active'"
             args.append(backend)
+            if provider is not None:
+                query += " AND p.kind=?"
+                args.append(provider)
+            if endpoint is not None:
+                query += " AND p.endpoint=?"
+                args.append(endpoint)
+            query += ")"
         rows=db.execute(query+" ORDER BY c.priority DESC,r.registered ASC,r.model ASC",args).fetchall()
     for candidate,digest,_priority in rows:
         eligible = (
-            eligible_model_for_inference(database,candidate,capability,backend)
+            eligible_model_for_inference(database,candidate,capability,backend,provider=provider,endpoint=endpoint)
             if backend
             else any(
                 eligible_model_for_inference(database,candidate,capability,provider)
@@ -127,19 +142,28 @@ def select_model_for_capability(database, capability, *, backend=None):
     return {"model": None,"capability": capability,"fallback": "deterministic","authority":"none"}
 
 
-def eligible_model_for_inference(database, model, capability, backend, *, now=None):
-    """Return a model only when acceptance, lifecycle, capability and provider evidence are fresh."""
+def eligible_model_for_inference(database, model, capability, backend, *, provider=None, endpoint=None, now=None):
+    """Return a model only when acceptance and exact provider evidence are fresh."""
     if capability not in MODEL_CAPABILITIES or backend not in ("local", "cloud"):
         return None
     observed = time.time() if now is None else float(now)
     with closing(sqlite3.connect(database)) as db:
         model_registry_schema(db)
-        row = db.execute("""SELECT r.registered,r.state,a.accepted,p.state,p.observed
-            FROM ai_model_registry r
-            JOIN ai_model_acceptance a ON a.model=r.model AND a.artifact_sha256=r.artifact_sha256
-            JOIN ai_model_capabilities c ON c.model=r.model AND c.capability=?
-            JOIN ai_provider_registry p ON p.backend=?
-            WHERE r.model=?""", (capability, backend, model)).fetchone()
+        query = """SELECT r.registered,r.state,a.accepted,p.state,p.observed,p.provider,p.endpoint,p.kind
+            FROM ai_model_registry AS r
+            JOIN ai_model_acceptance AS a ON a.model=r.model AND a.artifact_sha256=r.artifact_sha256
+            JOIN ai_model_capabilities AS c ON c.model=r.model AND c.capability=?
+            JOIN ai_provider_registry AS p ON p.backend=?
+            JOIN ai_model_provider_evidence AS e ON e.model=r.model AND e.artifact_sha256=r.artifact_sha256 AND e.provider=p.provider AND e.provider_kind=p.kind AND e.endpoint=p.endpoint
+            WHERE r.model=? AND p.state='active'"""
+        args = [capability, backend, model]
+        if provider is not None:
+            query += " AND p.kind=?"
+            args.append(provider)
+        if endpoint is not None:
+            query += " AND p.endpoint=?"
+            args.append(endpoint)
+        row = db.execute(query, args).fetchone()
     if not row or row[1] not in ("validated", "active") or row[3] != "active":
         return None
     if not (row[0] <= row[2] <= observed and row[2] >= observed - 7 * 86400 and row[4] >= observed - 7 * 86400):
@@ -147,19 +171,28 @@ def eligible_model_for_inference(database, model, capability, backend, *, now=No
     return model
 
 
-def eligible_replacement_for_inference(database, capability, backend, *, configured=None, now=None):
-    """Choose the first fully eligible replacement, never the configured tag alone."""
+def eligible_replacement_for_inference(database, capability, backend, *, configured=None, provider=None, endpoint=None, now=None):
+    """Choose the first fully eligible replacement for one exact provider identity."""
     if capability not in MODEL_CAPABILITIES or backend not in ("local", "cloud"):
         return None
     with closing(sqlite3.connect(database)) as db:
         model_registry_schema(db)
-        rows=db.execute("""SELECT r.model FROM ai_model_registry r
-            JOIN ai_model_capabilities c ON c.model=r.model AND c.capability=?
-            JOIN ai_provider_registry p ON p.backend=? AND p.state='active'
-            WHERE r.state IN ('validated','active')
-            ORDER BY c.priority DESC,r.registered ASC,r.model ASC""",(capability,backend)).fetchall()
+        query = """SELECT r.model FROM ai_model_registry AS r
+            JOIN ai_model_capabilities AS c ON c.model=r.model AND c.capability=?
+            JOIN ai_provider_registry AS p ON p.backend=?
+            JOIN ai_model_provider_evidence AS e ON e.model=r.model AND e.artifact_sha256=r.artifact_sha256 AND e.provider=p.provider AND e.provider_kind=p.kind AND e.endpoint=p.endpoint
+            WHERE p.state='active' AND r.state IN ('validated','active')"""
+        args = [capability, backend]
+        if provider is not None:
+            query += " AND p.kind=?"
+            args.append(provider)
+        if endpoint is not None:
+            query += " AND p.endpoint=?"
+            args.append(endpoint)
+        query += " ORDER BY c.priority DESC,r.registered ASC,r.model ASC"
+        rows=db.execute(query,args).fetchall()
     for (candidate,) in rows:
-        if eligible_model_for_inference(database,candidate,capability,backend,now=now):
+        if eligible_model_for_inference(database,candidate,capability,backend,provider=provider,endpoint=endpoint,now=now):
             return candidate
     return None
 
@@ -273,8 +306,8 @@ def model_registry_request(database,body):
         return discover_providers(database,RequestDiscovery())
     if action=="lifecycle" and set(body).issuperset({"action","model","state"}) and set(body).issubset({"action","model","state","reason"}):
         return transition_model(database,body["model"],body["state"],reason=body.get("reason","operator"))
-    if action=="select" and set(body)=={"action","capability"}:
-        return select_model_for_capability(database,body["capability"])
+    if action=="select" and set(body).issuperset({"action","capability"}) and set(body).issubset({"action","capability","backend","provider","endpoint"}):
+        return select_model_for_capability(database,body["capability"],backend=body.get("backend"),provider=body.get("provider"),endpoint=body.get("endpoint"))
     if action=="snapshot" and set(body)=={"action"}:
         return model_management_snapshot(database)
     if action in ("promote","rollback") and set(body)=={"action","model","observed_digest","expected_current","identity_reviewed"} and body["identity_reviewed"] is True:
@@ -288,17 +321,18 @@ def model_registry_request(database,body):
     raise ValueError("Invalid model registry action")
 
 
-def model_registry_selection_allowed(db,model,*,capability=None,backend=None,now=None,max_age=7*86400):
-    """Allow inference only for a fresh, accepted, lifecycle-eligible model."""
+def model_registry_selection_allowed(db,model,*,capability=None,backend=None,provider=None,endpoint=None,now=None,max_age=7*86400):
+    """Allow inference only for fresh evidence bound to one provider authority."""
     model_registry_schema(db)
     if not valid_model_name(model):
         return False
     observed=time.time() if now is None else float(now)
     query="""SELECT r.artifact_sha256,r.registered,r.state,a.accepted,p.backend,p.state,p.observed
-        FROM ai_model_registry r
-        JOIN ai_model_acceptance a ON a.model=r.model AND a.artifact_sha256=r.artifact_sha256
-        LEFT JOIN ai_model_capabilities c ON c.model=r.model
-        LEFT JOIN ai_provider_registry p ON p.backend=? AND p.state='active'
+        FROM ai_model_registry AS r
+        JOIN ai_model_acceptance AS a ON a.model=r.model AND a.artifact_sha256=r.artifact_sha256
+        LEFT JOIN ai_model_capabilities AS c ON c.model=r.model
+        LEFT JOIN ai_provider_registry AS p ON p.backend=? AND p.state='active'
+        LEFT JOIN ai_model_provider_evidence AS e ON e.model=r.model AND e.artifact_sha256=r.artifact_sha256 AND e.provider=p.provider AND e.provider_kind=p.kind AND e.endpoint=p.endpoint
         WHERE r.model=? AND r.state IN ('validated','active')
           AND a.accepted BETWEEN r.registered AND ?
           AND a.accepted >= ?"""
@@ -306,6 +340,12 @@ def model_registry_selection_allowed(db,model,*,capability=None,backend=None,now
     if capability:
         query += " AND c.capability=?"
         args.append(capability)
+    if provider is not None:
+        query += " AND p.kind=?"
+        args.append(provider)
+    if endpoint is not None:
+        query += " AND p.endpoint=? AND e.model IS NOT NULL"
+        args.append(endpoint)
     row=db.execute(query,args).fetchone()
     if not row:
         return False
