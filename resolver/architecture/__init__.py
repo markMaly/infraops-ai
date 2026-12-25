@@ -44,6 +44,7 @@ from .ai_providers import (
     validate_ai_config_block,
     wrap_transport,
 )
+from .provider_transports import HttpProviderTransport, ProviderTransportConfig, ProviderTransportError
 from .config_startup import StartupConfigReport, validate_startup_configuration
 from .device_catalog import (
     DEVICE_CATALOG,
@@ -89,6 +90,9 @@ __all__ = [
     "OpenAICloudProvider",
     "OpenAICompatLocalProvider",
     "ProviderResponse",
+    "ProviderTransportConfig",
+    "ProviderTransportError",
+    "HttpProviderTransport",
     "ProductionFreezeSnapshot",
     "REMEDIATION_LIFECYCLE_STEPS",
     "RemediationLifecycleRegistry",
