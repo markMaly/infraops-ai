@@ -114,6 +114,8 @@ class ProductionUiUxTests(unittest.TestCase):
             "operator_enabled",
             "operator_disabled",
             "operator_retired",
+            "Retired models cannot be reactivated",
+            "Current active/validated models",
             "Promotion, rollback, benchmark execution, budget changes",
             "request('/model-registry'",
         ):

@@ -1278,6 +1278,8 @@ async function modelRegistrySettings(parent){
     const active=models.filter(model=>['active','validated'].includes(model.state));
     body.append(statusBadge(data?.feature||'JI-12.1','running'));
     body.append(el('p',`${models.length} registered model(s) · ${providers.length} discovered provider(s) · ${active.length} eligible lifecycle candidate(s)`,'muted'));
+    const activeNames=active.map(model=>model.model).join(', ')||'None';
+    body.append(el('p',`Current active/validated models: ${activeNames}`,'muted'));
     const refresh=button('Refresh catalog evidence',draw,'chip');
     body.append(refresh);
     if(providers.length){
@@ -1294,9 +1296,9 @@ async function modelRegistrySettings(parent){
      const row=el('li');
      row.append(el('span',`${model.model} · ${model.state} · digest ${String(model.artifact_sha256||'').slice(0,12)}`));
      const actions=el('span','', 'row');
-     if(model.state!=='retired')actions.append(button('Enable',()=>post({action:'lifecycle',model:model.model,state:'active',reason:'operator_enabled'}),'chip'));
-     if(model.state!=='retired')actions.append(button('Disable',()=>post({action:'lifecycle',model:model.model,state:'quarantined',reason:'operator_disabled'}),'chip'));
-     if(model.state==='active'||model.state==='validated')actions.append(button('Retire',()=>post({action:'lifecycle',model:model.model,state:'retired',reason:'operator_retired'}),'chip'));
+     if(model.state!=='retired')actions.append(button('Enable',()=>{if(window.confirm(`Enable ${model.model} after registry eligibility checks?`))post({action:'lifecycle',model:model.model,state:'active',reason:'operator_enabled'});},'chip'));
+     if(model.state!=='retired')actions.append(button('Disable',()=>{if(window.confirm(`Disable ${model.model}? Inference will fail closed until a replacement is eligible.`))post({action:'lifecycle',model:model.model,state:'quarantined',reason:'operator_disabled'});},'chip'));
+     if(model.state==='active'||model.state==='validated')actions.append(button('Retire',()=>{if(window.confirm(`Retire ${model.model}? Retired models cannot be reactivated.`))post({action:'lifecycle',model:model.model,state:'retired',reason:'operator_retired'});},'chip'));
      row.append(actions);list.append(row);
     });
     body.append(el('h3','Lifecycle and retirement warnings'),list);
