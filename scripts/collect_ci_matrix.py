@@ -116,66 +116,97 @@ def _pages(path, field, token):
     raise ValueError("pagination_limit")
 
 
+def _authoritative_runs(runs: list[dict[str, Any]], sha: str) -> dict[str, dict[str, Any]]:
+    """Select the latest run per workflow without treating a previous pass as current."""
+    candidates: dict[str, list[dict[str, Any]]] = {stem: [] for stem in WORKFLOWS}
+    for run in runs:
+        if not isinstance(run, dict):
+            raise ValueError("invalid_item")
+        for stem, (workflow_id, _) in WORKFLOWS.items():
+            filename = f".github/workflows/{stem}.yml"
+            by_path = run.get("path") == filename
+            by_id = run.get("workflow_id") == workflow_id
+            if not by_path and not by_id:
+                continue
+            if not by_path or not by_id or run.get("head_sha") != sha:
+                raise ValueError("ambiguous_or_untrusted_workflow")
+            if run.get("event") not in ("push", "pull_request"):
+                raise ValueError("ambiguous_or_untrusted_workflow")
+            for key in ("repository", "head_repository"):
+                repo = run.get(key)
+                if (not isinstance(repo, dict) or repo.get("full_name") != REPOSITORY
+                        or _positive_id(repo.get("id")) != 1481354243):
+                    raise ValueError("unexpected_repository")
+            _positive_id(run.get("id"))
+            candidates[stem].append(run)
+            break
+    selected = {}
+    for stem, rows in candidates.items():
+        if not rows:
+            continue
+        def key(run):
+            number = run.get("run_number", 0)
+            attempt = run.get("run_attempt", 0)
+            if type(number) is not int or number < 0 or type(attempt) is not int or attempt < 0:
+                raise ValueError("invalid_run_identity")
+            return (number, attempt, run.get("updated_at", ""), run["id"])
+        ordered = sorted(rows, key=key, reverse=True)
+        if len(ordered) > 1 and key(ordered[0]) == key(ordered[1]):
+            raise ValueError("ambiguous_or_untrusted_workflow")
+        selected[stem] = ordered[0]
+    return selected
+
+
 def fetch_check_conclusions(sha: str, *, token: str, repository: str = REPOSITORY) -> dict[str, str]:
     if repository != REPOSITORY or not re.fullmatch("[0-9a-f]{40}", sha):
         raise ValueError("unexpected_source")
     path = f"actions/runs?head_sha={sha}"
     runs = _pages(path, "workflow_runs", token)
+    selected = _authoritative_runs(runs, sha)
     conclusions = CheckEvidence()
-    seen = set()
-    for run in runs:
-        for stem, (workflow_id, names) in WORKFLOWS.items():
-            filename = f".github/workflows/{stem}.yml"
-            if run.get("path") != filename and run.get("workflow_id") != workflow_id:
+    for stem, run in selected.items():
+        workflow_id, names = WORKFLOWS[stem]
+        filename = f".github/workflows/{stem}.yml"
+        if run.get("head_sha") != sha:
+            raise ValueError("ambiguous_or_untrusted_workflow")
+        rid = run["id"]
+        attempt = _positive_id(run.get("run_attempt"))
+        jobs = _pages(f"actions/runs/{rid}/attempts/{attempt}/jobs?", "jobs", token)
+        for job in jobs:
+            name = job.get("name")
+            if not isinstance(name, str) or not name:
+                raise ValueError("invalid_job")
+            if name not in names:
                 continue
-            if (run.get("path") != filename or _positive_id(run.get("workflow_id")) != workflow_id
-                    or run.get("head_sha") != sha or run.get("event") not in ("push", "pull_request")
-                    or workflow_id in seen):
-                raise ValueError("ambiguous_or_untrusted_workflow")
-            seen.add(workflow_id)
-            for key in ("repository", "head_repository"):
-                repo = run.get(key)
-                if (not isinstance(repo, dict) or repo.get("full_name") != repository
-                        or _positive_id(repo.get("id")) != 1481354243):
-                    raise ValueError("unexpected_repository")
-            rid = run["id"]
-            attempt = _positive_id(run.get("run_attempt"))
-            jobs = _pages(f"actions/runs/{rid}/attempts/{attempt}/jobs?", "jobs", token)
-            for job in jobs:
-                name = job.get("name")
-                if not isinstance(name, str) or not name:
-                    raise ValueError("invalid_job")
-                if name not in names:
-                    continue
-                url = f"{API}/check-runs/{job['id']}"
-                if (_positive_id(job.get("run_id")) != rid or job.get("head_sha") != sha
-                        or _positive_id(job.get("run_attempt")) != attempt
-                        or job.get("check_run_url") != url):
-                    raise ValueError("invalid_job_binding")
-                conclusions.bindings.setdefault(name, []).append({
-                    "repository_id": 1481354243, "workflow_id": workflow_id,
-                    "path": filename, "run_id": rid, "attempt": attempt, "job_id": job["id"],
-                })
-                check = _http_json(url, token)
-                if not isinstance(check, dict):
-                    raise ValueError("invalid_check")
-                app = check.get("app")
-                if name in conclusions:
-                    conclusions[name] = "ambiguous"
-                elif (not isinstance(app, dict) or app.get("slug") != "github-actions"
-                      or _positive_id(app.get("id")) != 15368 or check.get("head_sha") != sha
-                      or check.get("name") != name or _positive_id(check.get("id")) != job["id"]
-                      or check.get("details_url") != f"https://github.com/{repository}/actions/runs/{rid}/job/{job['id']}"):
-                    conclusions[name] = "untrusted_identity"
-                elif job.get("status") != "completed" or check.get("status") != "completed":
-                    conclusions[name] = "incomplete"
-                elif job.get("conclusion") != check.get("conclusion") or not isinstance(job.get("conclusion"), str):
-                    raise ValueError("inconsistent_conclusion")
-                else:
-                    conclusions[name] = job["conclusion"]
-    def identity(items):
-        return [(r["id"], r.get("run_attempt")) for r in items]
-    if identity(runs) != identity(_pages(path, "workflow_runs", token)):
+            url = f"{API}/check-runs/{job['id']}"
+            if (_positive_id(job.get("run_id")) != rid or job.get("head_sha") != sha
+                    or _positive_id(job.get("run_attempt")) != attempt
+                    or job.get("check_run_url") != url):
+                raise ValueError("invalid_job_binding")
+            conclusions.bindings.setdefault(name, []).append({
+                "repository_id": 1481354243, "workflow_id": workflow_id,
+                "path": filename, "run_id": rid, "attempt": attempt, "job_id": job["id"],
+            })
+            check = _http_json(url, token)
+            if not isinstance(check, dict):
+                raise ValueError("invalid_check")
+            app = check.get("app")
+            if name in conclusions:
+                conclusions[name] = "ambiguous"
+            elif (not isinstance(app, dict) or app.get("slug") != "github-actions"
+                  or _positive_id(app.get("id")) != 15368 or check.get("head_sha") != sha
+                  or check.get("name") != name or _positive_id(check.get("id")) != job["id"]
+                  or check.get("details_url") != f"https://github.com/{repository}/actions/runs/{rid}/job/{job['id']}"):
+                conclusions[name] = "untrusted_identity"
+            elif job.get("status") != "completed" or check.get("status") != "completed":
+                conclusions[name] = "incomplete"
+            elif job.get("conclusion") != check.get("conclusion") or not isinstance(job.get("conclusion"), str):
+                raise ValueError("inconsistent_conclusion")
+            else:
+                conclusions[name] = job["conclusion"]
+    def fingerprint(items):
+        return [(r.get("id"), r.get("run_attempt"), r.get("status"), r.get("conclusion"), r.get("updated_at")) for r in items]
+    if fingerprint(runs) != fingerprint(_pages(path, "workflow_runs", token)):
         raise ValueError("runs_changed_during_collection")
     return conclusions
 
