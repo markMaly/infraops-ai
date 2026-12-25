@@ -167,6 +167,27 @@ class TransportCallableProvider:
         return self.call(prompt)
 
 
+class ProviderDiscoveryPort(ABC):
+    """Read-only provider inventory port used by the JI-12.1 registry."""
+
+    @abstractmethod
+    def discover(self) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class CallableProviderDiscoveryAdapter(ProviderDiscoveryPort):
+    """Explicit adapter; discovery cannot download models or authorize changes."""
+
+    reader: Callable[[], list[dict[str, Any]]]
+
+    def discover(self) -> list[dict[str, Any]]:
+        rows = self.reader()
+        if not isinstance(rows, list):
+            raise ValueError("provider_discovery_must_return_list")
+        return rows
+
+
 def normalize_local_provider(kind: str | None) -> str:
     value = (kind or os.environ.get("INFRAOPS_AI_LOCAL_PROVIDER") or "openai_compat").strip().lower()
     if value not in LOCAL_PROVIDER_KINDS:

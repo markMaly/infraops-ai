@@ -8,7 +8,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from resolver.model_registry import (
     register_local_model, select_local_model, local_model_registry_snapshot,
-    local_model_artifact_digest, model_registry_request,
+    local_model_artifact_digest, model_registry_request, discover_providers,
+    transition_model, select_model_for_capability,
 )
 from resolver.local_ai_benchmark import BENCHMARK_CASES, benchmark_schema
 
@@ -78,3 +79,25 @@ class ModelRegistryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 model_registry_request(self.db,body)
         self.assertEqual(self.current()["local_model"],"")
+
+    def test_provider_discovery_lifecycle_capability_selection_and_fallback(self):
+        class Discovery:
+            def discover(self):
+                return [{"provider":"ollama-main","kind":"ollama","backend":"local","endpoint":"https://ai.example","capabilities":["diagnosis"]}]
+
+        discovered=discover_providers(self.db,Discovery(),now=10)
+        self.assertEqual(discovered["providers"],1)
+        register_local_model(self.db,"diagnoser",self.digest,capabilities=["diagnosis"],priority=5)
+        self.assertEqual(select_model_for_capability(self.db,"diagnosis")["fallback"],"deterministic")
+        transition_model(self.db,"diagnoser","validated",now=11)
+        selected=select_model_for_capability(self.db,"diagnosis",backend="local")
+        self.assertEqual(selected["model"],"diagnoser")
+        self.assertEqual(local_model_registry_snapshot(self.db)["feature"],"JI-12.1")
+
+    def test_discovery_and_lifecycle_are_fail_closed(self):
+        with self.assertRaises(ValueError):
+            discover_providers(self.db,object())
+        register_local_model(self.db,"retired",self.digest)
+        transition_model(self.db,"retired","retired")
+        with self.assertRaises(ValueError):
+            transition_model(self.db,"retired","active")

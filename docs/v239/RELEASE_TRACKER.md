@@ -243,6 +243,17 @@ Legend: Pri P0/P1/P2 · Status `queued` until implementation is authorized.
 | **Accept** | Real transports or explicit unavailable; cloud-down deterministic; one budget |
 | **Not** | Second ledger; stub-as-prod |
 
+### M12.1 — JI-12.1 Adaptive AI model management (AUD-R10-011)
+
+| | |
+|--|--|
+| **Pri** | P1 |
+| **Phase** | 6 |
+| **Depends** | M12; digest-bound model registry; benchmark evidence |
+| **Reuse** | `model_registry`, `hybrid_ai_engine`, existing provider transports and token ledger |
+| **Accept** | Explicit provider discovery; lifecycle/audit history; capability selection; deterministic fallback; hot snapshot; no budget fork |
+| **Not** | Automatic downloads, unverified promotion, mutation authority, or a parallel registry |
+
 ### M13 — JI-13 Continuous verification
 
 | | |
