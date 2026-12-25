@@ -746,6 +746,7 @@ def _intelligent_infrastructure_modules() -> str:
         "network_collectors",
         "change_impact",
         "architecture/ai_providers",
+        "architecture/provider_transports",
         "local_ai_benchmark",
         "continuous_learning",
         "model_registry",

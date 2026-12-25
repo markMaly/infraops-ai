@@ -6,7 +6,7 @@ an eligible model and explicitly choose a provider before invoking a transport.
 from __future__ import annotations
 
 import json
-import os
+import ipaddress
 import time
 import urllib.error
 import urllib.parse
@@ -39,13 +39,36 @@ class ProviderTransportConfig:
 class HttpProviderTransport:
 	"""Native provider HTTP implementation; opener is injectable for contract tests."""
 
-	def __init__(self, *, opener: Any = urllib.request.build_opener(), clock: Callable[[], float] = time.monotonic):
+	def __init__(self, *, opener: Any = None, clock: Callable[[], float] = time.monotonic):
+		if opener is None:
+			class RejectRedirect(urllib.request.HTTPRedirectHandler):
+				def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+					return None
+			opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), RejectRedirect())
 		self._opener = opener
 		self._clock = clock
+
+	@staticmethod
+	def _validate_endpoint(url: str, *, local: bool = False) -> None:
+		parts = urllib.parse.urlsplit(url)
+		if parts.scheme != "https" and not (local and parts.scheme == "http"):
+			raise ValueError("provider_endpoint_requires_https")
+		if not parts.hostname or parts.username or parts.password or parts.fragment:
+			raise ValueError("provider_endpoint_invalid_authority")
+		try:
+			address = ipaddress.ip_address(parts.hostname)
+			if not local and (address.is_private or address.is_loopback or address.is_link_local or address.is_reserved):
+				raise ValueError("provider_endpoint_private_address")
+		except ValueError as exc:
+			if str(exc).startswith("provider_endpoint_"):
+				raise
+		if parts.query and "key=" in parts.query and "generativelanguage.googleapis.com" not in (parts.hostname or ""):
+			raise ValueError("provider_endpoint_query_not_allowed")
 
 	def _request(self, provider: str, url: str, payload: dict[str, Any], headers: dict[str, str], config: ProviderTransportConfig) -> tuple[dict[str, Any], float]:
 		if not config.model or config.timeout <= 0 or config.timeout > 120:
 			raise ValueError("invalid_provider_transport_config")
+		self._validate_endpoint(url, local=provider in ("ollama", "openai_compat", "vllm"))
 		body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
 		request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", **headers}, method="POST")
 		started = self._clock()

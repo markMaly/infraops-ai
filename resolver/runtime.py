@@ -563,14 +563,20 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 	configured_model = settings.get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL', '')
 	configured_cloud_model = settings[stage+'_model']
 	capability = {'analysis': 'diagnosis', 'resolution': 'planning', 'verification': 'verification'}.get(stage, 'diagnosis')
+	_normalize_local = globals().get('normalize_local_provider')
+	_normalize_cloud = globals().get('normalize_cloud_provider')
+	if not callable(_normalize_local) or not callable(_normalize_cloud):
+		from resolver.architecture.ai_providers import normalize_local_provider as _normalize_local, normalize_cloud_provider as _normalize_cloud
+	local_kind = _normalize_local(os.environ.get('INFRAOPS_AI_LOCAL_PROVIDER'))
+	cloud_kind = _normalize_cloud(os.environ.get('INFRAOPS_AI_CLOUD_PROVIDER'))
 	model = ''
 	cloud_model = ''
 	try:
 		replacement_fn = globals().get('eligible_replacement_for_inference')
 		if not callable(replacement_fn):
 			from resolver.model_registry import eligible_replacement_for_inference as replacement_fn
-		model = replacement_fn(DB, capability, 'local', configured=configured_model) or ''
-		cloud_model = replacement_fn(DB, capability, 'cloud', configured=configured_cloud_model) or ''
+		model = replacement_fn(DB, capability, 'local', configured=configured_model, provider=local_kind) or ''
+		cloud_model = replacement_fn(DB, capability, 'cloud', configured=configured_cloud_model, provider=cloud_kind) or ''
 	except Exception:
 		# Registry failure is fail-closed: never reuse an unverified or retired tag.
 		model = ''
