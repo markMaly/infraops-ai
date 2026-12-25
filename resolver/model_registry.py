@@ -114,7 +114,15 @@ def select_model_for_capability(database, capability, *, backend=None):
             args.append(backend)
         rows=db.execute(query+" ORDER BY c.priority DESC,r.registered ASC,r.model ASC",args).fetchall()
     for candidate,digest,_priority in rows:
-        if eligible_model_for_inference(database,candidate,capability,backend or "local"):
+        eligible = (
+            eligible_model_for_inference(database,candidate,capability,backend)
+            if backend
+            else any(
+                eligible_model_for_inference(database,candidate,capability,provider)
+                for provider in ("local", "cloud")
+            )
+        )
+        if eligible:
             return {"model": candidate,"artifact_sha256": digest,"capability": capability,"fallback": None,"authority":"none"}
     return {"model": None,"capability": capability,"fallback": "deterministic","authority":"none"}
 

@@ -97,6 +97,7 @@ class ModelRegistryTests(unittest.TestCase):
             db.execute("INSERT INTO ai_model_acceptance VALUES ('diagnoser',?,?,?)",(self.digest,"b"*64,now))
         selected=select_model_for_capability(self.db,"diagnosis",backend="local")
         self.assertEqual(selected["model"],"diagnoser")
+        self.assertEqual(select_model_for_capability(self.db,"diagnosis",backend="cloud")["fallback"],"deterministic")
         self.assertEqual(local_model_registry_snapshot(self.db)["feature"],"JI-12.1")
 
     def test_discovery_and_lifecycle_are_fail_closed(self):
