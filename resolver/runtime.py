@@ -561,6 +561,18 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 	mode = settings.get('ai_mode', 'local_first')
 	endpoint = os.environ.get('INFRAOPS_LOCAL_AI_URL', '')
 	model = settings.get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL', '')
+	# JI-12.1 selects an accepted model before the actual local provider request.
+	try:
+		selection_fn = globals().get('select_model_for_capability')
+		allowed_fn = globals().get('model_registry_selection_allowed')
+		if not callable(selection_fn) or not callable(allowed_fn):
+			from resolver.model_registry import model_registry_selection_allowed as allowed_fn, select_model_for_capability as selection_fn
+		capability = {'analysis': 'diagnosis', 'resolution': 'planning', 'verification': 'verification'}.get(stage, 'diagnosis')
+		candidate = selection_fn(DB, capability).get('model')
+		if candidate and allowed_fn(DB, candidate):
+			model = candidate
+	except Exception:
+		pass
 	cloud_model = settings[stage+'_model']
 	if mode not in ('local_first', 'local_only', 'cloud_first', 'cloud_only', 'hybrid', 'offline'):
 		raise ValueError('Invalid AI routing mode')
