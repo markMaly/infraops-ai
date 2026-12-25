@@ -104,18 +104,20 @@ class ModelRegistryTests(unittest.TestCase):
             transition_model(self.db,"retired","active")
 
     def test_inference_eligibility_rejects_retired_stale_missing_acceptance_and_invalid_digest(self):
+        now=time.time()
         register_local_model(self.db,"replacement",self.digest,capabilities=["diagnosis"])
         with sqlite3.connect(self.db) as db:
             db.execute("CREATE TABLE ai_provider_registry(provider TEXT PRIMARY KEY, kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, state TEXT NOT NULL, capabilities_json TEXT NOT NULL, observed REAL NOT NULL, metadata_json TEXT NOT NULL)")
-            db.execute("INSERT INTO ai_provider_registry VALUES ('local','ollama','local','https://ai.example','active','[]',100,'{}')")
-        transition_model(self.db,"replacement","validated",now=100)
-        self.assertIsNone(eligible_model_for_inference(self.db,"replacement","diagnosis","local",now=100))
+            db.execute("INSERT INTO ai_provider_registry VALUES ('local','ollama','local','https://ai.example','active','[]',?)",(now,))
+        transition_model(self.db,"replacement","validated",now=now)
+        self.assertIsNone(eligible_model_for_inference(self.db,"replacement","diagnosis","local",now=now))
         with sqlite3.connect(self.db) as db:
             db.execute("CREATE TABLE ai_model_acceptance(model TEXT PRIMARY KEY, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL)")
-            db.execute("INSERT INTO ai_model_acceptance VALUES ('replacement',?,?,?)",(self.digest,"b"*64,100))
-        self.assertEqual(eligible_model_for_inference(self.db,"replacement","diagnosis","local",now=100),"replacement")
-        transition_model(self.db,"replacement","retired",now=101)
-        self.assertIsNone(eligible_model_for_inference(self.db,"replacement","diagnosis","local",now=101))
+            db.execute("INSERT INTO ai_model_acceptance VALUES ('replacement',?,?,?)",(self.digest,"b"*64,now))
+        self.assertEqual(eligible_model_for_inference(self.db,"replacement","diagnosis","local",now=now),"replacement")
+        self.assertIsNone(eligible_model_for_inference(self.db,"replacement","diagnosis","local",now=now+8*86400))
+        transition_model(self.db,"replacement","retired",now=now+1)
+        self.assertIsNone(eligible_model_for_inference(self.db,"replacement","diagnosis","local",now=now+1))
         self.assertIsNone(eligible_replacement_for_inference(self.db,"diagnosis","local",configured="replacement",now=101))
         with sqlite3.connect(self.db) as db:
             db.execute("UPDATE ai_model_registry SET artifact_sha256=? WHERE model='replacement'",("c"*64,))
