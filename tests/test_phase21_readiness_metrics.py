@@ -54,6 +54,21 @@ class Phase21ReadinessMetricsTests(unittest.TestCase):
         self.assertIn("infraops_ops_blocked 1", text)
         self.assertIn("infraops_emergency_stop 1", text)
 
+    def test_model_registry_metrics_are_exported(self):
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE ai_model_registry(model TEXT PRIMARY KEY, artifact_sha256 TEXT NOT NULL, registered REAL NOT NULL, state TEXT NOT NULL)")
+            db.execute("CREATE TABLE ai_model_switches(id INTEGER PRIMARY KEY, previous TEXT NOT NULL, selected TEXT NOT NULL, action TEXT NOT NULL, observed REAL NOT NULL)")
+            db.execute("CREATE TABLE ai_model_acceptance(model TEXT PRIMARY KEY, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL)")
+            db.execute("CREATE TABLE ai_provider_registry(provider TEXT PRIMARY KEY, kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, state TEXT NOT NULL, capabilities_json TEXT NOT NULL, observed REAL NOT NULL, metadata_json TEXT NOT NULL)")
+            db.execute("CREATE TABLE ai_model_capabilities(model TEXT NOT NULL, capability TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(model, capability))")
+            db.execute("CREATE TABLE ai_model_lifecycle(id INTEGER PRIMARY KEY, model TEXT NOT NULL, previous TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL, observed REAL NOT NULL)")
+            db.execute("INSERT INTO ai_model_registry VALUES ('replacement',?,?,?)", ("a" * 64, 1.0, "validated"))
+            db.execute("INSERT INTO ai_provider_registry VALUES ('local','ollama','local','https://ai.example','active','[]',1.0,'{}')")
+        snap=build_ready_snapshot(database=self.db,stop_active=False,trusted_database=True)
+        text=render_prometheus_metrics(snap)
+        self.assertIn('infraops_ai_model_registry_models{state="validated"} 1',text)
+        self.assertIn('infraops_ai_model_registry_provider_up{backend="local",provider="local"} 1',text)
+
     def test_verifying_and_jira_backlog_surface(self):
         with sqlite3.connect(self.db) as db:
             db.execute(

@@ -1247,6 +1247,26 @@ resolverIncidents=async function resolverIncidents(root){
  q.addEventListener('input',()=>draw());site.addEventListener('change',()=>draw());vis.addEventListener('change',()=>draw());
  await draw();
 }
+async function modelRegistrySettings(parent){
+ const pane=card('JI-12.1 Adaptive AI models','Operator-managed registry; digest, lifecycle and provider evidence only.');
+ pane.append(skeletonBlock(1));
+ parent.append(pane);
+ try{
+  const data=await request('/model-registry');
+  pane.replaceChildren(statusBadge(data?.feature||'JI-12.1','running'));
+  const models=Array.isArray(data?.models)?data.models:[];
+  const providers=Array.isArray(data?.providers)?data.providers:[];
+  pane.append(el('p',`${models.length} registered model(s) · ${providers.length} discovered provider(s)`, 'muted'));
+  if(models.length){
+   const list=el('ul');
+   models.slice(0,8).forEach(model=>list.append(el('li',`${model.model} · ${model.state} · ${String(model.artifact_sha256||'').slice(0,12)}`)));
+   pane.append(list);
+  }
+  pane.append(el('p','Lifecycle changes require the authenticated administrator API and never authorize physical mutations.','muted'));
+ }catch(_e){
+  pane.replaceChildren(el('p','Model registry unavailable — no model state inferred.','warning'));
+ }
+}
 async function jarvisControlPage(root){
  // UX-FIX-06: conversational JARVIS first; control/lifecycle secondary under details.
  pageHeader(root,'JARVIS','Konverzácia s evidenciou · nič sa nevykoná bez politiky.');

@@ -156,7 +156,13 @@ class JiGeneratedRuntimeAcceptance(unittest.TestCase):
             self.assertIn(f"if self.path.split('?',1)[0]=='{route}':", patched)
         self.assertIn("if self.path=='/cascade-protection':", patched)
 
-    def test_03_starlink_failover_advisory_on_flatten(self):
+    def test_03_generated_runtime_contains_registry_metrics_and_transport_selection(self):
+        self.assertIn("model_registry_metrics", self.block)
+        self.assertIn("select_model_for_capability", self.block)
+        self.assertIn("model_registry_selection_allowed", self.block)
+        self.assertIn("payload = json.dumps({'model': model", (ROOT / "resolver" / "runtime.py").read_text(encoding="utf-8"))
+
+    def test_04_starlink_failover_advisory_on_flatten(self):
         brief = self.ns["homepage_daily_brief"](
             incidents=[],
             wan=[{"name": "starlink", "ok": False}, {"name": "teltonika", "ok": True}],

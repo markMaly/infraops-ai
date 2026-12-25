@@ -34,6 +34,18 @@ class RuntimeTransportTests(unittest.TestCase):
         return io.BytesIO(json.dumps(data).encode())
     def local_choice(self,text):
         return {"choices":[{"finish_reason":"stop","message":{"content":text}}]}
+    def test_accepted_registry_model_reaches_actual_local_request(self):
+        digest="a" * 64
+        with patch.dict(self.env, {
+            "select_model_for_capability": lambda _db, _capability: {"model": "replacement"},
+            "model_registry_selection_allowed": lambda _db, model: model == "replacement",
+        }):
+            self.settings["ai_mode"]="local_only"
+            self.opener.open.return_value=self.response(self.local_choice("Registry-selected local evidence."))
+            self.ai(self.case,"analysis","private","session")
+            payload=json.loads(self.opener.open.call_args.args[0].data)
+            self.assertEqual(payload["model"],"replacement")
+
     def test_local_only_no_cloud_or_budget(self):
         self.settings["ai_mode"]="local_only"
         self.opener.open.return_value=self.response(self.local_choice("Local evidence indicates service failure."))
