@@ -105,6 +105,21 @@ class ProductionUiUxTests(unittest.TestCase):
         self.assertIn("/auth/session", UI)
         self.assertNotIn("if(publicPath)token=''", UI)
 
+    def test_adaptive_model_admin_controls_use_authenticated_registry_contract(self):
+        for marker in (
+            "modelRegistrySettings",
+            "Refresh catalog evidence",
+            "Select eligible model",
+            "action:'lifecycle'",
+            "operator_enabled",
+            "operator_disabled",
+            "operator_retired",
+            "Promotion, rollback, benchmark execution, budget changes",
+            "request('/model-registry'",
+        ):
+            self.assertIn(marker, MODULES_JS)
+        self.assertIn("X-Jarvis-CSRF", UI)
+
     def test_modules_are_source_of_overhaul(self):
         self.assertIn("SIDEBAR_NAV", MODULES_JS)
         self.assertIn("device-card", MODULES_CSS)

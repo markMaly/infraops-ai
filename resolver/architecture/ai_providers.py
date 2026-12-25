@@ -22,8 +22,55 @@ WOL_IDLE_SLA_SECONDS = 1800
 DEFAULT_AI_ADVISORY_DEADLINE_SECONDS = 1800
 
 LOCAL_PROVIDER_KINDS = frozenset({"openai_compat", "ollama", "vllm", "null", "deterministic"})
-CLOUD_PROVIDER_KINDS = frozenset({"openai", "null", "deterministic"})
+CLOUD_PROVIDER_KINDS = frozenset({"openai", "anthropic", "gemini", "null", "deterministic"})
 ALL_PROVIDER_KINDS = frozenset(LOCAL_PROVIDER_KINDS | CLOUD_PROVIDER_KINDS)
+
+
+@dataclass(frozen=True)
+class ProviderResponse:
+    """Normalized provider result; transport code supplies the raw response."""
+
+    text: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    model: str = ""
+    request_id: str = ""
+
+
+def normalize_provider_response(payload: dict[str, Any], *, provider: str) -> ProviderResponse:
+    """Normalize documented response usage fields without inventing missing data."""
+    if not isinstance(payload, dict):
+        raise ValueError("provider_response_must_be_object")
+    usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+    input_tokens = usage.get("prompt_tokens", usage.get("input_tokens", 0))
+    output_tokens = usage.get("completion_tokens", usage.get("output_tokens", 0))
+    if not isinstance(input_tokens, int) or input_tokens < 0 or not isinstance(output_tokens, int) or output_tokens < 0:
+        raise ValueError("provider_usage_invalid")
+    text = payload.get("output_text") or payload.get("text")
+    if not text and isinstance(payload.get("content"), list):
+        text = "".join(str(item.get("text", "")) for item in payload["content"] if isinstance(item, dict))
+    if not isinstance(text, str):
+        raise ValueError(f"{provider}_response_text_unavailable")
+    return ProviderResponse(
+        text=text,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        model=str(payload.get("model") or ""),
+        request_id=str(payload.get("id") or payload.get("request_id") or ""),
+    )
+
+
+def classify_provider_error(status: int | None, *, retry_after: str | None = None) -> dict[str, Any]:
+    """Classify transport failures for bounded retry/fallback decisions."""
+    if status == 429:
+        return {"kind": "rate_limited", "retryable": True, "retry_after": retry_after}
+    if status is not None and status >= 500:
+        return {"kind": "provider_unavailable", "retryable": True, "retry_after": retry_after}
+    if status in (401, 403):
+        return {"kind": "provider_not_authorized", "retryable": False, "retry_after": None}
+    if status is not None and 400 <= status < 500:
+        return {"kind": "provider_request_rejected", "retryable": False, "retry_after": None}
+    return {"kind": "provider_transport_error", "retryable": True, "retry_after": retry_after}
 
 
 @dataclass(frozen=True)
@@ -152,6 +199,20 @@ class OpenAICloudProvider(CloudInferenceProvider):
     transport_kind = "openai_responses"
 
 
+class AnthropicCloudProvider(CloudInferenceProvider):
+    """Anthropic Messages API profile; disabled until explicitly configured."""
+
+    provider_kind = "anthropic"
+    transport_kind = "anthropic_messages"
+
+
+class GeminiCloudProvider(CloudInferenceProvider):
+    """Google Gemini generateContent profile; disabled until explicitly configured."""
+
+    provider_kind = "gemini"
+    transport_kind = "gemini_generate_content"
+
+
 @dataclass(frozen=True)
 class TransportCallableProvider:
     """Thin adapter: resolver_ai local()/cloud() must accept the sanitized prompt (BUG-FR-021)."""
@@ -218,6 +279,8 @@ def build_cloud_provider(kind: str | None = None) -> AiInferenceProvider:
     normalized = normalize_cloud_provider(kind)
     mapping = {
         "openai": OpenAICloudProvider,
+        "anthropic": AnthropicCloudProvider,
+        "gemini": GeminiCloudProvider,
         "null": NullAiProvider,
         "deterministic": DeterministicAiProvider,
     }
@@ -257,6 +320,8 @@ def provider_matrix() -> dict[str, Any]:
         "transports": {
             "openai_compat": "INFRAOPS_LOCAL_AI_URL + /chat/completions (ollama/vllm/compat)",
             "openai": "https://api.openai.com/v1/responses",
+            "anthropic": "https://api.anthropic.com/v1/messages",
+            "gemini": "generativelanguage.googleapis.com/v1beta/models/*:generateContent",
             "null": "deterministic Mode 1 — no LLM transport",
             "deterministic": "alias of null",
         },
