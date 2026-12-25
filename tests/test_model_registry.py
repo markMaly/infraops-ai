@@ -86,11 +86,15 @@ class ModelRegistryTests(unittest.TestCase):
             def discover(self):
                 return [{"provider":"ollama-main","kind":"ollama","backend":"local","endpoint":"https://ai.example","capabilities":["diagnosis"]}]
 
-        discovered=discover_providers(self.db,Discovery(),now=10)
+        now=time.time()
+        discovered=discover_providers(self.db,Discovery(),now=now)
         self.assertEqual(discovered["providers"],1)
         register_local_model(self.db,"diagnoser",self.digest,capabilities=["diagnosis"],priority=5)
         self.assertEqual(select_model_for_capability(self.db,"diagnosis")["fallback"],"deterministic")
-        transition_model(self.db,"diagnoser","validated",now=11)
+        transition_model(self.db,"diagnoser","validated",now=now)
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE ai_model_acceptance(model TEXT PRIMARY KEY, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL)")
+            db.execute("INSERT INTO ai_model_acceptance VALUES ('diagnoser',?,?,?)",(self.digest,"b"*64,now))
         selected=select_model_for_capability(self.db,"diagnosis",backend="local")
         self.assertEqual(selected["model"],"diagnoser")
         self.assertEqual(local_model_registry_snapshot(self.db)["feature"],"JI-12.1")
@@ -118,7 +122,7 @@ class ModelRegistryTests(unittest.TestCase):
         self.assertIsNone(eligible_model_for_inference(self.db,"replacement","diagnosis","local",now=now+8*86400))
         transition_model(self.db,"replacement","retired",now=now+1)
         self.assertIsNone(eligible_model_for_inference(self.db,"replacement","diagnosis","local",now=now+1))
-        self.assertIsNone(eligible_replacement_for_inference(self.db,"diagnosis","local",configured="replacement",now=101))
+        self.assertIsNone(eligible_replacement_for_inference(self.db,"diagnosis","local",configured="replacement",now=now+1))
         with sqlite3.connect(self.db) as db:
             db.execute("UPDATE ai_model_registry SET artifact_sha256=? WHERE model='replacement'",("c"*64,))
         self.assertIsNone(eligible_model_for_inference(self.db,"replacement","diagnosis","local",now=101))

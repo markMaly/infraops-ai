@@ -113,9 +113,10 @@ def select_model_for_capability(database, capability, *, backend=None):
             query += " AND EXISTS (SELECT 1 FROM ai_provider_registry p WHERE p.backend=? AND p.state='active')"
             args.append(backend)
         rows=db.execute(query+" ORDER BY c.priority DESC,r.registered ASC,r.model ASC",args).fetchall()
-    if not rows:
-        return {"model": None,"capability": capability,"fallback": "deterministic","authority":"none"}
-    return {"model": rows[0][0],"artifact_sha256": rows[0][1],"capability": capability,"fallback": None,"authority":"none"}
+    for candidate,digest,_priority in rows:
+        if eligible_model_for_inference(database,candidate,capability,backend or "local"):
+            return {"model": candidate,"artifact_sha256": digest,"capability": capability,"fallback": None,"authority":"none"}
+    return {"model": None,"capability": capability,"fallback": "deterministic","authority":"none"}
 
 
 def eligible_model_for_inference(database, model, capability, backend, *, now=None):
