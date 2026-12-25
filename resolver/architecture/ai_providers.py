@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 
@@ -261,6 +262,46 @@ def normalize_cloud_provider(kind: str | None) -> str:
     if value not in CLOUD_PROVIDER_KINDS:
         raise ValueError(f"unsupported_cloud_ai_provider:{value}")
     return value
+
+
+@dataclass(frozen=True)
+class ResolvedProviderConfig:
+    backend: str
+    provider: str
+    endpoint: str
+    model: str
+    credential: str = ""
+
+    @property
+    def transport_enabled(self) -> bool:
+        return self.provider not in ("null", "deterministic")
+
+
+def resolve_provider_config(backend: str, *, kind: str | None = None, model: str = "", endpoint: str | None = None) -> ResolvedProviderConfig:
+    if backend not in ("local", "cloud"):
+        raise ValueError(f"unsupported_ai_backend:{backend}")
+    provider = normalize_local_provider(kind) if backend == "local" else normalize_cloud_provider(kind)
+    env_prefix = "INFRAOPS_AI_LOCAL" if backend == "local" else "INFRAOPS_AI_CLOUD"
+    resolved_endpoint = endpoint if endpoint is not None else os.environ.get(f"{env_prefix}_URL", "")
+    credential = ""
+    if backend == "cloud" and provider not in ("null", "deterministic"):
+        env_name = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "gemini": "GEMINI_API_KEY"}[provider]
+        credential = os.environ.get(env_name, "").strip()
+        secret_path = os.environ.get(f"{env_prefix}_SECRET_FILE", f"/run/secrets/{provider}").strip()
+        if not credential and secret_path:
+            try:
+                credential = Path(secret_path).read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeError):
+                credential = ""
+    if backend == "cloud" and provider == "openai" and not resolved_endpoint:
+        resolved_endpoint = "https://api.openai.com/v1/responses"
+    if backend == "cloud" and provider == "anthropic" and not resolved_endpoint:
+        resolved_endpoint = "https://api.anthropic.com/v1/messages"
+    if backend == "cloud" and provider == "gemini" and not resolved_endpoint:
+        resolved_endpoint = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent".format(model=model)
+    if backend == "local" and not resolved_endpoint:
+        resolved_endpoint = "http://127.0.0.1:11434" if provider == "ollama" else ""
+    return ResolvedProviderConfig(backend, provider, resolved_endpoint, model, credential)
 
 
 def build_local_provider(kind: str | None = None) -> AiInferenceProvider:
