@@ -84,5 +84,6 @@
       "fieldConfig": {"defaults": {"unit": "ms"}, "overrides": []},
       "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}
     }
+    ,{"id":5,"title":"JI-12.1 usage and catalog freshness","type":"timeseries","datasource":{"type":"prometheus","uid":"${DS_PROMETHEUS}"},"gridPos":{"x":0,"y":24,"w":24,"h":8},"targets":[{"refId":"A","expr":"infraops_ai_model_usage_total","legendFormat":"{{model}} {{backend}} {{result}}"},{"refId":"B","expr":"infraops_ai_model_latency_ms","legendFormat":"latency {{model}} {{backend}}"},{"refId":"C","expr":"infraops_ai_model_registry_catalog_freshness_seconds","legendFormat":"catalog freshness"}],"fieldConfig":{"defaults":{"unit":"short"},"overrides":[]},"options":{"legend":{"displayMode":"list","placement":"bottom"}}}
   ]
 }

@@ -560,20 +560,21 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 	settings = resolver_settings()
 	mode = settings.get('ai_mode', 'local_first')
 	endpoint = os.environ.get('INFRAOPS_LOCAL_AI_URL', '')
-	model = settings.get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL', '')
-	# JI-12.1 selects an accepted model before the actual local provider request.
+	configured_model = settings.get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL', '')
+	configured_cloud_model = settings[stage+'_model']
+	capability = {'analysis': 'diagnosis', 'resolution': 'planning', 'verification': 'verification'}.get(stage, 'diagnosis')
+	model = ''
+	cloud_model = ''
 	try:
-		selection_fn = globals().get('select_model_for_capability')
-		allowed_fn = globals().get('model_registry_selection_allowed')
-		if not callable(selection_fn) or not callable(allowed_fn):
-			from resolver.model_registry import model_registry_selection_allowed as allowed_fn, select_model_for_capability as selection_fn
-		capability = {'analysis': 'diagnosis', 'resolution': 'planning', 'verification': 'verification'}.get(stage, 'diagnosis')
-		candidate = selection_fn(DB, capability).get('model')
-		if candidate and allowed_fn(DB, candidate):
-			model = candidate
+		replacement_fn = globals().get('eligible_replacement_for_inference')
+		if not callable(replacement_fn):
+			from resolver.model_registry import eligible_replacement_for_inference as replacement_fn
+		model = replacement_fn(DB, capability, 'local', configured=configured_model) or ''
+		cloud_model = replacement_fn(DB, capability, 'cloud', configured=configured_cloud_model) or ''
 	except Exception:
-		pass
-	cloud_model = settings[stage+'_model']
+		# Registry failure is fail-closed: never reuse an unverified or retired tag.
+		model = ''
+		cloud_model = ''
 	if mode not in ('local_first', 'local_only', 'cloud_first', 'cloud_only', 'hybrid', 'offline'):
 		raise ValueError('Invalid AI routing mode')
 	# Offline: deterministic Mode 1 only — no LLM assist transport.

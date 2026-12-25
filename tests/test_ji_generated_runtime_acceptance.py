@@ -158,6 +158,8 @@ class JiGeneratedRuntimeAcceptance(unittest.TestCase):
 
     def test_03_generated_runtime_contains_registry_metrics_and_transport_selection(self):
         self.assertIn("model_registry_metrics", self.block)
+        self.assertIn("eligible_model_for_inference", self.block)
+        self.assertIn("eligible_replacement_for_inference", self.block)
         self.assertIn("select_model_for_capability", self.block)
         self.assertIn("model_registry_selection_allowed", self.block)
         self.assertIn("payload = json.dumps({'model': model", (ROOT / "resolver" / "runtime.py").read_text(encoding="utf-8"))

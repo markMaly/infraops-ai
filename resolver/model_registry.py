@@ -118,6 +118,43 @@ def select_model_for_capability(database, capability, *, backend=None):
     return {"model": rows[0][0],"artifact_sha256": rows[0][1],"capability": capability,"fallback": None,"authority":"none"}
 
 
+def eligible_model_for_inference(database, model, capability, backend, *, now=None):
+    """Return a model only when acceptance, lifecycle, capability and provider evidence are fresh."""
+    if capability not in MODEL_CAPABILITIES or backend not in ("local", "cloud"):
+        return None
+    observed = time.time() if now is None else float(now)
+    with closing(sqlite3.connect(database)) as db:
+        model_registry_schema(db)
+        row = db.execute("""SELECT r.registered,r.state,a.accepted,p.state,p.observed
+            FROM ai_model_registry r
+            JOIN ai_model_acceptance a ON a.model=r.model AND a.artifact_sha256=r.artifact_sha256
+            JOIN ai_model_capabilities c ON c.model=r.model AND c.capability=?
+            JOIN ai_provider_registry p ON p.backend=?
+            WHERE r.model=?""", (capability, backend, model)).fetchone()
+    if not row or row[1] not in ("validated", "active") or row[3] != "active":
+        return None
+    if not (row[0] <= row[2] <= observed and row[2] >= observed - 7 * 86400 and row[4] >= observed - 7 * 86400):
+        return None
+    return model
+
+
+def eligible_replacement_for_inference(database, capability, backend, *, configured=None, now=None):
+    """Choose the first fully eligible replacement, never the configured tag alone."""
+    if capability not in MODEL_CAPABILITIES or backend not in ("local", "cloud"):
+        return None
+    with closing(sqlite3.connect(database)) as db:
+        model_registry_schema(db)
+        rows=db.execute("""SELECT r.model FROM ai_model_registry r
+            JOIN ai_model_capabilities c ON c.model=r.model AND c.capability=?
+            JOIN ai_provider_registry p ON p.backend=? AND p.state='active'
+            WHERE r.state IN ('validated','active')
+            ORDER BY c.priority DESC,r.registered ASC,r.model ASC""",(capability,backend)).fetchall()
+    for (candidate,) in rows:
+        if eligible_model_for_inference(database,candidate,capability,backend,now=now):
+            return candidate
+    return None
+
+
 def model_management_snapshot(database):
     with closing(sqlite3.connect(database)) as db:
         model_registry_schema(db)
@@ -135,6 +172,18 @@ def model_registry_metrics(database):
     lines=[f'infraops_ai_model_registry_models{{state="{state}"}} {count}' for state,count in sorted(states.items())]
     for provider in snapshot["providers"]:
         lines.append(f'infraops_ai_model_registry_provider_up{{provider="{provider["provider"]}",backend="{provider["backend"]}"}} {1 if provider["state"] == "active" else 0}')
+    with closing(sqlite3.connect(database)) as db:
+        tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "ai_attempts" in tables:
+            for model,backend,result,count in db.execute("SELECT model,backend,result,COUNT(*) FROM ai_attempts WHERE observed>=? GROUP BY model,backend,result",(time.time()-30*86400,)):
+                safe_model=str(model).replace('"','')
+                lines.append(f'infraops_ai_model_usage_total{{model="{safe_model}",backend="{backend}",result="{result}"}} {count}')
+            for model,backend,latency in db.execute("SELECT model,backend,AVG(latency_ms) FROM ai_attempts WHERE observed>=? GROUP BY model,backend",(time.time()-30*86400,)):
+                safe_model=str(model).replace('"','')
+                lines.append(f'infraops_ai_model_latency_ms{{model="{safe_model}",backend="{backend}"}} {float(latency):.3f}')
+        if snapshot["models"]:
+            newest=max(float(row["registered"]) for row in snapshot["models"])
+            lines.append(f"infraops_ai_model_registry_catalog_freshness_seconds {max(0.0,time.time()-newest):.3f}")
     return "\n".join(lines)+("\n" if lines else "")
 
 
@@ -230,14 +279,30 @@ def model_registry_request(database,body):
     raise ValueError("Invalid model registry action")
 
 
-def model_registry_selection_allowed(db,model):
-    """Prevent normal settings from bypassing an opted-in managed registry."""
+def model_registry_selection_allowed(db,model,*,capability=None,backend=None,now=None,max_age=7*86400):
+    """Allow inference only for a fresh, accepted, lifecycle-eligible model."""
     model_registry_schema(db)
-    if not model:
+    if not valid_model_name(model):
         return False
-    return bool(db.execute("""SELECT 1 FROM ai_model_registry r
+    observed=time.time() if now is None else float(now)
+    query="""SELECT r.artifact_sha256,r.registered,r.state,a.accepted,p.backend,p.state,p.observed
+        FROM ai_model_registry r
         JOIN ai_model_acceptance a ON a.model=r.model AND a.artifact_sha256=r.artifact_sha256
-        WHERE r.model=? AND r.state='validated'""",(model,)).fetchone())
+        LEFT JOIN ai_model_capabilities c ON c.model=r.model
+        LEFT JOIN ai_provider_registry p ON p.backend=? AND p.state='active'
+        WHERE r.model=? AND r.state IN ('validated','active')
+          AND a.accepted BETWEEN r.registered AND ?
+          AND a.accepted >= ?"""
+    args=[backend,model,observed,observed-max_age]
+    if capability:
+        query += " AND c.capability=?"
+        args.append(capability)
+    row=db.execute(query,args).fetchone()
+    if not row:
+        return False
+    if backend:
+        return row[4]==backend and row[5]=='active' and row[6] is not None and float(row[6]) >= observed-max_age
+    return True
 
 
 def local_model_artifact_digest(endpoint,model,opener=None):
