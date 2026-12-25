@@ -143,6 +143,15 @@ jobs:
         with:
           name: resolver-coverage
           path: coverage.xml
+      - name: Collect sanitized Resolver diagnostics
+        if: always()
+        run: python3 scripts/collect_acceptance_diagnostics.py --job resolver-tests --output resolver-acceptance-diagnostics.json
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: resolver-acceptance-diagnostics
+          path: resolver-acceptance-diagnostics.json
+          if-no-files-found: error
 
   # JARVIS 3.0 Phase 3 — Digital Twin hermetic gate (skip ≠ pass).
   phase3-digital-twin:
@@ -227,6 +236,15 @@ jobs:
               "auth=" + auth_bind["build_inputs"]["app_py_sha256"][:12],
           )
           PY
+      - name: Collect sanitized phase3 diagnostics
+        if: always()
+        run: python3 scripts/collect_acceptance_diagnostics.py --job phase3-digital-twin --output phase3-acceptance-diagnostics.json
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: phase3-acceptance-diagnostics
+          path: phase3-acceptance-diagnostics.json
+          if-no-files-found: error
 
   v237-artifact-acceptance:
     # PR12-AUD-006: mandatory generated artifact job — must not silently skip.
@@ -259,6 +277,15 @@ jobs:
             tests.test_v237_artifact_ast_runtime \
             tests.test_upgrade_v237_write_path \
             -v
+      - name: Collect sanitized v237 diagnostics
+        if: always()
+        run: python3 scripts/collect_acceptance_diagnostics.py --job v237-artifact-acceptance --output v237-acceptance-diagnostics.json
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: v237-acceptance-diagnostics
+          path: v237-acceptance-diagnostics.json
+          if-no-files-found: error
 
   v237-generated-runtime-recovery:
     # PR21-AUD-007: mandatory full-runtime worker recovery — generated app.py +
@@ -895,6 +922,9 @@ jobs:
           assert r['checks']['tested_image_archive']['ok'] is True
           print('v2381_fix115_117_evidence_ok')
           PY
+      - name: Collect sanitized v2381 diagnostics
+        if: always()
+        run: python3 scripts/collect_acceptance_diagnostics.py --job v2381-remount-image --output v2381-acceptance-diagnostics.json
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:

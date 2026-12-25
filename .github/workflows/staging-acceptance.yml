@@ -277,6 +277,9 @@ jobs:
               raise SystemExit("fail_marked_successful")
           print("aud-r5-03-diagnostics-ok", ev.get("status"), ev.get("failed_stage"), ev.get("ci_stage_bucket"))
           PY
+      - name: Collect sanitized staging diagnostics
+        if: always()
+        run: python3 scripts/collect_acceptance_diagnostics.py --job staging-acceptance --output staging-acceptance-diagnostics.json
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
@@ -290,6 +293,7 @@ jobs:
             security-evidence/trivy-v2381-hotfix-image.json
             security-evidence/v2381-hotfix-release-attestation.json
             security-evidence/v2381-hotfix-release-attestation.json.sha256
+            staging-acceptance-diagnostics.json
           if-no-files-found: error
 
   staging:
