@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 
@@ -22,8 +23,55 @@ WOL_IDLE_SLA_SECONDS = 1800
 DEFAULT_AI_ADVISORY_DEADLINE_SECONDS = 1800
 
 LOCAL_PROVIDER_KINDS = frozenset({"openai_compat", "ollama", "vllm", "null", "deterministic"})
-CLOUD_PROVIDER_KINDS = frozenset({"openai", "null", "deterministic"})
+CLOUD_PROVIDER_KINDS = frozenset({"openai", "anthropic", "gemini", "null", "deterministic"})
 ALL_PROVIDER_KINDS = frozenset(LOCAL_PROVIDER_KINDS | CLOUD_PROVIDER_KINDS)
+
+
+@dataclass(frozen=True)
+class ProviderResponse:
+    """Normalized provider result; transport code supplies the raw response."""
+
+    text: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    model: str = ""
+    request_id: str = ""
+
+
+def normalize_provider_response(payload: dict[str, Any], *, provider: str) -> ProviderResponse:
+    """Normalize documented response usage fields without inventing missing data."""
+    if not isinstance(payload, dict):
+        raise ValueError("provider_response_must_be_object")
+    usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+    input_tokens = usage.get("prompt_tokens", usage.get("input_tokens", 0))
+    output_tokens = usage.get("completion_tokens", usage.get("output_tokens", 0))
+    if not isinstance(input_tokens, int) or input_tokens < 0 or not isinstance(output_tokens, int) or output_tokens < 0:
+        raise ValueError("provider_usage_invalid")
+    text = payload.get("output_text") or payload.get("text")
+    if not text and isinstance(payload.get("content"), list):
+        text = "".join(str(item.get("text", "")) for item in payload["content"] if isinstance(item, dict))
+    if not isinstance(text, str):
+        raise ValueError(f"{provider}_response_text_unavailable")
+    return ProviderResponse(
+        text=text,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        model=str(payload.get("model") or ""),
+        request_id=str(payload.get("id") or payload.get("request_id") or ""),
+    )
+
+
+def classify_provider_error(status: int | None, *, retry_after: str | None = None) -> dict[str, Any]:
+    """Classify transport failures for bounded retry/fallback decisions."""
+    if status == 429:
+        return {"kind": "rate_limited", "retryable": True, "retry_after": retry_after}
+    if status is not None and status >= 500:
+        return {"kind": "provider_unavailable", "retryable": True, "retry_after": retry_after}
+    if status in (401, 403):
+        return {"kind": "provider_not_authorized", "retryable": False, "retry_after": None}
+    if status is not None and 400 <= status < 500:
+        return {"kind": "provider_request_rejected", "retryable": False, "retry_after": None}
+    return {"kind": "provider_transport_error", "retryable": True, "retry_after": retry_after}
 
 
 @dataclass(frozen=True)
@@ -152,6 +200,20 @@ class OpenAICloudProvider(CloudInferenceProvider):
     transport_kind = "openai_responses"
 
 
+class AnthropicCloudProvider(CloudInferenceProvider):
+    """Anthropic Messages API profile; disabled until explicitly configured."""
+
+    provider_kind = "anthropic"
+    transport_kind = "anthropic_messages"
+
+
+class GeminiCloudProvider(CloudInferenceProvider):
+    """Google Gemini generateContent profile; disabled until explicitly configured."""
+
+    provider_kind = "gemini"
+    transport_kind = "gemini_generate_content"
+
+
 @dataclass(frozen=True)
 class TransportCallableProvider:
     """Thin adapter: resolver_ai local()/cloud() must accept the sanitized prompt (BUG-FR-021)."""
@@ -167,6 +229,27 @@ class TransportCallableProvider:
         return self.call(prompt)
 
 
+class ProviderDiscoveryPort(ABC):
+    """Read-only provider inventory port used by the JI-12.1 registry."""
+
+    @abstractmethod
+    def discover(self) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class CallableProviderDiscoveryAdapter(ProviderDiscoveryPort):
+    """Explicit adapter; discovery cannot download models or authorize changes."""
+
+    reader: Callable[[], list[dict[str, Any]]]
+
+    def discover(self) -> list[dict[str, Any]]:
+        rows = self.reader()
+        if not isinstance(rows, list):
+            raise ValueError("provider_discovery_must_return_list")
+        return rows
+
+
 def normalize_local_provider(kind: str | None) -> str:
     value = (kind or os.environ.get("INFRAOPS_AI_LOCAL_PROVIDER") or "openai_compat").strip().lower()
     if value not in LOCAL_PROVIDER_KINDS:
@@ -179,6 +262,46 @@ def normalize_cloud_provider(kind: str | None) -> str:
     if value not in CLOUD_PROVIDER_KINDS:
         raise ValueError(f"unsupported_cloud_ai_provider:{value}")
     return value
+
+
+@dataclass(frozen=True)
+class ResolvedProviderConfig:
+    backend: str
+    provider: str
+    endpoint: str
+    model: str
+    credential: str = ""
+
+    @property
+    def transport_enabled(self) -> bool:
+        return self.provider not in ("null", "deterministic")
+
+
+def resolve_provider_config(backend: str, *, kind: str | None = None, model: str = "", endpoint: str | None = None) -> ResolvedProviderConfig:
+    if backend not in ("local", "cloud"):
+        raise ValueError(f"unsupported_ai_backend:{backend}")
+    provider = normalize_local_provider(kind) if backend == "local" else normalize_cloud_provider(kind)
+    env_prefix = "INFRAOPS_AI_LOCAL" if backend == "local" else "INFRAOPS_AI_CLOUD"
+    resolved_endpoint = endpoint if endpoint is not None else os.environ.get(f"{env_prefix}_URL", "")
+    credential = ""
+    if backend == "cloud" and provider not in ("null", "deterministic"):
+        env_name = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "gemini": "GEMINI_API_KEY"}[provider]
+        credential = os.environ.get(env_name, "").strip()
+        secret_path = os.environ.get(f"{env_prefix}_SECRET_FILE", f"/run/secrets/{provider}").strip()
+        if not credential and secret_path:
+            try:
+                credential = Path(secret_path).read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeError):
+                credential = ""
+    if backend == "cloud" and provider == "openai" and not resolved_endpoint:
+        resolved_endpoint = "https://api.openai.com/v1/responses"
+    if backend == "cloud" and provider == "anthropic" and not resolved_endpoint:
+        resolved_endpoint = "https://api.anthropic.com/v1/messages"
+    if backend == "cloud" and provider == "gemini" and not resolved_endpoint:
+        resolved_endpoint = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent".format(model=model)
+    if backend == "local" and not resolved_endpoint:
+        resolved_endpoint = "http://127.0.0.1:11434" if provider == "ollama" else ""
+    return ResolvedProviderConfig(backend, provider, resolved_endpoint, model, credential)
 
 
 def build_local_provider(kind: str | None = None) -> AiInferenceProvider:
@@ -197,6 +320,8 @@ def build_cloud_provider(kind: str | None = None) -> AiInferenceProvider:
     normalized = normalize_cloud_provider(kind)
     mapping = {
         "openai": OpenAICloudProvider,
+        "anthropic": AnthropicCloudProvider,
+        "gemini": GeminiCloudProvider,
         "null": NullAiProvider,
         "deterministic": DeterministicAiProvider,
     }
@@ -236,6 +361,8 @@ def provider_matrix() -> dict[str, Any]:
         "transports": {
             "openai_compat": "INFRAOPS_LOCAL_AI_URL + /chat/completions (ollama/vllm/compat)",
             "openai": "https://api.openai.com/v1/responses",
+            "anthropic": "https://api.anthropic.com/v1/messages",
+            "gemini": "generativelanguage.googleapis.com/v1beta/models/*:generateContent",
             "null": "deterministic Mode 1 — no LLM transport",
             "deterministic": "alias of null",
         },

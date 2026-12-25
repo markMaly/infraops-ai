@@ -49,6 +49,8 @@ _JI_SYMBOLS = (
     "unified_infrastructure_context",
     "homepage_daily_brief",
     "hybrid_ai_optimization",
+    "local_model_registry_snapshot",
+    "model_registry_request",
     "cascade_protection_precheck",
     "wan_policy_brief",
     "build_incident_evidence_packs",
@@ -60,6 +62,7 @@ _JI_ROUTES = (
     "/unified-infrastructure-context",
     "/daily-briefing",
     "/hybrid-ai-optimization",
+    "/model-registry",
     "/cascade-protection",
     "/wan-policy-brief",
     "/incident-evidence-packs",
@@ -146,13 +149,22 @@ class JiGeneratedRuntimeAcceptance(unittest.TestCase):
             "/unified-infrastructure-context",
             "/daily-briefing",
             "/hybrid-ai-optimization",
+            "/model-registry",
             "/cascade-protection",
             "/wan-policy-brief",
         ):
             self.assertIn(f"if self.path.split('?',1)[0]=='{route}':", patched)
         self.assertIn("if self.path=='/cascade-protection':", patched)
 
-    def test_03_starlink_failover_advisory_on_flatten(self):
+    def test_03_generated_runtime_contains_registry_metrics_and_transport_selection(self):
+        self.assertIn("model_registry_metrics", self.block)
+        self.assertIn("model_registry", self.block)
+        runtime_source=(ROOT / "resolver" / "runtime.py").read_text(encoding="utf-8")
+        self.assertIn("eligible_model_for_inference", runtime_source)
+        self.assertIn("eligible_replacement_for_inference", runtime_source)
+        self.assertIn("payload = json.dumps({'model': model", runtime_source)
+
+    def test_04_starlink_failover_advisory_on_flatten(self):
         brief = self.ns["homepage_daily_brief"](
             incidents=[],
             wan=[{"name": "starlink", "ok": False}, {"name": "teltonika", "ok": True}],

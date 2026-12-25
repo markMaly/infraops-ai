@@ -393,7 +393,18 @@ def build_ready_snapshot(
         "topology_priority_p1": 0,
         "topology_priority_unknown": 0,
         "topology_aware_scheduler": True,
+        "model_registry_metrics": _model_registry_metrics(db_path, trusted_database),
     }
+
+
+def _model_registry_metrics(database, trusted_database):
+    if not trusted_database or not database or not Path(database).is_file():
+        return ""
+    try:
+        from .model_registry import model_registry_metrics
+        return model_registry_metrics(str(database))
+    except Exception:
+        return ""
 
 
 def render_prometheus_metrics(snapshot: dict) -> str:
@@ -478,4 +489,7 @@ def render_prometheus_metrics(snapshot: dict) -> str:
             help_text="Worker error count.",
             labels={"worker": worker},
         )
+    registry_lines = snapshot.get("model_registry_metrics")
+    if isinstance(registry_lines, str) and registry_lines.strip():
+        lines.extend(registry_lines.rstrip("\n").splitlines())
     return "\n".join(lines) + "\n"

@@ -387,6 +387,13 @@ V238_INTELLIGENT_GET = '''
                 return self.respond(200,json.dumps(hybrid_ai_engine_snapshot(mode=(resolver_settings().get('ai_mode') if 'resolver_settings' in globals() else None),database=DB),default=str))
             except Exception:
                 return self.respond(503,json.dumps({'error':'hybrid_ai_unavailable','authority':'none'}))
+        if self.path.split('?',1)[0]=='/model-registry':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required','authority':'none'}))
+            try:
+                return self.respond(200,json.dumps(local_model_registry_snapshot(DB),default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'model_registry_unavailable','feature':'JI-12.1','authority':'none','production_go':False}))
         if self.path.split('?',1)[0]=='/intelligent-discovery':
             if not self.application_admin_authorized():
                 return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
@@ -618,6 +625,18 @@ V238_INTELLIGENT_GET = '''
 '''
 
 V238_INTELLIGENT_POST = '''
+        if self.path=='/model-registry':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required','authority':'none'}))
+            try:
+                if not isinstance(body,dict):
+                    return self.respond(400,json.dumps({'error':'body_required','feature':'JI-12.1','authority':'none'}))
+                result=model_registry_request(DB,body)
+                return self.respond(200,json.dumps(result,default=str))
+            except ValueError as exc:
+                return self.respond(400,json.dumps({'error':str(exc),'feature':'JI-12.1','authority':'none'}))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'model_registry_unavailable','feature':'JI-12.1','authority':'none','production_go':False}))
         if self.path=='/intelligent-discovery':
             if not self.application_admin_authorized():
                 return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
@@ -727,6 +746,10 @@ def _intelligent_infrastructure_modules() -> str:
         "network_collectors",
         "change_impact",
         "architecture/ai_providers",
+        "architecture/provider_transports",
+        "local_ai_benchmark",
+        "continuous_learning",
+        "model_registry",
         "adaptive_routing",
         "chat_extensions",
         "incident_retrieval",
@@ -787,7 +810,14 @@ def _intelligent_infrastructure_modules() -> str:
         "def migrate_v238_intelligent_infrastructure(database):\n"
         "    hybrid=ensure_hybrid_ai_schema(database)\n"
         "    discovery=ensure_discovery_schema(database)\n"
-        "    return {'hybrid_ai':hybrid,'discovery':discovery,'version':'2.38','authority':'none'}\n"
+        "    registry={'feature':'JI-12.1','available':False}\n"
+        "    if 'model_registry_schema' in globals():\n"
+        "        registry_db=__import__('sqlite3').connect(database)\n"
+        "        model_registry_schema(registry_db)\n"
+        "        registry_db.commit()\n"
+        "        registry_db.close()\n"
+        "        registry['available']=True\n"
+        "    return {'hybrid_ai':hybrid,'discovery':discovery,'model_registry':registry,'version':'2.38','authority':'none'}\n"
     )
     return "\n".join(parts)
 

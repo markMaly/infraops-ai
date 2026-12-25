@@ -247,6 +247,37 @@ class GithubOidcAndCiMatrixTests(unittest.TestCase):
             self.assertEqual(result, 1)
             self.assertFalse(json.loads(output.read_text())["unique_required_ci"])
 
+    def test_authoritative_run_selection_prefers_latest_run_not_latest_pass(self):
+        repo = {"id": 1481354243, "full_name": collect_ci_matrix.REPOSITORY}
+        def run(run_id, number, event, conclusion, updated, attempt=1):
+            return {
+                "id": run_id, "workflow_id": 440077529,
+                "path": ".github/workflows/resolver-tests.yml",
+                "head_sha": "a" * 40, "event": event,
+                "run_number": number, "run_attempt": attempt,
+                "updated_at": updated, "repository": repo, "head_repository": repo,
+                "conclusion": conclusion,
+            }
+
+        selected = collect_ci_matrix._authoritative_runs([
+            run(10, 100, "push", "success", "2026-12-24T01:00:00Z"),
+            run(11, 101, "pull_request", "failure", "2026-12-24T02:00:00Z"),
+        ], "a" * 40)
+        self.assertEqual(selected["resolver-tests"]["id"], 11)
+
+    def test_authoritative_run_selection_prefers_newer_rerun_attempt(self):
+        repo = {"id": 1481354243, "full_name": collect_ci_matrix.REPOSITORY}
+        base = {
+            "workflow_id": 440077529,
+            "path": ".github/workflows/resolver-tests.yml",
+            "head_sha": "a" * 40, "event": "push", "run_number": 100,
+            "repository": repo, "head_repository": repo,
+        }
+        first = {**base, "id": 10, "run_attempt": 1, "updated_at": "2026-12-24T01:00:00Z"}
+        rerun = {**base, "id": 10, "run_attempt": 2, "updated_at": "2026-12-24T02:00:00Z"}
+        selected = collect_ci_matrix._authoritative_runs([first, rerun], "a" * 40)
+        self.assertEqual(selected["resolver-tests"]["run_attempt"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

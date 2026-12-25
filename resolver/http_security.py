@@ -57,7 +57,8 @@ _PREMIUM_UX_PATH_PREFIXES = (
     "/api/premium-ux",
     "/premium-ux",
 )
-# Union of Phase 3 + Phase 10 prefix arms — keep both; do not replace either.
+_MODEL_MANAGEMENT_PATHS = frozenset({"/model-registry"})
+# Union of Phase 3 + Phase 10 + JI-12.1 admin arms — keep all; do not replace either.
 _ADMIN_PATH_PREFIXES = _TWIN_PATH_PREFIXES + _PREMIUM_UX_PATH_PREFIXES
 
 # Stable public error codes — never echo exception text to clients.
@@ -169,6 +170,8 @@ def api_rate_bucket_for_path(path: str, method: str = "GET") -> str:
         return "auth"
     if path0 in _AI_PATHS:
         return "ai"
+    if path0 in _MODEL_MANAGEMENT_PATHS:
+        return "admin"
     if path0 in _PUBLIC_PATHS or path0 == "/":
         return "public"
     if any(path0 == p or path0.startswith(p + "/") for p in _ADMIN_PATH_PREFIXES):

@@ -5,20 +5,40 @@ import re
 import sqlite3
 import time
 from contextlib import closing
+from typing import Any, Mapping, Protocol, Sequence
 from .local_ai_benchmark import BENCHMARK_CASES, BENCHMARK_VERSION
 from .continuous_learning import feedback_model_assessment
 
+LIFECYCLE_STATES = frozenset({"candidate", "validated", "active", "draining", "quarantined", "retired"})
+MODEL_CAPABILITIES = frozenset({"diagnosis", "planning", "verification", "structured_output", "tool_use"})
+
+
+class ProviderDiscoveryPort(Protocol):
+    """Explicit, read-only provider discovery boundary for JI-12.1."""
+
+    def discover(self) -> Sequence[Mapping[str, Any]]: ...
+
+
 def model_registry_schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS ai_model_registry (model TEXT PRIMARY KEY, artifact_sha256 TEXT NOT NULL, registered REAL NOT NULL, state TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS ai_model_provider_evidence (model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, provider TEXT NOT NULL, provider_kind TEXT NOT NULL, endpoint TEXT NOT NULL, discovered REAL NOT NULL, PRIMARY KEY(model, provider, endpoint), FOREIGN KEY(model) REFERENCES ai_model_registry(model))")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(ai_model_provider_evidence)")}
+    if columns and "provider" not in columns:
+        db.execute("ALTER TABLE ai_model_provider_evidence RENAME TO ai_model_provider_evidence_ambiguous")
+        db.execute("CREATE TABLE ai_model_provider_evidence (model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, provider TEXT NOT NULL, provider_kind TEXT NOT NULL, endpoint TEXT NOT NULL, discovered REAL NOT NULL, PRIMARY KEY(model, provider, endpoint), FOREIGN KEY(model) REFERENCES ai_model_registry(model))")
     db.execute("CREATE TABLE IF NOT EXISTS ai_model_switches (id INTEGER PRIMARY KEY, previous TEXT NOT NULL, selected TEXT NOT NULL, action TEXT NOT NULL, observed REAL NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS ai_model_acceptance (model TEXT PRIMARY KEY, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS ai_provider_registry (provider TEXT PRIMARY KEY, kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, state TEXT NOT NULL, capabilities_json TEXT NOT NULL, observed REAL NOT NULL, metadata_json TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS ai_model_capabilities (model TEXT NOT NULL, capability TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(model, capability), FOREIGN KEY(model) REFERENCES ai_model_registry(model))")
+    db.execute("CREATE TABLE IF NOT EXISTS ai_model_lifecycle (id INTEGER PRIMARY KEY, model TEXT NOT NULL, previous TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL, observed REAL NOT NULL)")
 
 def valid_model_name(model):
     return isinstance(model,str) and bool(re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}",model))
 
-def register_local_model(database,model,digest):
+def register_local_model(database,model,digest,*,capabilities=(),priority=0):
     if not valid_model_name(model) or not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):
         raise ValueError("Invalid model identity")
+    caps = _validate_capabilities(capabilities)
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("BEGIN IMMEDIATE")
         model_registry_schema(db)
@@ -26,7 +46,188 @@ def register_local_model(database,model,digest):
         if row and row[0]!=digest:
             raise ValueError("Model tag already bound; register an immutable new model name")
         db.execute("INSERT OR IGNORE INTO ai_model_registry VALUES (?,?,?,'candidate')",(model,digest,time.time()))
-    return {"model":model,"status":"registered","authority":"none"}
+        for capability in caps:
+            db.execute("INSERT INTO ai_model_capabilities(model,capability,priority) VALUES (?,?,?) ON CONFLICT(model,capability) DO UPDATE SET priority=excluded.priority",(model,capability,int(priority)))
+    return {"model":model,"status":"registered","capabilities":list(caps),"authority":"none"}
+
+
+def _validate_capabilities(capabilities):
+    if isinstance(capabilities, str) or capabilities is None:
+        capabilities = () if capabilities is None else (capabilities,)
+    values = tuple(sorted(set(capabilities)))
+    if any(not isinstance(value, str) or value not in MODEL_CAPABILITIES for value in values):
+        raise ValueError("Invalid model capability")
+    return values
+
+
+def discover_providers(database, discovery: ProviderDiscoveryPort, *, now=None):
+    if not hasattr(discovery, "discover") or not callable(discovery.discover):
+        raise ValueError("provider_discovery_port_required")
+    rows = discovery.discover()
+    if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes)):
+        raise ValueError("invalid_provider_discovery")
+    observed = time.time() if now is None else float(now)
+    normalized = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise ValueError("invalid_provider_identity")
+        provider = row.get("provider")
+        kind = row.get("kind")
+        backend = row.get("backend")
+        endpoint = row.get("endpoint", "")
+        capabilities = _validate_capabilities(row.get("capabilities", ()))
+        if not isinstance(provider, str) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", provider):
+            raise ValueError("invalid_provider_identity")
+        if not isinstance(kind, str) or not kind or not isinstance(backend, str) or backend not in ("local", "cloud") or not isinstance(endpoint, str):
+            raise ValueError("invalid_provider_identity")
+        normalized.append((provider,kind,backend,endpoint,capabilities,dict(row.get("metadata") or {})))
+    with closing(sqlite3.connect(database)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        model_registry_schema(db)
+        for provider,kind,backend,endpoint,capabilities,metadata in normalized:
+            db.execute("INSERT INTO ai_provider_registry(provider,kind,backend,endpoint,state,capabilities_json,observed,metadata_json) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(provider) DO UPDATE SET kind=excluded.kind,backend=excluded.backend,endpoint=excluded.endpoint,state='active',capabilities_json=excluded.capabilities_json,observed=excluded.observed,metadata_json=excluded.metadata_json",(provider,kind,backend,endpoint,"active",json.dumps(capabilities),observed,json.dumps(metadata,sort_keys=True)))
+            for model in metadata.get("models", ()) if isinstance(metadata.get("models", ()), (list, tuple)) else ():
+                if valid_model_name(model):
+                    db.execute("INSERT OR REPLACE INTO ai_model_provider_evidence(model,artifact_sha256,provider,provider_kind,endpoint,discovered) SELECT model,artifact_sha256,?,?,?,? FROM ai_model_registry WHERE model=?",(provider,kind,endpoint,observed,model))
+    return {"providers": len(normalized), "observed": observed, "authority": "none"}
+
+
+def transition_model(database, model, state, *, reason="operator", now=None):
+    if not valid_model_name(model) or state not in LIFECYCLE_STATES:
+        raise ValueError("invalid_model_lifecycle")
+    observed = time.time() if now is None else float(now)
+    with closing(sqlite3.connect(database)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        model_registry_schema(db)
+        row=db.execute("SELECT state FROM ai_model_registry WHERE model=?",(model,)).fetchone()
+        if not row:
+            raise ValueError("model_not_registered")
+        previous=row[0]
+        if previous == "retired" and state != "retired":
+            raise ValueError("retired_model_immutable")
+        db.execute("UPDATE ai_model_registry SET state=? WHERE model=?",(state,model))
+        db.execute("INSERT INTO ai_model_lifecycle(model,previous,state,reason,observed) VALUES (?,?,?,?,?)",(model,previous,state,str(reason),observed))
+    return {"model":model,"previous":previous,"state":state,"observed":observed,"authority":"none"}
+
+
+def select_model_for_capability(database, capability, *, backend=None, provider=None, endpoint=None):
+    if capability not in MODEL_CAPABILITIES:
+        raise ValueError("invalid_model_capability")
+    with closing(sqlite3.connect(database)) as db:
+        model_registry_schema(db)
+        query = "SELECT r.model,r.artifact_sha256,c.priority FROM ai_model_registry r JOIN ai_model_capabilities c ON c.model=r.model WHERE c.capability=? AND r.state IN ('validated','active')"
+        args = [capability]
+        if backend:
+            query += " AND EXISTS (SELECT 1 FROM ai_provider_registry p WHERE p.backend=? AND p.state='active'"
+            args.append(backend)
+            if provider is not None:
+                query += " AND p.kind=?"
+                args.append(provider)
+            if endpoint is not None:
+                query += " AND p.endpoint=?"
+                args.append(endpoint)
+            query += ")"
+        rows=db.execute(query+" ORDER BY c.priority DESC,r.registered ASC,r.model ASC",args).fetchall()
+    for candidate,digest,_priority in rows:
+        eligible = (
+            eligible_model_for_inference(database,candidate,capability,backend,provider=provider,endpoint=endpoint)
+            if backend
+            else any(
+                eligible_model_for_inference(database,candidate,capability,provider)
+                for provider in ("local", "cloud")
+            )
+        )
+        if eligible:
+            return {"model": candidate,"artifact_sha256": digest,"capability": capability,"fallback": None,"authority":"none"}
+    return {"model": None,"capability": capability,"fallback": "deterministic","authority":"none"}
+
+
+def eligible_model_for_inference(database, model, capability, backend, *, provider=None, endpoint=None, now=None):
+    """Return a model only when acceptance and exact provider evidence are fresh."""
+    if capability not in MODEL_CAPABILITIES or backend not in ("local", "cloud"):
+        return None
+    observed = time.time() if now is None else float(now)
+    with closing(sqlite3.connect(database)) as db:
+        model_registry_schema(db)
+        query = """SELECT r.registered,r.state,a.accepted,p.state,p.observed,p.provider,p.endpoint,p.kind
+            FROM ai_model_registry AS r
+            JOIN ai_model_acceptance AS a ON a.model=r.model AND a.artifact_sha256=r.artifact_sha256
+            JOIN ai_model_capabilities AS c ON c.model=r.model AND c.capability=?
+            JOIN ai_provider_registry AS p ON p.backend=?
+            JOIN ai_model_provider_evidence AS e ON e.model=r.model AND e.artifact_sha256=r.artifact_sha256 AND e.provider=p.provider AND e.provider_kind=p.kind AND e.endpoint=p.endpoint
+            WHERE r.model=? AND p.state='active'"""
+        args = [capability, backend, model]
+        if provider is not None:
+            query += " AND p.kind=?"
+            args.append(provider)
+        if endpoint is not None:
+            query += " AND p.endpoint=?"
+            args.append(endpoint)
+        row = db.execute(query, args).fetchone()
+    if not row or row[1] not in ("validated", "active") or row[3] != "active":
+        return None
+    if not (row[0] <= row[2] <= observed and row[2] >= observed - 7 * 86400 and row[4] >= observed - 7 * 86400):
+        return None
+    return model
+
+
+def eligible_replacement_for_inference(database, capability, backend, *, configured=None, provider=None, endpoint=None, now=None):
+    """Choose the first fully eligible replacement for one exact provider identity."""
+    if capability not in MODEL_CAPABILITIES or backend not in ("local", "cloud"):
+        return None
+    with closing(sqlite3.connect(database)) as db:
+        model_registry_schema(db)
+        query = """SELECT r.model FROM ai_model_registry AS r
+            JOIN ai_model_capabilities AS c ON c.model=r.model AND c.capability=?
+            JOIN ai_provider_registry AS p ON p.backend=?
+            JOIN ai_model_provider_evidence AS e ON e.model=r.model AND e.artifact_sha256=r.artifact_sha256 AND e.provider=p.provider AND e.provider_kind=p.kind AND e.endpoint=p.endpoint
+            WHERE p.state='active' AND r.state IN ('validated','active')"""
+        args = [capability, backend]
+        if provider is not None:
+            query += " AND p.kind=?"
+            args.append(provider)
+        if endpoint is not None:
+            query += " AND p.endpoint=?"
+            args.append(endpoint)
+        query += " ORDER BY c.priority DESC,r.registered ASC,r.model ASC"
+        rows=db.execute(query,args).fetchall()
+    for (candidate,) in rows:
+        if eligible_model_for_inference(database,candidate,capability,backend,provider=provider,endpoint=endpoint,now=now):
+            return candidate
+    return None
+
+
+def model_management_snapshot(database):
+    with closing(sqlite3.connect(database)) as db:
+        model_registry_schema(db)
+        models=db.execute("SELECT model,artifact_sha256,registered,state FROM ai_model_registry ORDER BY registered DESC LIMIT 100").fetchall()
+        providers=db.execute("SELECT provider,kind,backend,endpoint,state,capabilities_json,observed FROM ai_provider_registry ORDER BY provider").fetchall()
+        lifecycle=db.execute("SELECT model,previous,state,reason,observed FROM ai_model_lifecycle ORDER BY id DESC LIMIT 100").fetchall()
+    return {"models":[dict(zip(("model","artifact_sha256","registered","state"),row)) for row in models],"providers":[{**dict(zip(("provider","kind","backend","endpoint","state","observed"),row[:5]+row[6:])),"capabilities":json.loads(row[5])} for row in providers],"lifecycle":[dict(zip(("model","previous","state","reason","observed"),row)) for row in lifecycle],"feature":"JI-12.1","authority":"none","production_go":False}
+
+def model_registry_metrics(database):
+    snapshot=model_management_snapshot(database)
+    states={}
+    for model in snapshot["models"]:
+        state=model["state"]
+        states[state]=states.get(state,0)+1
+    lines=[f'infraops_ai_model_registry_models{{state="{state}"}} {count}' for state,count in sorted(states.items())]
+    for provider in snapshot["providers"]:
+        lines.append(f'infraops_ai_model_registry_provider_up{{provider="{provider["provider"]}",backend="{provider["backend"]}"}} {1 if provider["state"] == "active" else 0}')
+    with closing(sqlite3.connect(database)) as db:
+        tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "ai_attempts" in tables:
+            for model,backend,result,count in db.execute("SELECT model,backend,result,COUNT(*) FROM ai_attempts WHERE observed>=? GROUP BY model,backend,result",(time.time()-30*86400,)):
+                safe_model=str(model).replace('"','')
+                lines.append(f'infraops_ai_model_usage_total{{model="{safe_model}",backend="{backend}",result="{result}"}} {count}')
+            for model,backend,latency in db.execute("SELECT model,backend,AVG(latency_ms) FROM ai_attempts WHERE observed>=? GROUP BY model,backend",(time.time()-30*86400,)):
+                safe_model=str(model).replace('"','')
+                lines.append(f'infraops_ai_model_latency_ms{{model="{safe_model}",backend="{backend}"}} {float(latency):.3f}')
+        if snapshot["models"]:
+            newest=max(float(row["registered"]) for row in snapshot["models"])
+            lines.append(f"infraops_ai_model_registry_catalog_freshness_seconds {max(0.0,time.time()-newest):.3f}")
+    return "\n".join(lines)+("\n" if lines else "")
+
 
 def model_benchmark_evidence(db,model,registered,now):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_ai_benchmarks'").fetchone():
@@ -80,11 +281,12 @@ def select_local_model(database,model,observed_digest,expected_current,*,action=
     return {"status":"selected","model":model,"authority":"none"}
 
 def local_model_registry_snapshot(database):
+    snapshot = model_management_snapshot(database)
     with closing(sqlite3.connect(database)) as db,db:
         model_registry_schema(db)
-        rows=db.execute("SELECT model,artifact_sha256,registered,state FROM ai_model_registry ORDER BY registered DESC LIMIT 100").fetchall()
         history=db.execute("SELECT previous,selected,action,observed FROM ai_model_switches ORDER BY id DESC LIMIT 50").fetchall()
-    return {"models":[dict(zip(("model","artifact_sha256","registered","state"),r)) for r in rows],"history":[dict(zip(("previous","selected","action","observed"),r)) for r in history],"authority":"none"}
+    snapshot["history"]=[dict(zip(("previous","selected","action","observed"),r)) for r in history]
+    return snapshot
 
 
 def model_registry_request(database,body):
@@ -92,8 +294,22 @@ def model_registry_request(database,body):
     if not isinstance(body,dict):
         raise ValueError("Invalid model registry request")
     action=body.get("action")
-    if action=="register" and set(body)=={"action","model","artifact_sha256"}:
-        return register_local_model(database,body["model"],body["artifact_sha256"])
+    if action=="register" and set(body).issuperset({"action","model","artifact_sha256"}):
+        allowed={"action","model","artifact_sha256","capabilities","priority"}
+        if not set(body).issubset(allowed):
+            raise ValueError("Invalid model registry action")
+        return register_local_model(database,body["model"],body["artifact_sha256"],capabilities=body.get("capabilities",()),priority=body.get("priority",0))
+    if action=="discover" and set(body)=={"action","providers"}:
+        class RequestDiscovery:
+            def discover(self):
+                return body["providers"]
+        return discover_providers(database,RequestDiscovery())
+    if action=="lifecycle" and set(body).issuperset({"action","model","state"}) and set(body).issubset({"action","model","state","reason"}):
+        return transition_model(database,body["model"],body["state"],reason=body.get("reason","operator"))
+    if action=="select" and set(body).issuperset({"action","capability"}) and set(body).issubset({"action","capability","backend","provider","endpoint"}):
+        return select_model_for_capability(database,body["capability"],backend=body.get("backend"),provider=body.get("provider"),endpoint=body.get("endpoint"))
+    if action=="snapshot" and set(body)=={"action"}:
+        return model_management_snapshot(database)
     if action in ("promote","rollback") and set(body)=={"action","model","observed_digest","expected_current","identity_reviewed"} and body["identity_reviewed"] is True:
         import os
         digest=body["observed_digest"]
@@ -105,14 +321,37 @@ def model_registry_request(database,body):
     raise ValueError("Invalid model registry action")
 
 
-def model_registry_selection_allowed(db,model):
-    """Prevent normal settings from bypassing an opted-in managed registry."""
+def model_registry_selection_allowed(db,model,*,capability=None,backend=None,provider=None,endpoint=None,now=None,max_age=7*86400):
+    """Allow inference only for fresh evidence bound to one provider authority."""
     model_registry_schema(db)
-    if not model:
+    if not valid_model_name(model):
         return False
-    return bool(db.execute("""SELECT 1 FROM ai_model_registry r
-        JOIN ai_model_acceptance a ON a.model=r.model AND a.artifact_sha256=r.artifact_sha256
-        WHERE r.model=? AND r.state='validated'""",(model,)).fetchone())
+    observed=time.time() if now is None else float(now)
+    query="""SELECT r.artifact_sha256,r.registered,r.state,a.accepted,p.backend,p.state,p.observed
+        FROM ai_model_registry AS r
+        JOIN ai_model_acceptance AS a ON a.model=r.model AND a.artifact_sha256=r.artifact_sha256
+        LEFT JOIN ai_model_capabilities AS c ON c.model=r.model
+        LEFT JOIN ai_provider_registry AS p ON p.backend=? AND p.state='active'
+        LEFT JOIN ai_model_provider_evidence AS e ON e.model=r.model AND e.artifact_sha256=r.artifact_sha256 AND e.provider=p.provider AND e.provider_kind=p.kind AND e.endpoint=p.endpoint
+        WHERE r.model=? AND r.state IN ('validated','active')
+          AND a.accepted BETWEEN r.registered AND ?
+          AND a.accepted >= ?"""
+    args=[backend,model,observed,observed-max_age]
+    if capability:
+        query += " AND c.capability=?"
+        args.append(capability)
+    if provider is not None:
+        query += " AND p.kind=?"
+        args.append(provider)
+    if endpoint is not None:
+        query += " AND p.endpoint=? AND e.model IS NOT NULL"
+        args.append(endpoint)
+    row=db.execute(query,args).fetchone()
+    if not row:
+        return False
+    if backend:
+        return row[4]==backend and row[5]=='active' and row[6] is not None and float(row[6]) >= observed-max_age
+    return True
 
 
 def local_model_artifact_digest(endpoint,model,opener=None):

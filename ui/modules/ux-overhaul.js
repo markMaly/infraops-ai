@@ -1247,7 +1247,72 @@ resolverIncidents=async function resolverIncidents(root){
  q.addEventListener('input',()=>draw());site.addEventListener('change',()=>draw());vis.addEventListener('change',()=>draw());
  await draw();
 }
-async function jarvisControlPage(root){
+async function modelRegistrySettings(parent){
+  const pane=card('JI-12.1 Adaptive AI models','Authenticated registry controls; every change remains digest, lifecycle, acceptance and provider gated.');
+  const body=el('div');
+  const message=el('p','Loading model registry…','muted');
+  body.append(message);
+  pane.append(body);
+  parent.append(pane);
+  const post=async action=>{
+   message.textContent='Applying authenticated registry change…';
+   message.className='muted';
+   try{
+    const result=await request('/model-registry',action);
+    message.textContent=`Success: ${result?.status||result?.action||'registry updated'}. Refreshing evidence…`;
+    message.className='success';
+    await draw();
+   }catch(error){
+    message.textContent=`Registry change failed: ${error?.message||'unavailable'}`;
+    message.className='error';
+   }
+  };
+  const draw=async()=>{
+   try{
+    const data=await request('/model-registry');
+    body.replaceChildren(message);
+    message.textContent='Registry evidence loaded.';
+    message.className='success';
+    const models=Array.isArray(data?.models)?data.models:[];
+    const providers=Array.isArray(data?.providers)?data.providers:[];
+    const active=models.filter(model=>['active','validated'].includes(model.state));
+    body.append(statusBadge(data?.feature||'JI-12.1','running'));
+    body.append(el('p',`${models.length} registered model(s) · ${providers.length} discovered provider(s) · ${active.length} eligible lifecycle candidate(s)`,'muted'));
+    const activeNames=active.map(model=>model.model).join(', ')||'None';
+    body.append(el('p',`Current active/validated models: ${activeNames}`,'muted'));
+    const refresh=button('Refresh catalog evidence',draw,'chip');
+    body.append(refresh);
+    if(providers.length){
+     const providerList=el('ul');
+     providers.forEach(provider=>providerList.append(el('li',`${provider.provider} · ${provider.kind} · ${provider.backend} · ${provider.state}`)));
+     body.append(el('h3','Provider health'),providerList);
+    }else body.append(el('p','No provider discovery evidence is available. Paid providers remain disabled.','warning'));
+    if(!models.length){
+     body.append(el('p','No models are registered. Register a digest-bound model through the authenticated operator API before selecting one.','warning'));
+     return;
+    }
+    const list=el('ul');
+    models.slice(0,20).forEach(model=>{
+     const row=el('li');
+     row.append(el('span',`${model.model} · ${model.state} · digest ${String(model.artifact_sha256||'').slice(0,12)}`));
+     const actions=el('span','', 'row');
+     if(model.state!=='retired')actions.append(button('Enable',()=>{if(window.confirm(`Enable ${model.model} after registry eligibility checks?`))post({action:'lifecycle',model:model.model,state:'active',reason:'operator_enabled'});},'chip'));
+     if(model.state!=='retired')actions.append(button('Disable',()=>{if(window.confirm(`Disable ${model.model}? Inference will fail closed until a replacement is eligible.`))post({action:'lifecycle',model:model.model,state:'quarantined',reason:'operator_disabled'});},'chip'));
+     if(model.state==='active'||model.state==='validated')actions.append(button('Retire',()=>{if(window.confirm(`Retire ${model.model}? Retired models cannot be reactivated.`))post({action:'lifecycle',model:model.model,state:'retired',reason:'operator_retired'});},'chip'));
+     row.append(actions);list.append(row);
+    });
+    body.append(el('h3','Lifecycle and retirement warnings'),list);
+    const capability=el('select');
+    ['diagnosis','planning','verification','structured_output','tool_use'].forEach(value=>{const option=el('option',value);option.value=value;capability.append(option);});
+    body.append(capability,button('Select eligible model',()=>post({action:'select',capability:capability.value}),'primary'));
+    body.append(el('p','Promotion, rollback, benchmark execution, budget changes and provider configuration require dedicated backend actions not exposed by the current registry contract; no unsupported request is sent.','muted'));
+   }catch(error){
+    body.replaceChildren(el('p','Model registry unavailable — no model state inferred.','warning'),button('Retry',draw,'chip'));
+   }
+  };
+  await draw();
+ }
+ async function jarvisControlPage(root){
  // UX-FIX-06: conversational JARVIS first; control/lifecycle secondary under details.
  pageHeader(root,'JARVIS','Konverzácia s evidenciou · nič sa nevykoná bez politiky.');
  const pageQuery=currentNavQuery();

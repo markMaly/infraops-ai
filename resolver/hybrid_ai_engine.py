@@ -1073,7 +1073,19 @@ def hybrid_ai_engine_snapshot(
     except ValueError as exc:
         selection_payload = {"error": str(exc)}
     budget = None
+    model_management = None
+    capability_routes = {}
     if database:
+        try:
+            from .model_registry import MODEL_CAPABILITIES, model_management_snapshot, select_model_for_capability
+            model_management = model_management_snapshot(database)
+            capability_routes = {
+                capability: select_model_for_capability(database, capability)
+                for capability in sorted(MODEL_CAPABILITIES)
+            }
+        except Exception:
+            model_management = {"feature": "JI-12.1", "fallback": "deterministic", "authority": "none"}
+            capability_routes = {}
         budget_obj = budget_dashboard(database)
         budget = {
             "daily_usd": budget_obj.daily_usd,
@@ -1091,6 +1103,8 @@ def hybrid_ai_engine_snapshot(
         "selection": selection_payload,
         "health": provider_health_snapshot(health_probes),
         "budget": budget,
+        "model_management": model_management,
+        "capability_routes": capability_routes,
         "config_errors": errors,
         "providers": sorted(ALL_PROVIDER_KINDS),
         "safety": {
