@@ -676,7 +676,11 @@ def resolver_ai(case, stage, prompt, session, jira_references=None, *, runtime_p
 			if cloud_attempted:
 				raise RuntimeError('Cloud inference already attempted for this operation')
 			cloud_attempted = True
-		reservation=reserve_cost({'model': cloud_model, 'input': projected, 'max_output_tokens': 1000},session,True)
+		cost_payload={'model': cloud_model, 'input': projected, 'max_output_tokens': 1000}
+		if provider_kind == 'openai':
+			reservation=reserve_cost(cost_payload,session,True)
+		else:
+			reservation=reserve_cost(cost_payload,session,True,provider=provider_kind)
 		check_model_eligibility('cloud', cloud_config)
 		try:
 			if provider_kind == 'anthropic':

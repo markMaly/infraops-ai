@@ -165,10 +165,15 @@ ACL privacy has not been verified and must not be inferred from this POSIX test.
 The `ai_cost` ledger includes every unresolved reservation in both current daily
 and monthly budget exposure, including reservations from earlier periods. Cloud
 resolver reservations estimate the privacy-projected prompt sent to the provider;
-the prompt itself is not stored in the ledger. This byte-based estimate is not a
-provider-guaranteed token or cost upper bound. The budget response reports carried
-exposure and the oldest 50 unresolved reservations, with the total count and
-truncation status; historical measured usage remains attributed to its original
+the prompt itself is not stored in the ledger. The existing tariffs are OpenAI-only:
+other cloud providers fail closed even if they report an OpenAI model name, until
+provider-specific verified tariffs and settlement are implemented. The legacy
+three-argument reservation contract is used only for OpenAI dispatch, preserving
+compatibility with historical embedded hosts; other providers require an explicit
+provider argument, which those hosts do not accept. This byte-based estimate is
+not a provider-guaranteed token or cost upper bound. The budget response reports
+carried exposure and the oldest 50 unresolved reservations, with the total count
+and truncation status; historical measured usage remains attributed to its original
 period. This read-only inventory does not implement
 dispatch idempotency or reconciliation, and never retries or releases a reservation.
 

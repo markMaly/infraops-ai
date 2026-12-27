@@ -152,7 +152,7 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 				ledger = {'sqlite3':sqlite3, 'DB':database, 'RATES':{'model-x':(1,0.1,2)}, 'json':json, 'math':math,
 						  'uuid':uuid, 'time':time, 'periods':lambda:(None,0,0), 'budget_settings':lambda db:settings, 'cost_sum':cost_sum}
 				exec(compile(ast.Module(body=[reserve], type_ignores=[]), '<reservation>', 'exec'), ledger)
-				transport = SimpleNamespace(openai=Mock(return_value=ProviderResponse('advisory')))
+				transport = SimpleNamespace(openai=Mock(return_value=ProviderResponse('advisory')), anthropic=Mock(), gemini=Mock())
 				@contextmanager
 				def connect(_):
 					yield SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchall=lambda: []))
@@ -170,6 +170,27 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 					self.assertEqual(db.execute('SELECT count(*) FROM ai_cost').fetchone()[0], 0)
 					self.assertEqual(db.execute('SELECT count(*) FROM usage').fetchone()[0], 0)
 				settings.update(daily=1, monthly=1, incident=1)
+				for provider in ('anthropic', 'gemini'):
+					namespace['cloud_config'].provider = provider
+					with self.subTest(provider=provider), self.assertRaisesRegex(RuntimeError, 'Provider has no verified local tariff'):
+						compile_cloud(cloud, namespace)()
+					getattr(transport, provider).assert_not_called()
+				with closing(sqlite3.connect(database)) as db:
+					self.assertEqual(db.execute('SELECT count(*) FROM ai_cost').fetchone()[0], 0)
+					self.assertEqual(db.execute('SELECT count(*) FROM usage').fetchone()[0], 0)
+				legacy_calls = []
+				def legacy_reserve(payload, session, incident):
+					legacy_calls.append((payload, session, incident))
+					return 'legacy-reservation'
+				namespace['reserve_cost'] = legacy_reserve
+				for provider in ('anthropic', 'gemini'):
+					namespace['cloud_config'].provider = provider
+					with self.subTest(legacy_provider=provider), self.assertRaises(TypeError):
+						compile_cloud(cloud, namespace)()
+					getattr(transport, provider).assert_not_called()
+				self.assertEqual(legacy_calls, [])
+				namespace['reserve_cost'] = ledger['reserve_cost']
+				namespace['cloud_config'].provider = 'openai'
 				self.assertEqual(compile_cloud(cloud, namespace)(), 'advisory')
 				transport.openai.assert_called_once()
 				self.assertEqual(transport.openai.call_args.args[1], projected)
@@ -207,7 +228,7 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 				'HttpProviderTransport': lambda: transport, 'ProviderTransportConfig': ProviderTransportConfig,
 				'ProviderTransportError': ProviderTransportError,
 				'cloud_config': SimpleNamespace(provider='openai', credential='fixture', model='model-x', endpoint='https://api.openai.com/v1/responses'),
-				'cloud_model': 'model-x', 'session': 'session', 'reserve_cost': lambda *_: 'reservation-id',
+				'cloud_model': 'model-x', 'session': 'session', 'reserve_cost': lambda _payload, _session, _incident: 'reservation-id',
 				'settle_cost': settle_globals['settle_cost'], 'check_model_eligibility': Mock(),
 			}
 			cloud_call = compile_cloud(cloud, namespace)

@@ -182,6 +182,21 @@ class AiCostReservationTests(unittest.TestCase):
 			self.assertEqual(db.execute('SELECT COUNT(*) FROM ai_cost').fetchone()[0], 0)
 			self.assertEqual(db.execute('SELECT COUNT(*) FROM usage').fetchone()[0], 0)
 
+	def test_foreign_provider_cannot_use_openai_model_tariff(self):
+		for name in self.nodes:
+			reserve = self.reserve_function(name)
+			for provider in ('anthropic', 'gemini', 'unknown', '', None):
+				with self.subTest(runtime=name, provider=provider), self.assertRaisesRegex(RuntimeError, 'Provider has no verified local tariff'):
+					reserve({'model':'model', 'max_output_tokens':100}, 'session', True, provider=provider)
+			with closing(sqlite3.connect(self.database)) as db:
+				self.assertEqual(db.execute('SELECT COUNT(*) FROM ai_cost').fetchone()[0], 0)
+				self.assertEqual(db.execute('SELECT COUNT(*) FROM usage').fetchone()[0], 0)
+			reserve({'model':'model', 'max_output_tokens':100}, 'session', True, provider='openai')
+			with closing(sqlite3.connect(self.database)) as db, db:
+				self.assertEqual(db.execute('SELECT COUNT(*) FROM ai_cost').fetchone()[0], 1)
+				db.execute('DELETE FROM ai_cost')
+				db.execute('DELETE FROM usage')
+
 	def test_concurrent_reservations_cannot_overspend(self):
 		for name in self.nodes:
 			with self.subTest(runtime=name):

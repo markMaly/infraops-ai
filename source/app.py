@@ -549,8 +549,9 @@ def periods():
 def cost_sum(db,where='',args=()):
     return db.execute('select coalesce(sum(usd),0) from ai_cost '+where,args).fetchone()[0]
 
-def reserve_cost(payload,session,incident):
+def reserve_cost(payload,session,incident,*,provider='openai'):
     from contextlib import closing
+    if provider!='openai': raise RuntimeError('Provider has no verified local tariff; paid calls blocked')
     if not isinstance(payload,dict) or not isinstance(payload.get('model'),str): raise ValueError('invalid_cost_payload')
     maximum=payload.get('max_output_tokens')
     if type(maximum) is not int or maximum<=0: raise ValueError('invalid_cost_output_limit')
@@ -1499,7 +1500,7 @@ def api(items, incident=False, final_only=False, session="legacy", selected_mode
     if payload['model']=='gpt-5.4-mini':
         payload.update(reasoning={'effort':'low' if not final_only else 'medium'},include=['reasoning.encrypted_content'],max_output_tokens=6000)
     payload['service_tier']='default'
-    cost_id=reserve_cost(payload,session,incident)
+    cost_id=reserve_cost(payload,session,incident,provider='openai')
     req=urllib.request.Request('https://api.openai.com/v1/responses',data=json.dumps(payload).encode(),headers={'Authorization':'Bearer '+KEY,'Content-Type':'application/json'})
     try:
         with urllib.request.urlopen(req,timeout=90) as r: response=json.load(r)
