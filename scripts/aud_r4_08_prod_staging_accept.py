@@ -566,8 +566,10 @@ def _release_identity_error(inputs: dict, release: dict) -> str | None:
     return None
 
 
-def _discover_tip_local_v2381_bind(*, match_generated: bool = True) -> Path | None:
-    """Pick only a tip-local bind whose agent digest matches the current generator."""
+def _discover_tip_local_v2381_bind(
+    *, match_generated: bool = True, allow_stale_template: bool = False
+) -> Path | None:
+    """Pick a matching tip-local bind, or the designated template for regeneration."""
     candidates: list[tuple[Path, dict]] = []
     for path in sorted(ROOT.glob("docs/v2381/*-tip-local/aud-r4-08-v2381-candidate-bind.json")):
         try:
@@ -590,6 +592,10 @@ def _discover_tip_local_v2381_bind(*, match_generated: bool = True) -> Path | No
         app = str((data.get("build_inputs") or {}).get("app_py_sha256") or "")
         if app == want:
             return path
+    if allow_stale_template:
+        template = ROOT / "docs" / "v2381" / "current-candidate-tip-local" / "aud-r4-08-v2381-candidate-bind.json"
+        if any(path.resolve() == template.resolve() for path, _data in candidates):
+            return template
     raise SystemExit(f"no_tip_local_bind_matches_generated_agent_sha256:{want}")
 
 
@@ -605,7 +611,9 @@ def _resolve_v2381_bind_path(*, match_generated: bool = True) -> Path:
         if not path.is_absolute():
             path = ROOT / path
         return path
-    tip_local = _discover_tip_local_v2381_bind(match_generated=match_generated)
+    tip_local = _discover_tip_local_v2381_bind(
+        match_generated=match_generated, allow_stale_template=match_generated
+    )
     if tip_local is not None:
         return tip_local
     return V2381_BIND_PATH
@@ -628,14 +636,36 @@ def _load_v2381_bind(*, match_generated: bool = True) -> dict:
             raise SystemExit("v2381_override_bind_missing_tip_local_only")
         if not str(data.get("authoritative_release_bind") or "").strip():
             raise SystemExit("v2381_override_bind_missing_authoritative_release_bind")
-        if override and match_generated:
+        if match_generated:
             generated = _generate_candidate_for_bind()
             expected = str(generated.get("agent_sha256") or "")
             actual = str((data.get("build_inputs") or {}).get("app_py_sha256") or "")
             if not re.fullmatch(r"[0-9a-f]{64}", expected):
                 raise SystemExit("generated_tip_local_agent_sha256_unavailable")
-            if actual != expected:
+            if override and actual != expected:
                 raise SystemExit(f"tip_local_bind_agent_sha256_mismatch:generated={expected} bind={actual}")
+            if not override:
+                digest_fields = {
+                    "app_py_sha256": ("agent", "agent_sha256"),
+                    "executor_sha256": ("executor", "executor_sha256"),
+                    "release_content_sha256": (None, "release_content_sha256"),
+                }
+                inputs = data.get("build_inputs")
+                if not isinstance(inputs, dict):
+                    raise SystemExit("tip_local_bind_build_inputs_unavailable")
+                for field, (content_key, digest_key) in digest_fields.items():
+                    digest = str(generated.get(digest_key) or "")
+                    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+                        raise SystemExit(f"generated_tip_local_{digest_key}_unavailable")
+                    if content_key is not None:
+                        content = generated.get(content_key)
+                        if not isinstance(content, bytes) or hashlib.sha256(content).hexdigest() != digest:
+                            raise SystemExit(f"generated_tip_local_{digest_key}_mismatch")
+                    inputs[field] = digest
+                agent = generated["agent"]
+                executor = generated["executor"]
+                if hashlib.sha256(agent + b"\0" + executor).hexdigest() != inputs["release_content_sha256"]:
+                    raise SystemExit("generated_tip_local_release_content_sha256_mismatch")
     data = dict(data)
     data["_bind_path"] = str(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path)
     return data

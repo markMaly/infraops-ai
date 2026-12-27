@@ -32,26 +32,10 @@ class Build002BindDigestTests(unittest.TestCase):
 		self.assertFalse(auth.get("overwrites_f98a2ed9"))
 		self.assertFalse(auth.get("production_go"))
 
-		tip_local_candidates = []
-		for candidate in sorted(
-			root.glob("docs/v2381/*-tip-local/aud-r4-08-v2381-candidate-bind.json")
-		):
-			data = json.loads(candidate.read_text(encoding="utf-8"))
-			if data.get("tip_local_only") is True:
-				tip_local_candidates.append((candidate, data))
+		from scripts import aud_r4_08_prod_staging_accept as acceptance
 		generated = generate_release_agent_v2381()
-		want = str(generated.get("agent_sha256") or "")
-		bind_path = auth_path
-		bind = auth
-		for candidate, data in tip_local_candidates:
-			app = str((data.get("build_inputs") or {}).get("app_py_sha256") or "")
-			if want and app == want:
-				bind_path = candidate
-				bind = data
-				break
-		else:
-			if tip_local_candidates:
-				bind_path, bind = tip_local_candidates[0]
+		bind = acceptance._load_v2381_bind()
+		bind_path = root / bind.pop("_bind_path")
 		self.assertEqual(
 			bind["build_inputs"]["app_py_sha256"],
 			generated["agent_sha256"],

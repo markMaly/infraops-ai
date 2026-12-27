@@ -284,14 +284,26 @@ class ProductionStagingAcceptanceTests(unittest.TestCase):
         self.assertFalse(tip.get("overwrites_f98a2ed9"))
         self.assertEqual(tip.get("exact_image_frozen"), auth.get("exact_image_frozen"))
 
-        # Default discovery requires the current generated digest; interpreter
-        # differences in this test environment must not select a stale tip-local.
+        # A stale non-authoritative template is regenerated from verified bytes.
         current_path = ROOT / "docs" / "v2381" / "current-candidate-tip-local" / "aud-r4-08-v2381-candidate-bind.json"
         current = json.loads(current_path.read_text(encoding="utf-8"))
         current_agent = (current.get("build_inputs") or {}).get("app_py_sha256")
-        with mock.patch.object(accept, "_generate_candidate_for_bind", return_value={"agent_sha256": current_agent}):
+        generated_agent_bytes = b"generated-agent"
+        generated_executor_bytes = b"generated-executor"
+        generated_artifact = {
+            "agent": generated_agent_bytes,
+            "executor": generated_executor_bytes,
+            "agent_sha256": hashlib.sha256(generated_agent_bytes).hexdigest(),
+            "executor_sha256": hashlib.sha256(generated_executor_bytes).hexdigest(),
+            "release_content_sha256": hashlib.sha256(
+                generated_agent_bytes + b"\0" + generated_executor_bytes
+            ).hexdigest(),
+        }
+        with mock.patch.object(accept, "_generate_candidate_for_bind", return_value=generated_artifact):
             default_bind = accept._load_v2381_bind()
         default_agent = (default_bind.get("build_inputs") or {}).get("app_py_sha256")
+        self.assertEqual(default_agent, generated_artifact["agent_sha256"])
+        self.assertNotEqual(default_agent, current_agent)
         self.assertNotEqual(default_agent, auth_agent)
         self.assertTrue(default_bind.get("tip_local_only") is True)
         self.assertIn("-tip-local", default_bind.get("_bind_path", ""))
