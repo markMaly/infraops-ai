@@ -433,7 +433,36 @@ def model_registry_request(database,body,*,artifact_verifier=None):
     if action=="lifecycle" and set(body).issuperset({"action","model","state"}) and set(body).issubset({"action","model","state","reason"}):
         return transition_model(database,body["model"],body["state"],reason=body.get("reason","operator"))
     if action=="select" and set(body).issuperset({"action","capability"}) and set(body).issubset({"action","capability","backend","provider_id","provider_kind","endpoint","deployment_id"}):
-        return select_model_for_capability(database,body["capability"],backend=body.get("backend"),provider_id=body.get("provider_id"),provider_kind=body.get("provider_kind"),endpoint=body.get("endpoint"),deployment_id=body.get("deployment_id"))
+        filters={key:body.get(key) for key in ("backend","provider_id","provider_kind","endpoint","deployment_id")}
+        verify_config=None
+        if filters["backend"] in (None,"local") and not any(filters[key] for key in ("provider_id","provider_kind","endpoint","deployment_id")):
+            import os
+            verify_config=resolve_provider_config(
+                "local", kind=os.environ.get("INFRAOPS_AI_LOCAL_PROVIDER"),
+                model=os.environ.get("INFRAOPS_LOCAL_AI_MODEL",""),
+                endpoint=os.environ.get("INFRAOPS_LOCAL_AI_URL",""),
+            )
+            filters.update(backend="local",provider_id=verify_config.provider_id or None,
+                provider_kind=verify_config.provider,endpoint=verify_config.endpoint,
+                deployment_id=verify_config.deployment_id or None)
+        result=select_model_for_capability(database,body["capability"],**filters)
+        if result.get("model") and verify_config is not None and verify_config.provider=="ollama":
+            verify=getattr(artifact_verifier,"verify_artifact_digest",None)
+            if not callable(verify):
+                raise ValueError("model_artifact_verifier_required")
+            digest=verify(verify_config.endpoint,result["model"])
+            if eligible_model_for_inference(
+                database,result["model"],body["capability"],"local",
+                provider_id=verify_config.provider_id or None,provider_kind=verify_config.provider,
+                endpoint=verify_config.endpoint,deployment_id=verify_config.deployment_id or None,
+                observed_artifact_sha256=digest,
+            )!=result["model"]:
+                return {"model":None,"capability":body["capability"],"fallback":"deterministic",
+                    "authority":"none","live_artifact_verified":False,
+                    "inference_blocker":"live_artifact_identity_mismatch"}
+            result["live_artifact_verified"]=True
+            result["observed_artifact_sha256"]=digest
+        return result
     if action=="snapshot" and set(body)=={"action"}:
         return model_management_snapshot(database)
     if action in ("promote","rollback","revalidate") and set(body)=={"action","model","observed_digest","expected_current","identity_reviewed"} and body["identity_reviewed"] is True:

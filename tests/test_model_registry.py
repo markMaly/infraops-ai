@@ -100,6 +100,59 @@ class ModelRegistryTests(unittest.TestCase):
             register_local_model(self.db,"model","b"*64)
         self.assertEqual(self.current()["local_model"],"")
 
+    def test_registry_eligibility_action_checks_current_ollama_artifact(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree=ast.parse(generate_release_agent_v238()['agent'])
+        node=[item for item in tree.body if isinstance(item,ast.FunctionDef) and item.name=='model_registry_request'][-1]
+        namespace=dict(vars(model_registry))
+        exec(compile(ast.Module(body=[node],type_ignores=[]),'<generated-registry-request>', 'exec'),namespace)
+        requests=(('package',model_registry_request),('generated',namespace['model_registry_request']))
+        for runtime,request in requests:
+            with self.subTest(runtime=runtime):
+                model='ui-verified-'+runtime
+                provider='ui-ollama-'+runtime
+                deployment='ui-nuc-'+runtime
+                endpoint='https://ai.example'
+                register_local_model(self.db,model,self.digest,capabilities=('diagnosis',))
+                self.benchmark(model)
+                model_registry.discover_providers(
+                    self.db,
+                    Mock(discover=Mock(return_value=[{
+                        'provider':provider,'kind':'ollama','backend':'local','endpoint':endpoint,
+                        'deployment_id':deployment,'capabilities':['diagnosis'],
+                        'metadata':{'models':[model]},
+                    }])),
+                    now=time.time(),
+                )
+                environment={
+                    'INFRAOPS_AI_LOCAL_PROVIDER':'ollama',
+                    'INFRAOPS_LOCAL_AI_URL':endpoint,
+                    'INFRAOPS_OLLAMA_IDENTITY_ORIGIN':endpoint,
+                    'INFRAOPS_AI_LOCAL_PROVIDER_ID':provider,
+                    'INFRAOPS_AI_LOCAL_DEPLOYMENT_ID':deployment,
+                }
+                verifier=Mock()
+                verifier.verify_artifact_digest.return_value=self.digest
+                with patch.dict('os.environ',environment,clear=True):
+                    accepted=request(self.db,{
+                        'action':'promote','model':model,'observed_digest':self.digest,
+                        'expected_current':self.current()['local_model'],'identity_reviewed':True,
+                    },artifact_verifier=verifier)
+                    self.assertTrue(accepted['inference_eligible'])
+                    verifier.reset_mock()
+                    eligible=request(self.db,{'action':'select','capability':'diagnosis'},artifact_verifier=verifier)
+                    self.assertEqual(eligible['model'],model)
+                    self.assertTrue(eligible['live_artifact_verified'])
+                    self.assertEqual(eligible['observed_artifact_sha256'],self.digest)
+                    verifier.verify_artifact_digest.assert_called_once_with(endpoint,model)
+                    verifier.verify_artifact_digest.return_value='b'*64
+                    stale=request(self.db,{'action':'select','capability':'diagnosis'},artifact_verifier=verifier)
+                    self.assertIsNone(stale['model'])
+                    self.assertFalse(stale['live_artifact_verified'])
+                    self.assertEqual(stale['inference_blocker'],'live_artifact_identity_mismatch')
+
     def test_operator_selection_requires_live_digest_in_all_modes(self):
         from resolver import model_registry
         from scripts.release_agent_artifact import generate_release_agent_v238

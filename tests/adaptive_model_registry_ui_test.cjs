@@ -34,7 +34,7 @@ async function main() {
   const start = source.indexOf('async function adaptiveModelRegistrySettings(parent){');
   const end = source.indexOf('\n async function jarvisControlPage(root){', start);
   assert.ok(start >= 0 && end > start, 'adaptive registry panel must be present');
-  let response = {model: 'eligible-model'};
+  let response = {model: 'eligible-model', live_artifact_verified: true};
   const calls = [];
   const context = {
     el: (tag, text) => new Element(tag, text),
@@ -56,7 +56,7 @@ async function main() {
   assert.ok(check);
   await check.action();
   assert.deepEqual(JSON.parse(JSON.stringify(calls[1].body)), {action: 'select', capability: 'diagnosis'});
-  assert.ok(find(root, node => node.textContent === 'Eligible model: eligible-model. This check does not change the active selection.'));
+  assert.ok(find(root, node => node.textContent === 'Eligible model: eligible-model. Live artifact identity verified for the configured deployment. This check does not change the active selection.'));
   response = {model: null};
   await check.action();
   assert.ok(find(root, node => node.textContent === 'No eligible model found; this check does not change the active selection.'));

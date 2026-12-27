@@ -1311,7 +1311,7 @@ async function adaptiveModelRegistrySettings(parent){
      selection.textContent='Checking registry eligibility…';
      try{
       const result=await request('/model-registry',{action:'select',capability:capability.value});
-      selection.textContent=result?.model?`Eligible model: ${result.model}. This check does not change the active selection.`:'No eligible model found; this check does not change the active selection.';
+      selection.textContent=result?.model?`Eligible model: ${result.model}.${result.live_artifact_verified?' Live artifact identity verified for the configured deployment.':''} This check does not change the active selection.`:'No eligible model found; this check does not change the active selection.';
      }catch(error){
       selection.textContent=`Eligibility check failed: ${error?.message||'unavailable'}`;
      }finally{check.disabled=false;}
