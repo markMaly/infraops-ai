@@ -199,9 +199,9 @@ Production profile verification fails on this blocker; observing a container's
 secret can satisfy only the secret-presence check, not inference acceptance.
 Transport responses preserve a provider-reported model or Gemini `modelVersion`
 as an untrusted claim; an omitted claim remains unknown rather than being copied
-from the request. This does not validate the claim, bind it to a deployment, or
-implement the required alias policy. The current provider argument still denotes
-kind, not a deployment ID.
+from the request. Registry selectors distinguish the stable `provider_id` from
+`provider_kind`, endpoint identity and model identity. Inference remains fail-closed
+until verified acceptance binds the model artifact to the exact deployment.
 Operator model promotion and rollback requests require a server-side Ollama
 identity lookup against `INFRAOPS_OLLAMA_IDENTITY_ORIGIN`, regardless of managed
 mode. The configured local provider must be Ollama and its explicitly configured
@@ -210,6 +210,17 @@ slash); missing or mismatched configuration fails closed. The inventory lookup
 requires a successful HTTP response and rejects duplicate JSON keys; an injected
 opener must not follow redirects. Matching an origin does not prove an immutable
 deployment identity or bind acceptance to that deployment.
+
+Local inference defaults to loopback destinations only. Non-loopback private
+inference servers require `INFRAOPS_AI_LOCAL_TRUSTED_ENDPOINTS` as a JSON object
+mapping the exact configured endpoint URL to its approved IP address list, for
+example `{"https://ollama.internal:11434/v1":["10.20.0.8","fd12:3456::8"]}`.
+Every DNS answer must match that pinned address set; requests connect to a resolved
+approved address while retaining the original HTTP Host and TLS server identity.
+Unlisted hosts, public or link-local addresses, changed DNS identity and redirects
+are rejected. Injected openers are trusted composition adapters and must explicitly
+set `supports_no_redirects=True`; non-loopback endpoints additionally require
+`supports_pinned_local_endpoints=True`. A reported final URL mismatch is rejected.
 
 The training export uses a temporary file and atomic, non-overwriting publication.
 On POSIX, the export is tested for owner-only `0600` permissions in the mandatory

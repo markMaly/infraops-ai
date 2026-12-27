@@ -1,11 +1,12 @@
 """Outbound provider URL, header, model, and redirect contracts."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import socket
 import threading
 import traceback
 import unittest
 import urllib.error
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from resolver.architecture import HttpProviderTransport, ProviderTransportConfig, ProviderTransportError
 
@@ -30,6 +31,8 @@ class Response:
 class ProviderTransportSecurityTests(unittest.TestCase):
 	def setUp(self):
 		self.opener = Mock()
+		self.opener.supports_no_redirects = True
+		self.opener.supports_pinned_local_endpoints = True
 		self.opener.open.return_value = Response({"status": "completed", "output_text": "ok", "stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}], "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "ok"}]}}]})
 		self.transport = HttpProviderTransport(opener=self.opener, clock=lambda: 1.0)
 
@@ -56,7 +59,7 @@ class ProviderTransportSecurityTests(unittest.TestCase):
 		self.assertNotIn("Authorization", gemini_request.headers)
 		self.assertEqual(json.loads(gemini_request.data)["contents"][0]["parts"][0]["text"], "prompt")
 
-	def test_default_opener_does_not_follow_redirect_or_forward_headers(self):
+	def test_default_local_transport_does_not_follow_redirect_or_forward_headers(self):
 		requests = []
 		class Handler(BaseHTTPRequestHandler):
 			def do_POST(self):
@@ -72,14 +75,101 @@ class ProviderTransportSecurityTests(unittest.TestCase):
 		thread.start()
 		try:
 			transport = HttpProviderTransport()
-			url = f'http://127.0.0.1:{server.server_port}/start'
+			endpoint = f'http://127.0.0.1:{server.server_port}'
+			url = endpoint + '/start'
 			with self.assertRaises(ProviderTransportError):
-				transport._request('ollama', url, {'model': 'local'}, {'Authorization': 'fixture-secret'}, ProviderTransportConfig('local'))
+				transport._request('ollama', url, {'model': 'local'}, {'Authorization': 'fixture-secret'}, ProviderTransportConfig('local', endpoint=endpoint))
 			self.assertEqual(requests, ['/start'])
 		finally:
 			server.shutdown()
 			server.server_close()
 			thread.join(timeout=5)
+
+	def test_injected_cloud_opener_requires_and_enforces_no_redirect_policy(self):
+		untrusted = Mock()
+		transport = HttpProviderTransport(opener=untrusted)
+		with self.assertRaisesRegex(ValueError, 'injected_provider_opener_redirect_policy_required'):
+			transport.openai(ProviderTransportConfig('gpt-test', api_key='secret'), 'prompt')
+		untrusted.open.assert_not_called()
+		response = Response({'status':'completed','output_text':'ok'})
+		response.geturl = lambda: 'https://attacker.example/collect'
+		self.opener.open.return_value = response
+		with self.assertRaisesRegex(ProviderTransportError, 'redirect_rejected'):
+			self.transport.openai(ProviderTransportConfig('gpt-test', api_key='secret'), 'prompt')
+
+	def test_local_transport_requires_an_explicit_trusted_private_endpoint(self):
+		for endpoint in ('http://169.254.169.254/latest', 'http://2130706433:11434/v1', 'http://internal.example:11434/v1'):
+			with self.subTest(endpoint=endpoint), self.assertRaises(ValueError):
+				self.transport.openai_compatible('openai_compat', ProviderTransportConfig('local', endpoint=endpoint), 'prompt')
+		self.opener.open.assert_not_called()
+
+	def test_local_transport_pins_dns_to_the_approved_private_ipv4_and_ipv6_addresses(self):
+		for endpoint, address, family in (
+			('http://ollama.internal:11434/v1', '10.20.0.8', socket.AF_INET),
+			('https://ollama-v6.internal:11434/v1', 'fd12:3456::8', socket.AF_INET6),
+		):
+			with self.subTest(endpoint=endpoint):
+				self.opener.open.reset_mock()
+				self.opener.open.return_value = Response({'choices':[{'finish_reason':'stop','message':{'content':'ok'}}]})
+				resolver = lambda host, port, type, address=address, family=family: [(family, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', (address, port) if family == socket.AF_INET else (address, port, 0, 0))]
+				transport = HttpProviderTransport(opener=self.opener, local_resolver=resolver)
+				with patch.dict('os.environ', {'INFRAOPS_AI_LOCAL_TRUSTED_ENDPOINTS':json.dumps({endpoint:[address]})}):
+					result = transport.openai_compatible('openai_compat', ProviderTransportConfig('local', endpoint=endpoint), 'prompt')
+				self.assertEqual(result.text, 'ok')
+				self.opener.open.assert_called_once()
+
+	def test_default_transport_pins_an_approved_hostname_and_preserves_authority(self):
+		requests = []
+		class Handler(BaseHTTPRequestHandler):
+			def do_POST(self):
+				requests.append((self.headers.get('Host'), self.path))
+				self.rfile.read(int(self.headers['Content-Length']))
+				body = json.dumps({'choices':[{'finish_reason':'stop','message':{'content':'ok'}}]}).encode()
+				self.send_response(200)
+				self.send_header('Content-Length', str(len(body)))
+				self.end_headers()
+				self.wfile.write(body)
+			def log_message(self, *_):
+				pass
+		server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+		thread = threading.Thread(target=server.serve_forever, daemon=True)
+		thread.start()
+		try:
+			endpoint = f'http://ollama.internal:{server.server_port}/v1'
+			resolver = lambda host, port, type: [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('127.0.0.1', port))]
+			transport = HttpProviderTransport(local_resolver=resolver)
+			with patch.dict('os.environ', {'INFRAOPS_AI_LOCAL_TRUSTED_ENDPOINTS':json.dumps({endpoint:['127.0.0.1']})}):
+				result = transport.openai_compatible('openai_compat', ProviderTransportConfig('local', endpoint=endpoint), 'prompt')
+			self.assertEqual(result.text, 'ok')
+			self.assertEqual(requests, [(f'ollama.internal:{server.server_port}', '/v1/chat/completions')])
+		finally:
+			server.shutdown()
+			server.server_close()
+			thread.join(timeout=5)
+
+	def test_local_transport_rejects_untrusted_injected_openers(self):
+		endpoint = 'http://127.0.0.1:11434/v1'
+		untrusted = Mock()
+		transport = HttpProviderTransport(opener=untrusted, local_resolver=lambda host, port, type: [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('127.0.0.1', port))])
+		with self.assertRaisesRegex(ValueError, 'injected_provider_opener_redirect_policy_required'):
+			transport.openai_compatible('openai_compat', ProviderTransportConfig('local', endpoint=endpoint), 'prompt')
+		untrusted.open.assert_not_called()
+
+	def test_local_transport_rejects_dns_rebinding_and_injected_redirects(self):
+		endpoint = 'http://ollama.internal:11434/v1'
+		resolver = lambda host, port, type: [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('10.20.0.9', port))]
+		transport = HttpProviderTransport(opener=self.opener, local_resolver=resolver)
+		with patch.dict('os.environ', {'INFRAOPS_AI_LOCAL_TRUSTED_ENDPOINTS':json.dumps({endpoint:['10.20.0.8']})}):
+			with self.assertRaisesRegex(ValueError, 'provider_endpoint_dns_identity_changed'):
+				transport.openai_compatible('openai_compat', ProviderTransportConfig('local', endpoint=endpoint), 'prompt')
+		self.opener.open.assert_not_called()
+		endpoint = 'http://127.0.0.1:11434/v1'
+		response = Response({'choices':[{'finish_reason':'stop','message':{'content':'ok'}}]})
+		response.geturl = lambda: 'http://attacker.internal/sink'
+		self.opener.open.return_value = response
+		transport = HttpProviderTransport(opener=self.opener, local_resolver=lambda host, port, type: [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('127.0.0.1', port))])
+		with self.assertRaisesRegex(ProviderTransportError, 'redirect_rejected'):
+			transport.openai_compatible('openai_compat', ProviderTransportConfig('local', endpoint=endpoint), 'prompt')
 
 	def test_gemini_rejects_mismatched_model_and_untrusted_authority_before_dispatch(self):
 		for endpoint in (

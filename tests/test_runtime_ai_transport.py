@@ -8,6 +8,7 @@ import test_upgrade_v232 as legacy
 from resolver.adaptive_routing import adaptive_route,adaptive_report_valid
 from resolver.runbook_learning import runbook_performance
 from resolver.cloud_prompt_privacy import cloud_diagnostic_prompt
+from resolver.infrastructure.transports.provider_http import HttpProviderTransport
 
 class RuntimeTransportTests(unittest.TestCase):
     def setUp(self):
@@ -32,7 +33,10 @@ class RuntimeTransportTests(unittest.TestCase):
         self.addCleanup(env.stop)
         p=patch("urllib.request.build_opener")
         self.opener=p.start().return_value
+        self.opener.supports_no_redirects=True
+        self.opener.supports_pinned_local_endpoints=True
         self.addCleanup(p.stop)
+        self.env['HttpProviderTransport']=lambda: HttpProviderTransport(opener=self.opener)
     def response(self,data):
         response = io.BytesIO(json.dumps(data).encode())
         response.status = 200
@@ -55,6 +59,7 @@ class RuntimeTransportTests(unittest.TestCase):
             return real_import(name, globals, locals, fromlist, level)
         with patch('builtins.__import__', side_effect=isolated_import):
             exec(compile(block, '<generated-v232>', 'exec'), self.env)
+            self.env['HttpProviderTransport']=lambda: HttpProviderTransport(opener=self.opener)
             self.settings['ai_mode'] = 'local_only'
             self.env['resolver_settings'] = lambda: dict(self.settings)
             with self.assertRaises(RuntimeError):

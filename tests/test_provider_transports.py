@@ -26,6 +26,8 @@ class Response:
 class ProviderTransportTests(unittest.TestCase):
 	def setUp(self):
 		self.opener = Mock()
+		self.opener.supports_no_redirects = True
+		self.opener.supports_pinned_local_endpoints = True
 		self.transport = HttpProviderTransport(opener=self.opener, clock=lambda: 1.0)
 
 	def call(self, payload, method, endpoint=None):

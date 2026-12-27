@@ -5,9 +5,13 @@ an eligible model and explicitly choose a provider before invoking a transport.
 """
 from __future__ import annotations
 
-import json
+import http.client
 import ipaddress
+import json
+import os
 import re
+import socket
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -37,10 +41,104 @@ class ProviderTransportConfig:
 	endpoint: str = ""
 
 
-class HttpProviderTransport:
-	"""Native provider HTTP implementation; injected openers must not follow redirects."""
+def _local_endpoint_identity(endpoint: str) -> tuple[str, str, int, str]:
+	parts = urllib.parse.urlsplit(endpoint)
+	if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None
+			or parts.password is not None or parts.query or parts.fragment):
+		raise ValueError("provider_endpoint_invalid_authority")
+	try:
+		explicit_port = parts.port
+		port = explicit_port if explicit_port is not None else (443 if parts.scheme == "https" else 80)
+		host = parts.hostname.encode("idna").decode("ascii").lower().rstrip(".")
+	except (UnicodeError, ValueError):
+		raise ValueError("provider_endpoint_invalid_authority") from None
+	try:
+		host = str(ipaddress.ip_address(host))
+	except ValueError:
+		pass
+	path = parts.path.rstrip("/")
+	if not 0 < port <= 65535 or any(ord(char) < 32 for char in path):
+		raise ValueError("provider_endpoint_invalid_authority")
+	return parts.scheme, host, port, path
 
-	def __init__(self, *, opener: Any = None, clock: Callable[[], float] = time.monotonic):
+
+def _normalized_ip(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+	try:
+		address = ipaddress.ip_address(value.split("%", 1)[0])
+	except (ValueError, AttributeError):
+		raise ValueError("provider_endpoint_dns_invalid") from None
+	if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+		return address.ipv4_mapped
+	return address
+
+
+def _resolve_local_endpoint(endpoint: str, resolver: Callable[..., Any]) -> tuple[str, ...]:
+	identity = _local_endpoint_identity(endpoint)
+	_scheme, host, port, _path = identity
+	try:
+		literal = ipaddress.ip_address(host)
+	except ValueError:
+		literal = None
+	literal_loopback = literal is not None and (literal.is_loopback or bool(getattr(literal, "ipv4_mapped", None) and literal.ipv4_mapped.is_loopback))
+	localhost_name = host == "localhost"
+	approved_addresses = None
+	if not localhost_name and not literal_loopback:
+		try:
+			trusted = json.loads(os.environ.get("INFRAOPS_AI_LOCAL_TRUSTED_ENDPOINTS", "{}"))
+		except (TypeError, json.JSONDecodeError):
+			raise ValueError("provider_endpoint_trust_configuration_invalid") from None
+		if not isinstance(trusted, dict):
+			raise ValueError("provider_endpoint_trust_configuration_invalid")
+		for approved_endpoint, entries in trusted.items():
+			if not isinstance(approved_endpoint, str):
+				raise ValueError("provider_endpoint_trust_configuration_invalid")
+			try:
+				approved_identity = _local_endpoint_identity(approved_endpoint)
+			except ValueError:
+				raise ValueError("provider_endpoint_trust_configuration_invalid") from None
+			if approved_identity == identity:
+				approved_addresses = entries
+				break
+		if not isinstance(approved_addresses, list) or not approved_addresses or len(approved_addresses) > 64:
+			raise ValueError("provider_endpoint_not_authorized")
+		try:
+			approved = {_normalized_ip(address) for address in approved_addresses if isinstance(address, str)}
+		except ValueError:
+			raise ValueError("provider_endpoint_trust_configuration_invalid") from None
+		if len(approved) != len(approved_addresses) or not approved:
+			raise ValueError("provider_endpoint_trust_configuration_invalid")
+		if any(not (address.is_private or address.is_loopback) or address.is_link_local or address.is_multicast
+				or address.is_unspecified or address.is_reserved for address in approved):
+			raise ValueError("provider_endpoint_not_authorized")
+	else:
+		approved = None
+	if literal is not None:
+		discovered = [_normalized_ip(host)]
+	else:
+		try:
+			records = resolver(host, port, type=socket.SOCK_STREAM)
+		except (OSError, TypeError, ValueError):
+			raise ValueError("provider_endpoint_dns_unavailable") from None
+		if not isinstance(records, (list, tuple)) or not records or len(records) > 64:
+			raise ValueError("provider_endpoint_dns_invalid")
+		try:
+			discovered = [_normalized_ip(record[4][0]) for record in records]
+		except (IndexError, TypeError):
+			raise ValueError("provider_endpoint_dns_invalid") from None
+	if localhost_name or literal_loopback:
+		if any(not address.is_loopback for address in discovered):
+			raise ValueError("provider_endpoint_not_authorized")
+	elif not {str(address) for address in discovered}.issubset({str(address) for address in approved}):
+		raise ValueError("provider_endpoint_dns_identity_changed")
+	return tuple(sorted({str(address) for address in discovered}))
+
+
+class HttpProviderTransport:
+	"""Provider HTTP transport with pinned local destinations and bounded, injectable I/O."""
+
+	def __init__(self, *, opener: Any = None, clock: Callable[[], float] = time.monotonic,
+			local_resolver: Callable[..., Any] = socket.getaddrinfo):
+		self._injected_opener = opener is not None
 		if opener is None:
 			class RejectRedirect(urllib.request.HTTPRedirectHandler):
 				def redirect_request(self, *args: Any, **kwargs: Any) -> None:
@@ -48,6 +146,48 @@ class HttpProviderTransport:
 			opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), RejectRedirect())
 		self._opener = opener
 		self._clock = clock
+		self._local_resolver = local_resolver
+
+	def _open_local(self, url: str, base_endpoint: str, method: str, body: bytes | None,
+			headers: dict[str, str], timeout: float, max_bytes: int) -> tuple[int, bytes]:
+		base = _local_endpoint_identity(base_endpoint)
+		target = _local_endpoint_identity(url)
+		if target[:3] != base[:3] or not target[3].startswith(base[3] + "/"):
+			raise ValueError("provider_endpoint_not_authorized")
+		addresses = _resolve_local_endpoint(base_endpoint, self._local_resolver)
+		request = urllib.request.Request(url, data=body, headers=headers, method=method)
+		if self._injected_opener:
+			if getattr(self._opener, "supports_no_redirects", False) is not True:
+				raise ValueError("injected_provider_opener_redirect_policy_required")
+			if any(not ipaddress.ip_address(address).is_loopback for address in addresses) and getattr(self._opener, "supports_pinned_local_endpoints", False) is not True:
+				raise ValueError("injected_provider_opener_pinning_required")
+			with self._opener.open(request, timeout=timeout) as response:
+				final_url = getattr(response, "geturl", None)
+				actual_url = final_url() if callable(final_url) else None
+				if isinstance(actual_url, str) and actual_url != url:
+					raise ProviderTransportError("local", {"kind": "redirect_rejected", "retryable": False})
+				status = self._require_success_status(response, "local")
+				raw = response.read(max_bytes + 1)
+			return status, raw
+		parts = urllib.parse.urlsplit(url)
+		port = parts.port or (443 if parts.scheme == "https" else 80)
+		connection_type = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+		connection = connection_type(parts.hostname, port=port, timeout=timeout)
+		try:
+			sock = socket.create_connection((addresses[0], port), timeout=timeout)
+			if parts.scheme == "https":
+				sock = ssl.create_default_context().wrap_socket(sock, server_hostname=parts.hostname)
+			connection.sock = sock
+			path = urllib.parse.urlunsplit(("", "", parts.path or "/", "", ""))
+			connection.request(method, path, body=body, headers=headers)
+			response = connection.getresponse()
+			status = response.status
+			raw = response.read(max_bytes + 1)
+			if type(status) is not int or not 200 <= status < 300:
+				raise ProviderTransportError("local", {"kind": "unexpected_http_status", "retryable": False}, status if type(status) is int else None)
+			return status, raw
+		finally:
+			connection.close()
 
 	@staticmethod
 	def _validate_endpoint(url: str, *, local: bool = False) -> None:
@@ -90,12 +230,23 @@ class HttpProviderTransport:
 		body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
 		if len(body) > 1_048_576:
 			raise ProviderTransportError(provider, {"kind": "request_too_large", "retryable": False})
-		request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", **headers}, method="POST")
+		request_headers = {"Content-Type": "application/json", **headers}
+		local_endpoint = config.endpoint or "http://127.0.0.1:11434"
 		started = self._clock()
 		try:
-			with self._opener.open(request, timeout=config.timeout) as response:
-				status = self._require_success_status(response, provider)
-				raw = response.read(config.max_response_bytes + 1)
+			if local:
+				status, raw = self._open_local(url, local_endpoint, "POST", body, request_headers, config.timeout, config.max_response_bytes)
+			else:
+				if self._injected_opener and getattr(self._opener, "supports_no_redirects", False) is not True:
+					raise ValueError("injected_provider_opener_redirect_policy_required")
+				request = urllib.request.Request(url, data=body, headers=request_headers, method="POST")
+				with self._opener.open(request, timeout=config.timeout) as response:
+					final_url = getattr(response, "geturl", None)
+					actual_url = final_url() if callable(final_url) else None
+					if isinstance(actual_url, str) and actual_url != url:
+						raise ProviderTransportError(provider, {"kind": "redirect_rejected", "retryable": False})
+					status = self._require_success_status(response, provider)
+					raw = response.read(config.max_response_bytes + 1)
 		except urllib.error.HTTPError as exc:
 			retry_after = exc.headers.get("Retry-After") if exc.headers else None
 			if not isinstance(retry_after, str) or not re.fullmatch(r"[0-9]{1,5}", retry_after) or int(retry_after) > 86400:
@@ -180,11 +331,8 @@ class HttpProviderTransport:
 			raise ValueError("invalid_provider_transport_config")
 		url = endpoint.rstrip("/") + "/api/tags"
 		self._validate_endpoint(url, local=True)
-		request = urllib.request.Request(url, method="GET")
 		try:
-			with self._opener.open(request, timeout=timeout) as response:
-				self._require_success_status(response, "ollama")
-				raw = response.read(1_048_577)
+			_status, raw = self._open_local(url, endpoint, "GET", None, {"Accept": "application/json"}, timeout, 1_048_576)
 		except (urllib.error.URLError, TimeoutError, OSError):
 			raise ProviderTransportError("ollama", classify_provider_error(None)) from None
 		if len(raw) > 1_048_576:

@@ -77,6 +77,8 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		self.assertTrue(claims)
 		exec(compile(ast.Module(body=[claims[-1], classes[-1]], type_ignores=[]), '<generated-transport>', 'exec'), transport_globals)
 		opener = MagicMock()
+		opener.supports_no_redirects = True
+		opener.supports_pinned_local_endpoints = True
 		response = opener.open.return_value.__enter__.return_value
 		response.read.return_value = b'{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]}'
 		response.status = 200

@@ -59,6 +59,8 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 		for method, body, usage_key, input_key, output_key in cases:
 			with self.subTest(provider=method):
 				opener = Mock()
+				opener.supports_no_redirects = True
+				opener.supports_pinned_local_endpoints = True
 				transport = HttpProviderTransport(opener=opener)
 				config = ProviderTransportConfig('model-x')
 				def invoke(payload):
@@ -330,6 +332,8 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 					'uuid':uuid,'time':time,'periods':lambda:(None,0,0),'budget_settings':lambda db:settings,'cost_sum':cost_sum}
 				exec(compile(ast.Module(body=nodes,type_ignores=[]),'<ledger>','exec'),ledger)
 				opener=Mock()
+				opener.supports_no_redirects=True
+				opener.supports_pinned_local_endpoints=True
 				opener.open.return_value=Response({'status':'completed','output_text':'ok','service_tier':'priority','usage':{'input_tokens':2,'output_tokens':1}})
 				transport=HttpProviderTransport(opener=opener)
 				@contextmanager
