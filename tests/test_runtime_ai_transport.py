@@ -131,12 +131,15 @@ class RuntimeTransportTests(unittest.TestCase):
         calls=[]
         verified_artifacts=[]
         artifact_digest = {'value': digest}
+        replace_during_dispatch = {'enabled': False}
         class AcceptedTransport:
             def verify_artifact_digest(self, observed_endpoint, observed_model):
                 verified_artifacts.append((observed_endpoint, observed_model))
                 return artifact_digest['value']
             def ollama(self,config,prompt):
                 calls.append((config,prompt))
+                if replace_during_dispatch['enabled']:
+                    artifact_digest['value'] = 'b' * 64
                 return ProviderResponse('Verified deployment advice.',1,1,model,'request-1')
         self.env['HttpProviderTransport']=AcceptedTransport
         with patch.dict(os.environ,env,clear=False):
@@ -145,8 +148,17 @@ class RuntimeTransportTests(unittest.TestCase):
         self.assertEqual(len(calls),1)
         self.assertEqual(calls[0][0].model,model)
         self.assertEqual(calls[0][0].endpoint,endpoint)
-        self.assertEqual(verified_artifacts, [(endpoint, model)])
+        self.assertEqual(verified_artifacts, [(endpoint, model), (endpoint, model)])
         calls.clear()
+        artifact_digest['value'] = digest
+        replace_during_dispatch['enabled'] = True
+        with patch.dict(os.environ,env,clear=False):
+            with self.assertRaisesRegex(RuntimeError, 'Configured AI backends unavailable'):
+                self.ai(self.case,'analysis','private','session')
+        self.assertEqual(len(calls),1)
+        self.assertEqual(len(verified_artifacts),4)
+        calls.clear()
+        replace_during_dispatch['enabled'] = False
         artifact_digest['value'] = 'b' * 64
         with patch.dict(os.environ,env,clear=False):
             with self.assertRaisesRegex(RuntimeError, 'Configured AI backends unavailable'):

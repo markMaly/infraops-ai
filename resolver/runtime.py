@@ -659,6 +659,8 @@ def resolver_ai(case, stage, prompt, session, jira_references=None, *, runtime_p
 				result=transport.openai_compatible(provider_kind, config, local_prompt)
 		except ProviderTransportError as exc:
 			raise RuntimeError(str(exc)) from exc
+		if provider_kind == 'ollama':
+			check_model_eligibility('local', local_config, transport)
 		if not result.text.strip():
 			raise ValueError('Empty local model response')
 		return result.text

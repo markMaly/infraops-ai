@@ -190,8 +190,14 @@ history are committed in one transaction after the network verification complete
 no database transaction is held across HTTP. Eligibility rechecks model state,
 artifact digest, provider ID and kind, backend, endpoint, deployment ID, and fresh
 acceptance/observation timestamps. Changing any identity dimension prevents reuse.
-The generated release runtime is flattened from the same resolver module and has
-package/generated regression coverage for migration and acceptance.
+The Ollama runtime checks the manifest immediately before dispatch and again after
+response; a changed digest rejects the response. Ollama inference still addresses a
+mutable model name and reports that name rather than an immutable artifact digest, so
+these checks cannot detect an artifact swapped and restored during one request. The
+response is not cryptographically bound to the accepted artifact; deployments that
+require that guarantee must not treat Ollama name-based dispatch as artifact-bound
+inference. The generated release runtime is flattened from the same resolver module
+and has package/generated regression coverage for migration and acceptance.
 
 Other local provider kinds and all cloud providers remain fail-closed for registry
 inference. Cloud identity evidence is not assigned a fabricated artifact digest;
