@@ -419,15 +419,22 @@ class EventBusEmergencyStopTests(unittest.TestCase):
                 )
             )
             drained = estop.drain_outbox()
-            # Fail-closed: mutating under E-Stop must not cleanly deliver effects.
+            # E-Stop is a transient hold: deny effects without acknowledging the event.
             self.assertEqual(effects["n"], 0)
             statuses = [r.get("status") for r in (drained.get("results") or [])]
-            self.assertTrue(
-                any(s in {"error", "policy_denied"} for s in statuses)
-                or drained.get("retried", 0) >= 1
-                or drained.get("dlq", 0) >= 1,
-                msg=f"expected policy deny path, got {drained}",
-            )
+            self.assertIn("error", statuses, msg=f"expected retryable policy hold, got {drained}")
+            self.assertGreaterEqual(drained.get("retried", 0), 1, msg=f"expected retry, got {drained}")
+            self.assertEqual(estop.outbox_status_counts().get("retry"), 1)
+            with closing(estop._connect()) as db:
+                event_id = db.execute("SELECT event_id FROM bus_outbox WHERE status='retry'").fetchone()[0]
+                receipts = db.execute("SELECT count(*) FROM bus_receipts").fetchone()[0]
+            self.assertEqual(receipts, 0, "stop denial must not persist a consumer acknowledgement")
+
+            estop.set_policy_context(trusted())
+            with closing(estop._connect()) as db, db:
+                db.execute("UPDATE bus_outbox SET available_at=? WHERE event_id=?", (time.time() - 1, event_id))
+            estop.drain_outbox()
+            self.assertEqual(effects["n"], 1)
 
 
 class EventBusStateMachineTests(unittest.TestCase):

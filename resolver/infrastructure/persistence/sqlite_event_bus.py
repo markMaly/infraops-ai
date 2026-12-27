@@ -1993,8 +1993,8 @@ class SqliteEventBus:
                     consumer_kind=consumer.kind,
                 )
             halt = str(gate.get("halt_reason") or "")
-            # Unknown safety / physical deny → error so outbox retries (no fabricated allow).
-            if halt in {"fail_closed", "physical_writes_forbidden"}:
+            # Unknown safety / physical deny / active stop must not acknowledge the event.
+            if halt in {"fail_closed", "physical_writes_forbidden", "emergency_stop"}:
                 return {
                     "status": "error",
                     "consumer_id": consumer.consumer_id,
