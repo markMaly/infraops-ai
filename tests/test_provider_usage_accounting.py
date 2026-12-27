@@ -125,11 +125,7 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 			with closing(sqlite3.connect(database)) as db, db:
 				db.execute('CREATE TABLE ai_cost (id TEXT PRIMARY KEY, model TEXT, input INTEGER, cached INTEGER, output INTEGER, usd REAL, state TEXT)')
 				db.execute("INSERT INTO ai_cost VALUES ('reservation-id','model-x',0,0,0,0.5,'reserved')")
-			@contextmanager
-			def ledger_connect(path):
-				with closing(sqlite3.connect(path)) as db, db:
-					yield db
-			settle_globals = {'sqlite3': SimpleNamespace(connect=ledger_connect), 'DB': database, 'RATES': {'model-x': (1, 1, 1)}}
+			settle_globals = {'sqlite3': sqlite3, 'DB': database, 'RATES': {'model-x': (1, 1, 1)}}
 			exec(compile(ast.Module(body=[settle], type_ignores=[]), '<settlement>', 'exec'), settle_globals)
 			transport = SimpleNamespace(openai=Mock(return_value=ProviderResponse('advisory')))
 			db = SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchall=lambda: []))

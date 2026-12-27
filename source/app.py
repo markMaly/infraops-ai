@@ -571,14 +571,32 @@ def reserve_cost(payload,session,incident):
     return ident
 
 def settle_cost(ident,response):
-    with sqlite3.connect(DB) as db: model=db.execute('select model from ai_cost where id=?',(ident,)).fetchone()[0]
-    u=response.get('usage') or {}; a,b,c=RATES[model]
-    try:
-        i=u['input_tokens']; o=u['output_tokens']; k=(u.get('input_tokens_details') or {}).get('cached_tokens',0)
-        if any(type(x)!=int or x<0 for x in (i,o,k)) or k>i: raise ValueError()
-    except (ValueError,KeyError,TypeError): return # Keep reservation if usage unknown.
-    usd=((i-k)*a+k*b+o*c)/1000000
-    with sqlite3.connect(DB) as db: db.execute("update ai_cost set input=?,cached=?,output=?,usd=?,state='measured' where id=?",(i,k,o,usd,ident))
+    from contextlib import closing
+    if not isinstance(response,dict): raise ValueError('invalid_cost_response')
+    with closing(sqlite3.connect(DB,timeout=20)) as db,db:
+        db.execute('begin immediate')
+        row=db.execute('select model,input,cached,output,state from ai_cost where id=?',(ident,)).fetchone()
+        if not row: raise ValueError('cost_reservation_not_found')
+        model,previous_input,previous_cached,previous_output,state=row
+        if state not in ('reserved','measured'): raise ValueError('invalid_cost_reservation_state')
+        if 'usage' not in response:
+            if state=='measured': raise ValueError('cost_settlement_already_measured')
+            return 'reconciliation_required'
+        u=response['usage']
+        if not isinstance(u,dict): raise ValueError('invalid_cost_usage')
+        details=u.get('input_tokens_details',{})
+        if not isinstance(details,dict): raise ValueError('invalid_cost_usage')
+        i=u.get('input_tokens'); o=u.get('output_tokens'); k=details.get('cached_tokens',0)
+        if any(type(x)!=int or x<0 for x in (i,o,k)) or k>i: raise ValueError('invalid_cost_usage')
+        if state=='measured':
+            if (i,k,o)!=(previous_input,previous_cached,previous_output): raise ValueError('cost_settlement_conflict')
+            return 'measured'
+        if state!='reserved': raise ValueError('invalid_cost_reservation_state')
+        if model not in RATES: raise ValueError('cost_tariff_unavailable')
+        a,b,c=RATES[model]
+        usd=((i-k)*a+k*b+o*c)/1000000
+        db.execute("update ai_cost set input=?,cached=?,output=?,usd=?,state='measured' where id=? and state='reserved'",(i,k,o,usd,ident))
+        return 'measured'
 
 def cost_overview():
     s=budget_settings(); now,day,month=periods(); tz=LOCAL_TZ
