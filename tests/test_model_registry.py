@@ -3,6 +3,7 @@ import io
 import json
 import sqlite3
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import closing
@@ -108,6 +109,73 @@ class ModelRegistryTests(unittest.TestCase):
         transition_model(self.db,"retired","retired")
         with self.assertRaises(ValueError):
             transition_model(self.db,"retired","active")
+
+    def test_retired_and_quarantined_models_cannot_be_reselected_or_reactivated(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree=ast.parse(generate_release_agent_v238()['agent'])
+        namespace=dict(vars(model_registry))
+        for name in ('select_local_model', 'transition_model'):
+            node=[item for item in tree.body if isinstance(item,ast.FunctionDef) and item.name==name][-1]
+            exec(compile(ast.Module(body=[node],type_ignores=[]),'<generated-registry>','exec'),namespace)
+        for target in ('retired-target','quarantined-target'):
+            register_local_model(self.db,target,self.digest)
+            self.benchmark(target)
+        register_local_model(self.db,'current',self.digest)
+        self.benchmark('current')
+        select_local_model(self.db,'retired-target',self.digest,'')
+        select_local_model(self.db,'quarantined-target',self.digest,'retired-target')
+        select_local_model(self.db,'current',self.digest,'quarantined-target')
+        for target,state in (('retired-target','retired'),('quarantined-target','quarantined')):
+            transition_model(self.db,target,state)
+            for select in (select_local_model,namespace['select_local_model']):
+                for action in ('promote','rollback'):
+                    with self.subTest(target=target,action=action,select=select), self.assertRaises(ValueError):
+                        select(self.db,target,self.digest,'current',action=action)
+            for transition in (transition_model,namespace['transition_model']):
+                for desired in ('candidate','validated','active','draining'):
+                    with self.subTest(target=target,desired=desired,transition=transition), self.assertRaises(ValueError):
+                        transition(self.db,target,desired)
+            with closing(sqlite3.connect(self.db)) as db:
+                self.assertEqual(db.execute('SELECT state FROM ai_model_registry WHERE model=?',(target,)).fetchone()[0],state)
+        self.assertEqual(self.current()['local_model'],'current')
+        self.assertEqual(len(local_model_registry_snapshot(self.db)['history']),3)
+
+    def test_retirement_and_rollback_are_serialized(self):
+        for model in ('old','new'):
+            register_local_model(self.db,model,self.digest)
+            self.benchmark(model)
+        select_local_model(self.db,'old',self.digest,'')
+        select_local_model(self.db,'new',self.digest,'old')
+        barrier=threading.Barrier(2)
+        errors=[]
+        def retire():
+            try:
+                barrier.wait()
+                transition_model(self.db,'old','retired')
+            except Exception as exc:
+                errors.append(exc)
+        def rollback():
+            try:
+                barrier.wait()
+                select_local_model(self.db,'old',self.digest,'new',action='rollback')
+            except ValueError:
+                pass
+            except Exception as exc:
+                errors.append(exc)
+        threads=[threading.Thread(target=retire),threading.Thread(target=rollback)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(errors,[])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT state FROM ai_model_registry WHERE model='old'").fetchone()[0],'retired')
+        with self.assertRaisesRegex(ValueError,'retired_model_immutable'):
+            transition_model(self.db,'old','active')
+        self.assertIsNone(eligible_model_for_inference(self.db,'old','diagnosis','local'))
 
     def test_request_discovery_cannot_fabricate_or_replace_provider_evidence(self):
         now=time.time()

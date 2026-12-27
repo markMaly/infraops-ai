@@ -100,6 +100,8 @@ def transition_model(database, model, state, *, reason="operator", now=None):
         previous=row[0]
         if previous == "retired" and state != "retired":
             raise ValueError("retired_model_immutable")
+        if previous == "quarantined" and state not in ("quarantined", "retired"):
+            raise ValueError("quarantined_model_immutable")
         db.execute("UPDATE ai_model_registry SET state=? WHERE model=?",(state,model))
         db.execute("INSERT INTO ai_model_lifecycle(model,previous,state,reason,observed) VALUES (?,?,?,?,?)",(model,previous,state,str(reason),observed))
     return {"model":model,"previous":previous,"state":state,"observed":observed,"authority":"none"}
@@ -253,8 +255,8 @@ def select_local_model(database,model,observed_digest,expected_current,*,action=
         db.execute("BEGIN IMMEDIATE")
         model_registry_schema(db)
         row=db.execute("SELECT artifact_sha256,registered,state FROM ai_model_registry WHERE model=?",(model,)).fetchone()
-        if not row or row[0]!=observed_digest or row[2]=="quarantined":
-            raise ValueError("Model artifact unavailable or quarantined")
+        if not row or row[0]!=observed_digest or row[2] in ("quarantined", "retired"):
+            raise ValueError("Model artifact unavailable, quarantined or retired")
         settings=db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
         if not settings:
             raise ValueError("Explicit resolver configuration required")
