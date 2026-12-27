@@ -60,6 +60,8 @@ The model registry rejects request-supplied `discover` records: authenticated in
 
 Gemini transport uses the `x-goog-api-key` header and currently accepts only the exact official endpoint for the selected model. Enterprise Gemini endpoints and model replacement when the configured endpoint still names another model fail closed; they require a provider-authorized endpoint and model-binding design before use. Runtime inference uses the redirect-rejecting default opener. Other transport hardening, including general injected-opener security and cloud authority validation, remains incomplete.
 
+Cloud secret-file configuration is provider-specific: `INFRAOPS_AI_CLOUD_OPENAI_SECRET_FILE`, `INFRAOPS_AI_CLOUD_ANTHROPIC_SECRET_FILE`, or `INFRAOPS_AI_CLOUD_GEMINI_SECRET_FILE`. The ambiguous legacy `INFRAOPS_AI_CLOUD_SECRET_FILE` is rejected; operators must remove it and configure the intended provider's file explicitly. Default paths remain `/run/secrets/openai`, `/run/secrets/anthropic`, and `/run/secrets/gemini`.
+
 ---
 
 ## Cross-cutting loops (what “functional” means)

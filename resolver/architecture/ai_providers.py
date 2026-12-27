@@ -285,9 +285,11 @@ def resolve_provider_config(backend: str, *, kind: str | None = None, model: str
     resolved_endpoint = endpoint if endpoint is not None else os.environ.get(f"{env_prefix}_URL", "")
     credential = ""
     if backend == "cloud" and provider not in ("null", "deterministic"):
+        if os.environ.get("INFRAOPS_AI_CLOUD_SECRET_FILE", "").strip():
+            raise ValueError("ambiguous_cloud_secret_file_configuration")
         env_name = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "gemini": "GEMINI_API_KEY"}[provider]
         credential = os.environ.get(env_name, "").strip()
-        secret_path = os.environ.get(f"{env_prefix}_SECRET_FILE", f"/run/secrets/{provider}").strip()
+        secret_path = os.environ.get(f"{env_prefix}_{provider.upper()}_SECRET_FILE", f"/run/secrets/{provider}").strip()
         if not credential and secret_path:
             try:
                 credential = Path(secret_path).read_text(encoding="utf-8").strip()

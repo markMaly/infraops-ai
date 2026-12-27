@@ -38,9 +38,19 @@ class ProviderConfigurationTests(unittest.TestCase):
 		with tempfile.TemporaryDirectory() as directory:
 			secret = Path(directory) / "anthropic"
 			secret.write_text("anthropic-file-secret\n", encoding="utf-8")
-			with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "", "INFRAOPS_AI_CLOUD_SECRET_FILE": str(secret)}, clear=False):
-				config = resolve_provider_config("cloud", kind="anthropic", model="claude-x")
-		self.assertEqual(config.credential, "anthropic-file-secret")
+			with patch.dict(os.environ, {"INFRAOPS_AI_CLOUD_ANTHROPIC_SECRET_FILE": str(secret), "INFRAOPS_AI_CLOUD_OPENAI_SECRET_FILE": "", "INFRAOPS_AI_CLOUD_GEMINI_SECRET_FILE": ""}, clear=True):
+				anthropic = resolve_provider_config("cloud", kind="anthropic", model="claude-x")
+				openai = resolve_provider_config("cloud", kind="openai", model="gpt-x")
+				gemini = resolve_provider_config("cloud", kind="gemini", model="gemini-x")
+		self.assertEqual(anthropic.credential, "anthropic-file-secret")
+		self.assertEqual(openai.credential, "")
+		self.assertEqual(gemini.credential, "")
+
+	def test_legacy_generic_secret_file_is_rejected_for_all_cloud_providers(self):
+		with patch.dict(os.environ, {"INFRAOPS_AI_CLOUD_SECRET_FILE": "legacy-file", "OPENAI_API_KEY": "explicit"}, clear=True):
+			for provider in ("openai", "anthropic", "gemini"):
+				with self.subTest(provider=provider), self.assertRaisesRegex(ValueError, "ambiguous_cloud_secret_file_configuration"):
+					resolve_provider_config("cloud", kind=provider, model="model")
 
 	def test_unknown_provider_is_rejected(self):
 		with self.assertRaises(ValueError):

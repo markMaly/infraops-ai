@@ -63,6 +63,14 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		self.assertEqual(request.full_url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent')
 		self.assertEqual(request.headers['X-goog-api-key'], 'gemini-secret')
 		self.assertNotIn('secret', request.full_url)
+		from resolver.architecture import ai_providers
+		resolvers = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'resolve_provider_config']
+		self.assertTrue(resolvers)
+		provider_globals = dict(vars(ai_providers))
+		exec(compile(ast.Module(body=[resolvers[-1]], type_ignores=[]), '<generated-provider-config>', 'exec'), provider_globals)
+		with patch.dict('os.environ', {'INFRAOPS_AI_CLOUD_SECRET_FILE': 'legacy'}, clear=True):
+			with self.assertRaisesRegex(ValueError, 'ambiguous_cloud_secret_file_configuration'):
+				provider_globals['resolve_provider_config']('cloud', kind='gemini', model='gemini-test')
 
 	def test_package_and_generated_runtime_resolve_registry_without_package_dependency(self):
 		from scripts.release_agent_artifact import generate_release_agent_v238
