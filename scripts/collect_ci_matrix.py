@@ -144,16 +144,21 @@ def _authoritative_runs(runs: list[dict[str, Any]], sha: str) -> dict[str, dict[
     for stem, rows in candidates.items():
         if not rows:
             continue
-        def key(run):
-            number = run.get("run_number", 0)
-            attempt = run.get("run_attempt", 0)
-            if type(number) is not int or number < 0 or type(attempt) is not int or attempt < 0:
-                raise ValueError("invalid_run_identity")
-            return (number, attempt, run.get("updated_at", ""), run["id"])
-        ordered = sorted(rows, key=key, reverse=True)
-        if len(ordered) > 1 and key(ordered[0]) == key(ordered[1]):
-            raise ValueError("ambiguous_or_untrusted_workflow")
-        selected[stem] = ordered[0]
+        run_ids = {}
+        run_numbers = {}
+        attempts = set()
+        for run in rows:
+            number = _positive_id(run.get("run_number"))
+            attempt = _positive_id(run.get("run_attempt"))
+            run_id = run["id"]
+            if (run_ids.get(run_id, number) != number
+                    or run_numbers.get(number, run_id) != run_id
+                    or (run_id, attempt) in attempts):
+                raise ValueError("ambiguous_or_untrusted_workflow")
+            run_ids[run_id] = number
+            run_numbers[number] = run_id
+            attempts.add((run_id, attempt))
+        selected[stem] = max(rows, key=lambda run: (run["run_number"], run["run_attempt"]))
     return selected
 
 

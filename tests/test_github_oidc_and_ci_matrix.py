@@ -176,7 +176,7 @@ class GithubOidcAndCiMatrixTests(unittest.TestCase):
                 repo = {"id": 1481354243, "full_name": collect_ci_matrix.REPOSITORY}
                 workflow = {"id": 7, "workflow_id": 440077529, "head_sha": sha,
                             "path": ".github/workflows/resolver-tests.yml", "run_attempt": 2,
-                            "event": "pull_request", "repository": repo, "head_repository": repo}
+                            "run_number": 1, "event": "pull_request", "repository": repo, "head_repository": repo}
                 page = {"total_count": 1, "workflow_runs": [workflow]}
                 jobs = [dict(valid, id=i, run_id=7, run_attempt=2,
                              check_run_url=f"{collect_ci_matrix.API}/check-runs/{i}")
@@ -188,6 +188,30 @@ class GithubOidcAndCiMatrixTests(unittest.TestCase):
                 with patch.object(collect_ci_matrix, "_http_json", side_effect=responses):
                     result = collect_ci_matrix.fetch_check_conclusions(sha, token="fixture")
                 self.assertEqual(result["tests"], expected)
+
+    def test_failed_latest_attempt_cannot_reuse_successful_job(self):
+        from unittest.mock import patch
+
+        sha = "a" * 40
+        repo = {"id": 1481354243, "full_name": collect_ci_matrix.REPOSITORY}
+        run = {"id": 7, "workflow_id": 440077529, "head_sha": sha,
+               "path": ".github/workflows/resolver-tests.yml", "run_number": 1,
+               "run_attempt": 2, "event": "push", "repository": repo,
+               "head_repository": repo, "status": "completed", "conclusion": "failure"}
+        page = {"total_count": 1, "workflow_runs": [run]}
+        job = {"id": 20, "name": "tests", "run_id": 7, "run_attempt": 2,
+               "head_sha": sha, "status": "completed", "conclusion": "failure",
+               "check_run_url": f"{collect_ci_matrix.API}/check-runs/20"}
+        check = {"id": 20, "name": "tests", "head_sha": sha,
+                 "status": "completed", "conclusion": "failure",
+                 "app": {"slug": "github-actions", "id": 15368},
+                 "details_url": f"https://github.com/{collect_ci_matrix.REPOSITORY}/actions/runs/7/job/20"}
+        responses = [page, {"total_count": 1, "jobs": [job]}, check, page]
+        with patch.object(collect_ci_matrix, "_http_json", side_effect=responses) as http:
+            result = collect_ci_matrix.fetch_check_conclusions(sha, token="fixture")
+        self.assertEqual(result["tests"], "failure")
+        self.assertIn("/runs/7/attempts/2/jobs?", http.call_args_list[1].args[0])
+        self.assertFalse(collect_ci_matrix.matrix_from_conclusions(result, source_sha=sha)["unique_required_ci"])
 
     def test_invalid_workflow_or_page_rejected(self):
         from unittest.mock import patch
@@ -277,6 +301,27 @@ class GithubOidcAndCiMatrixTests(unittest.TestCase):
         rerun = {**base, "id": 10, "run_attempt": 2, "updated_at": "2026-12-24T02:00:00Z"}
         selected = collect_ci_matrix._authoritative_runs([first, rerun], "a" * 40)
         self.assertEqual(selected["resolver-tests"]["run_attempt"], 2)
+
+    def test_missing_or_conflicting_run_identities_fail_closed(self):
+        repo = {"id": 1481354243, "full_name": collect_ci_matrix.REPOSITORY}
+        run = {
+            "id": 10, "workflow_id": 440077529,
+            "path": ".github/workflows/resolver-tests.yml",
+            "head_sha": "a" * 40, "event": "push", "run_number": 100,
+            "run_attempt": 1, "repository": repo, "head_repository": repo,
+        }
+        cases = (
+            [{**run, "run_number": None}],
+            [{**run, "run_number": 0}],
+            [{**run, "run_attempt": None}],
+            [{**run, "run_attempt": 0}],
+            [run, {**run, "id": 11, "updated_at": "later"}],
+            [run, {**run, "run_number": 101, "run_attempt": 2}],
+            [run, dict(run)],
+        )
+        for rows in cases:
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                collect_ci_matrix._authoritative_runs(rows, "a" * 40)
 
 
 if __name__ == "__main__":
