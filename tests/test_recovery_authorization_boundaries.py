@@ -1,6 +1,7 @@
-"""Phase XXI required negatives — fail-closed paths with zero unauthorized mutations."""
+"""Recovery authorization fails closed without permitted mutations."""
 from __future__ import annotations
 
+from contextlib import closing
 import os
 import tempfile
 import unittest
@@ -16,7 +17,7 @@ from resolver.readiness_observability import build_ready_snapshot
 from resolver.adapter_priority import adapter_priority_snapshot
 
 
-class Phase21NegativeTests(unittest.TestCase):
+class RecoveryAuthorizationBoundaryTests(unittest.TestCase):
     def test_emergency_stop_blocks_multi_step(self):
         mutations = []
         plan = contracts.SOFTWARE_MULTI_STEP_SPECS["dns-then-app-start-v1"]
@@ -67,7 +68,7 @@ class Phase21NegativeTests(unittest.TestCase):
             import sqlite3
             import json
 
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute("CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT)")
                 conn.execute(
                     "INSERT INTO resolver_settings VALUES (1,?)",
