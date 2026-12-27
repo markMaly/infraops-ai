@@ -1,4 +1,4 @@
-"""Phase XXIII: remaining software acceptance (hermetic; PRODUCTION_* empty)."""
+"""Hermetic software recovery acceptance with empty production registries."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -38,9 +38,9 @@ REQUIRED_ADAPTERS = {
 }
 
 
-class Phase23AcceptanceTests(unittest.TestCase):
+class SoftwareRecoveryAcceptanceTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-p23-")
+        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-acceptance-")
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         os.chmod(self.base, 0o700)

@@ -1,5 +1,7 @@
 # Phase XXVII status — topology priority, finalize hardening, zero-touch deploy
 
+Historical acceptance test names below are retained for the audited revision. The current suite is `tests/test_software_recovery_acceptance.py`.
+
 **Audited start HEAD:** `fd7f08d38f5aa7872d6804301a5f5f74b08adde4`  
 **Software tip:** `a287aa07328a8a515addc1fc46fdad5db8dde538` (implementation `c32d73f`)  
 **CI-green tip:** `a287aa07328a8a515addc1fc46fdad5db8dde538` (**15/15**)  

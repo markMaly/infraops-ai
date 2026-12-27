@@ -1,5 +1,7 @@
 # Phase XXIII status — remaining software acceptance
 
+Historical test names below are retained for the audited revision. Current suites: `tests/test_software_recovery_acceptance.py` and `tests/test_software_acceptance_guards.py`.
+
 **Parent HEAD:** `65d52c84fd75ec19e6174daa7d859832b692091d`  
 **Software tip:** `6e172d83656b2b0cf8085415d2e12e9905dc8210`  
 **Working branch:** `cursor/phase23-autonomous-recovery-fcb8` → PR into `fix/bug-201-202-forward-quarantine` (feeds PR #3)  

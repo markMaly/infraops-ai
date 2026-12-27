@@ -1,4 +1,4 @@
-"""Phase XXIII: coverage for acceptance + DNS transport + readiness extensions."""
+"""Acceptance, DNS transport and readiness boundary checks."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -14,7 +14,7 @@ from resolver import readiness_observability as ready
 from resolver.adapter_priority import adapter_priority_snapshot
 
 
-class Phase23CoverageTests(unittest.TestCase):
+class SoftwareAcceptanceGuardTests(unittest.TestCase):
     def test_hash_and_registry_guards(self):
         self.assertEqual(len(p23.hash_generated_artifact("x")), 64)
         self.assertTrue(p23.production_registries_empty())
