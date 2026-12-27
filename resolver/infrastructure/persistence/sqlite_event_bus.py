@@ -257,6 +257,11 @@ class SqliteEventBus:
         self.policy_context = policy_context or BusPolicyContext.fail_closed_default()
         # ARCH-005: test-only fault injection on protected port (never production default).
         self.allow_test_faults = bool(allow_test_faults)
+        self.bus_path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.bus_path)) as policy_probe:
+            self._policy_table_existed_before_schema = policy_probe.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='bus_runtime_policy'"
+            ).fetchone() is not None
         # SEC-002: trusted compensation verifier (None → deny compensated resolve).
         self.compensation_verifier: CompensationVerifier | None = None
         # ARCH-006: process cache of consumed request ids (durable table is source of truth).
@@ -320,6 +325,8 @@ class SqliteEventBus:
                     "SELECT value FROM bus_runtime_policy WHERE key='policy_generation'"
                 ).fetchone()
                 if row is None:
+                    if self._policy_table_existed_before_schema:
+                        raise RuntimeError("policy_generation_missing")
                     gen = max(0, int(seed or 0))
                     db.execute(
                         """
