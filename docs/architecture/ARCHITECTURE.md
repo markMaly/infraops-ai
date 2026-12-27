@@ -37,7 +37,7 @@ directory is for isolated exercises, not production authorization.
   are permitted when required by their contracts. The CI architecture gate
   checks selected remediation-style module and package names under `resolver`,
   `source` and `scripts`, including abbreviated round/finding identifiers and
-  workaround names, and checks Python snake_case under `source` and `scripts`.
+  workaround names, and checks Python snake_case in those three directories.
   Tests are not yet covered by this gate. The exact exceptions are
   `resolver/bootstrap/phase2_wiring.py`, `scripts/aud_r2_02_production_image_scan.py`,
   `scripts/aud_r4_02_image_evidence_integrity.py`,

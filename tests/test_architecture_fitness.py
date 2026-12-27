@@ -33,7 +33,8 @@ class ArchitectureEnforcementTests(unittest.TestCase):
                      "audit_13_fix.py", "aud_r4_fix.py", "final_patch.py",
                      "temporary_adapter.py", "provider_hotfix.py", "provider_fix_v2.py",
                      "runtime_new.py", "r11_provider.py", "p0_remediation.py",
-                     "p2e_architecture.py", "provider_workaround.py")
+                     "p2e_architecture.py", "provider_workaround.py", "ProviderAdapter.py",
+                     "provider-adapter.py")
             for name in names:
                 (root / name).touch()
             for name in ("audit_retention.py", "preventive_remediation.py", "runtime_v233.py", "ntp4_protocol.py"):
@@ -51,6 +52,7 @@ class ArchitectureEnforcementTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for name in ("application/round13_fix/service.py", "wave_36/inner/service.py",
+                         "BadPackage/service.py", "bad-package/service.py",
                          "audit_retention/service.py", "migration_v2/service.py"):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -59,6 +61,8 @@ class ArchitectureEnforcementTests(unittest.TestCase):
             self.assertEqual(set(check_production_module_names(root)), {
                 "prohibited_production_package_name:application/round13_fix",
                 "prohibited_production_package_name:wave_36",
+                "prohibited_production_package_name:BadPackage",
+                "prohibited_production_package_name:bad-package",
             })
 
     def test_operational_naming_gate_checks_paths_and_exact_exceptions(self):

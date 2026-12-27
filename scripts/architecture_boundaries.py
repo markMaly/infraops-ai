@@ -162,10 +162,13 @@ def check_production_module_names(resolver: Path = RESOLVER) -> list[str]:
         relative = path.relative_to(resolver)
         packages.update(parent for parent in relative.parents if parent != Path('.'))
         module = relative.as_posix()
-        if PROHIBITED_MODULE_NAME.search(path.stem) and module not in LEGACY_PHASE_MODULES:
+        if module not in LEGACY_PHASE_MODULES and (
+            PROHIBITED_MODULE_NAME.search(path.stem)
+            or not re.fullmatch(r"[a-z_][a-z0-9_]*", path.stem)
+        ):
             errors.append(f"prohibited_production_module_name:{module}")
     for package in sorted(packages):
-        if PROHIBITED_MODULE_NAME.search(package.name):
+        if PROHIBITED_MODULE_NAME.search(package.name) or not re.fullmatch(r"[a-z_][a-z0-9_]*", package.name):
             errors.append(f"prohibited_production_package_name:{package.as_posix()}")
     return errors
 
