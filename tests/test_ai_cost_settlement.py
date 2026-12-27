@@ -250,6 +250,21 @@ class AiCostReservationTests(unittest.TestCase):
 				self.assertEqual(result['remaining'], 10.0)
 				self.assertEqual(result['carried_reservations'], {'daily':5.0, 'monthly':2.0})
 				self.assertEqual(result['total'], 18.0)
+				self.assertEqual(result['unresolved_reservations']['count'], 3)
+				self.assertFalse(result['unresolved_reservations']['truncated'])
+				self.assertEqual([row['id'] for row in result['unresolved_reservations']['items']], ['old','earlier','today'])
+				self.assertEqual(set(result['unresolved_reservations']['items'][0]), {'id','created','model','kind','usd'})
+				with closing(sqlite3.connect(self.database)) as db, db:
+					db.executemany('INSERT INTO ai_cost VALUES (?,?,?,?,?,?,?,?,?,?)',
+						[('extra-%02d'%i,month+i,'session','chat','model',0,0,0,1.0,'reserved') for i in range(55)])
+				inventory = namespace['cost_overview']()['unresolved_reservations']
+				self.assertEqual(inventory['count'], 58)
+				self.assertTrue(inventory['truncated'])
+				self.assertEqual(len(inventory['items']), 50)
+				self.assertEqual(inventory['items'][0]['id'], 'old')
+				with closing(sqlite3.connect(self.database)) as db, db:
+					self.assertEqual(db.execute("SELECT count(*) FROM ai_cost WHERE state='reserved'").fetchone()[0], 58)
+					db.execute("DELETE FROM ai_cost WHERE id LIKE 'extra-%'")
 
 	def test_write_failure_rolls_back_and_closes_connection(self):
 		with closing(sqlite3.connect(self.database)) as db, db:

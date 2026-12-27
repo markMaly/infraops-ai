@@ -622,6 +622,8 @@ def cost_overview():
         groups=db.execute('select kind,sum(usd),count(*) from ai_cost where ts>=? group by kind',(month,)).fetchall()
         calls=db.execute('select count(*) from usage where ts>?',(time.time()-86400,)).fetchone()[0]
         recent=db.execute('select session,kind,sum(usd),count(*) from ai_cost where ts>=? group by session,kind order by sum(usd) desc limit 20',(month,)).fetchall()
+        unresolved_count=db.execute("select count(*) from ai_cost where state='reserved'").fetchone()[0]
+        unresolved_rows=db.execute("select id,ts,model,kind,usd from ai_cost where state='reserved' order by ts,id limit 50").fetchall()
         raw=db.execute('select ts,usd,state from ai_cost where ts>=? order by ts',(month,)).fetchall()
     m=ledger_month+s['prior_month_usd']; d=ledger_day+s['prior_today_usd']
     observed=max(1,(now.timestamp()-max(started,month))/86400)
@@ -629,7 +631,8 @@ def cost_overview():
     daily_rows={}
     for ts,usd,state in raw:
         key=datetime.datetime.fromtimestamp(ts,tz).strftime('%Y-%m-%d'); v=daily_rows.setdefault(key,[0.0,0.0]);v[0 if state=='measured' else 1]+=usd
-    return dict(settings=s,timezone=str(LOCAL_TZ),model=MODEL,tariff=RATES.get(MODEL),daily=d,weekly=week,monthly=m,measured=measured,reserved=max(0,ledger_month-measured),carried_reservations={'daily':carried_day,'monthly':carried_month},total=total,remaining=max(0,s['monthly']-m),forecast=m+rate*max(0,days-month_elapsed),calls=calls,tokens=tokens,groups=groups,recent=recent,days=daily_rows,started=started,history_note='Evidencia od V2.17; bez DPH a iných aplikácií. Nevyriešené rezervácie sa započítavajú do limitu aj po zmene obdobia. Staršiu spotrebu zadaj ručne z OpenAI Usage.')
+    unresolved={'count':unresolved_count,'truncated':unresolved_count>len(unresolved_rows),'items':[dict(zip(('id','created','model','kind','usd'),row)) for row in unresolved_rows]}
+    return dict(settings=s,timezone=str(LOCAL_TZ),model=MODEL,tariff=RATES.get(MODEL),daily=d,weekly=week,monthly=m,measured=measured,reserved=max(0,ledger_month-measured),carried_reservations={'daily':carried_day,'monthly':carried_month},unresolved_reservations=unresolved,total=total,remaining=max(0,s['monthly']-m),forecast=m+rate*max(0,days-month_elapsed),calls=calls,tokens=tokens,groups=groups,recent=recent,days=daily_rows,started=started,history_note='Evidencia od V2.17; bez DPH a iných aplikácií. Nevyriešené rezervácie sa započítavajú do limitu aj po zmene obdobia. Staršiu spotrebu zadaj ručne z OpenAI Usage.')
 
 def heal_record(ident,status,detail,attempts,delay):
     now=time.time(); detail=str(detail)[:500]

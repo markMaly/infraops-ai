@@ -146,8 +146,9 @@ not prove an immutable deployment identity or bind acceptance to that deployment
 
 The `ai_cost` ledger includes every unresolved reservation in both current daily
 and monthly budget exposure, including reservations from earlier periods. The
-budget response reports carried exposure separately; historical measured usage
-remains attributed to its original period. This does not implement dispatch
-idempotency or reconciliation: unresolved reservations still require investigation.
+budget response reports carried exposure and the oldest 50 unresolved reservations,
+with the total count and truncation status; historical measured usage remains
+attributed to its original period. This read-only inventory does not implement
+dispatch idempotency or reconciliation, and never retries or releases a reservation.
 
 V2.38 first wave (Hybrid AI Engine, Intelligent Discovery, Command Center, Infrastructure Assistant) is documented in `docs/architecture/v238-intelligent-infrastructure.md`.
