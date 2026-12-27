@@ -276,7 +276,7 @@ def select_local_model(database,model,observed_digest,expected_current,*,action=
         db.execute("INSERT INTO ai_model_acceptance VALUES (?,?,?,?) ON CONFLICT(model) DO UPDATE SET artifact_sha256=excluded.artifact_sha256,benchmark_digest=excluded.benchmark_digest,accepted=excluded.accepted",(model,row[0],evidence,now))
         db.execute("INSERT INTO ai_model_acceptance_history(model,artifact_sha256,benchmark_digest,accepted,source) VALUES (?,?,?,?,?)",(model,row[0],evidence,now,'operator_selection'))
         db.execute("INSERT INTO ai_model_switches(previous,selected,action,observed) VALUES (?,?,?,?)",(expected_current,model,action,now))
-    return {"status":"selected","model":model,"authority":"none"}
+    return {"status":"selected","model":model,"authority":"none","inference_eligible":False,"inference_blocker":"deployment_bound_model_acceptance_unavailable"}
 
 def local_model_registry_snapshot(database):
     snapshot = model_management_snapshot(database)

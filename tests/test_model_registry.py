@@ -78,7 +78,10 @@ class ModelRegistryTests(unittest.TestCase):
                     self.assertEqual(db.execute('SELECT count(*) FROM ai_model_acceptance_history WHERE model=?', (model,)).fetchone()[0], 0)
                     self.assertEqual(db.execute('SELECT state FROM ai_model_registry WHERE model=?', (model,)).fetchone()[0], 'candidate')
                     db.execute('DROP TRIGGER reject_acceptance_history')
-                select(self.db, model, self.digest, current)
+                result = select(self.db, model, self.digest, current)
+                self.assertEqual(result['status'], 'selected')
+                self.assertFalse(result['inference_eligible'])
+                self.assertEqual(result['inference_blocker'], 'deployment_bound_model_acceptance_unavailable')
                 rows = [row for row in snapshot(self.db)['acceptance_history'] if row['model'] == model]
                 self.assertEqual([row['source'] for row in rows], ['operator_selection', 'legacy_snapshot'])
                 self.assertEqual(rows[1]['benchmark_digest'], 'b'*64)

@@ -149,7 +149,8 @@ only the last surviving pre-migration snapshot can be preserved, not earlier los
 versions. A provider omitted from the result is not automatically removed. All
 registry-based AI inference selection currently fails closed, for
 both local and cloud models, including previously accepted models. Operator model
-promotion does not authorize inference. Re-enabling requires a trusted immutable
+promotion reports `inference_eligible: false` and does not authorize inference.
+Re-enabling requires a trusted immutable
 deployment identity, verified artifact or cloud identity evidence, and benchmark
 acceptance bound to that deployment; name, kind and endpoint alone are insufficient.
 Package and generated readiness report `deployment_bound_model_acceptance_unavailable`
