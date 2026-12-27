@@ -301,6 +301,22 @@ class ModelRegistryTests(unittest.TestCase):
                 with closing(sqlite3.connect(self.db)) as db:
                     self.assertEqual(db.execute('SELECT observed,endpoint FROM ai_provider_registry WHERE provider=?', (provider,)).fetchone(), (now+2, 'https://ai.example'))
                     self.assertEqual(db.execute('SELECT count(*) FROM ai_model_provider_evidence WHERE provider=?', (provider,)).fetchone()[0], 0)
+                    history = db.execute('SELECT kind,backend,endpoint,observed,claimed_models_json FROM ai_provider_observation_history WHERE provider=? ORDER BY id', (provider,)).fetchall()
+                    self.assertEqual(history, [('ollama','local','https://ai.example',now,json.dumps([model])), ('ollama','local','https://ai.example',now+2,'[]')])
+
+    def test_discovery_history_rolls_back_with_failed_snapshot(self):
+        now = time.time()
+        base = {'provider':'existing', 'kind':'ollama', 'backend':'local', 'endpoint':'https://ai.example',
+                'capabilities':['diagnosis'], 'metadata':{'models':['unregistered']}}
+        reader = Mock(discover=Mock(return_value=[base]))
+        discover_providers(self.db, reader, now=now)
+        reader.discover.return_value = [{**base, 'provider':'new'}, base]
+        with self.assertRaisesRegex(ValueError, 'provider_observation_not_newer'):
+            discover_providers(self.db, reader, now=now)
+        with closing(sqlite3.connect(self.db)) as db:
+            rows = db.execute('SELECT provider,claimed_models_json FROM ai_provider_observation_history ORDER BY id').fetchall()
+            self.assertEqual(rows, [('existing',json.dumps(['unregistered']))])
+            self.assertIsNone(db.execute("SELECT 1 FROM ai_provider_registry WHERE provider='new'").fetchone())
 
     def test_concurrent_discovery_cannot_restore_an_older_model_snapshot(self):
         register_local_model(self.db, 'model', self.digest, capabilities=['diagnosis'])

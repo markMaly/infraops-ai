@@ -138,7 +138,9 @@ Enforced by `architecture/production_freeze.py` and CI `scripts/architecture_bou
 
 Provider discovery reports a complete model snapshot for each provider it
 returns. Refresh replaces that provider's earlier model observations atomically;
-a duplicate provider or an observation no newer than the stored one fails.
+a duplicate provider or an observation no newer than the stored one fails. A
+transactional append-only history records provider-scoped model-name claims from
+new observations; it does not backfill old snapshots or verify artifact identity.
 A provider omitted from the result is not automatically removed. Both model
 selection checks require a fresh provider observation and matching fresh model
 observation, including when provider filters are omitted. Selection fails closed

@@ -24,6 +24,7 @@ def model_registry_schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS ai_model_switches (id INTEGER PRIMARY KEY, previous TEXT NOT NULL, selected TEXT NOT NULL, action TEXT NOT NULL, observed REAL NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS ai_model_acceptance (model TEXT PRIMARY KEY, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS ai_provider_registry (provider TEXT PRIMARY KEY, kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, state TEXT NOT NULL, capabilities_json TEXT NOT NULL, observed REAL NOT NULL, metadata_json TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS ai_provider_observation_history (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, observed REAL NOT NULL, claimed_models_json TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS ai_model_capabilities (model TEXT NOT NULL, capability TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(model, capability), FOREIGN KEY(model) REFERENCES ai_model_registry(model))")
     db.execute("CREATE TABLE IF NOT EXISTS ai_model_lifecycle (id INTEGER PRIMARY KEY, model TEXT NOT NULL, previous TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL, observed REAL NOT NULL)")
 
@@ -89,9 +90,11 @@ def discover_providers(database, discovery: ProviderDiscoveryPort, *, now=None):
                 raise ValueError("provider_observation_not_newer")
             db.execute("INSERT INTO ai_provider_registry(provider,kind,backend,endpoint,state,capabilities_json,observed,metadata_json) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(provider) DO UPDATE SET kind=excluded.kind,backend=excluded.backend,endpoint=excluded.endpoint,state='active',capabilities_json=excluded.capabilities_json,observed=excluded.observed,metadata_json=excluded.metadata_json",(provider,kind,backend,endpoint,"active",json.dumps(capabilities),observed,json.dumps(metadata,sort_keys=True)))
             db.execute("DELETE FROM ai_model_provider_evidence WHERE provider=?", (provider,))
-            for model in metadata.get("models", ()) if isinstance(metadata.get("models", ()), (list, tuple)) else ():
-                if valid_model_name(model):
-                    db.execute("INSERT OR REPLACE INTO ai_model_provider_evidence(model,artifact_sha256,provider,provider_kind,endpoint,discovered) SELECT model,artifact_sha256,?,?,?,? FROM ai_model_registry WHERE model=?",(provider,kind,endpoint,observed,model))
+            models = metadata.get("models", ())
+            claimed_models = sorted({model for model in models if valid_model_name(model)}) if isinstance(models, (list, tuple)) else []
+            for model in claimed_models:
+                db.execute("INSERT OR REPLACE INTO ai_model_provider_evidence(model,artifact_sha256,provider,provider_kind,endpoint,discovered) SELECT model,artifact_sha256,?,?,?,? FROM ai_model_registry WHERE model=?",(provider,kind,endpoint,observed,model))
+            db.execute("INSERT INTO ai_provider_observation_history(provider,kind,backend,endpoint,observed,claimed_models_json) VALUES (?,?,?,?,?,?)",(provider,kind,backend,endpoint,observed,json.dumps(claimed_models)))
     return {"providers": len(normalized), "observed": observed, "authority": "none"}
 
 
