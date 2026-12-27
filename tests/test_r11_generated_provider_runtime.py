@@ -1,7 +1,10 @@
 """Round 11 generated-runtime provider transport contracts."""
 from pathlib import Path
 import ast
+import builtins
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,6 +35,43 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		ports = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "ProviderDiscoveryPort"]
 		self.assertTrue(ports)
 		self.assertEqual(len({ast.dump(node, include_attributes=False) for node in ports}), 1)
+
+	def test_package_and_generated_runtime_resolve_registry_without_package_dependency(self):
+		from scripts.release_agent_artifact import generate_release_agent_v238
+		from resolver import model_registry
+
+		generated = generate_release_agent_v238()['agent']
+		package = (ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8')
+		for name, source in (('package', package), ('generated', generated)):
+			with self.subTest(runtime=name):
+				tree = ast.parse(source)
+				node = [item for item in tree.body if isinstance(item, ast.FunctionDef) and item.name == 'resolver_ai'][-1]
+				module = ast.Module(body=[node], type_ignores=[])
+				replacement = Mock(return_value='verified-model')
+				config = lambda backend, *, kind, model, endpoint: SimpleNamespace(provider=kind or backend, endpoint=endpoint or '', model=model)
+				namespace = {
+					'__package__': 'resolver' if name == 'package' else '',
+					'resolver_settings': lambda: {'ai_mode': 'offline', 'analysis_model': 'cloud-model'},
+					'resolve_provider_config': config,
+					'HttpProviderTransport': object,
+					'ProviderTransportConfig': object,
+					'ProviderTransportError': Exception,
+					'DB': 'unused',
+				}
+				if name == 'generated':
+					namespace['eligible_replacement_for_inference'] = replacement
+					original_import = builtins.__import__
+					def guarded_import(module, *args, **kwargs):
+						if module.startswith('resolver') or (len(args) >= 4 and args[3]):
+							raise AssertionError('generated runtime attempted a package import')
+						return original_import(module, *args, **kwargs)
+					namespace['__builtins__'] = dict(vars(builtins), __import__=guarded_import)
+				exec(compile(module, '<resolver-ai>', 'exec'), namespace)
+				with patch.object(model_registry, 'eligible_replacement_for_inference', replacement), patch.dict('os.environ', {}, clear=True):
+					with self.assertRaisesRegex(RuntimeError, 'Configured AI backends unavailable'):
+						namespace['resolver_ai']({}, 'analysis', '', '')
+				self.assertEqual(replacement.call_count, 2)
+				self.assertEqual([call.args[2] for call in replacement.call_args_list], ['local', 'cloud'])
 
 	def test_registry_uses_canonical_discovery_port(self):
 		from resolver import model_registry

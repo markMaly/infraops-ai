@@ -585,7 +585,7 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 	try:
 		replacement_fn = globals().get('eligible_replacement_for_inference')
 		if not callable(replacement_fn):
-			from resolver.model_registry import eligible_replacement_for_inference as replacement_fn
+			from .model_registry import eligible_replacement_for_inference as replacement_fn
 		model = replacement_fn(DB, capability, 'local', configured=configured_model, provider=local_kind, endpoint=local_config.endpoint) or ''
 		cloud_model = replacement_fn(DB, capability, 'cloud', configured=configured_cloud_model, provider=cloud_kind, endpoint=cloud_config.endpoint) or ''
 		local_config = _resolve_provider('local', kind=local_kind, model=model, endpoint=local_config.endpoint)
