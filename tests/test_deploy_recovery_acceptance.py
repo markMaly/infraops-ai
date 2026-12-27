@@ -1,6 +1,7 @@
-"""Final production acceptance — behavioral E2E gaps (deploy recovery + 1800s SLA)."""
+"""Deploy recovery and advisory deadline acceptance checks."""
 from __future__ import annotations
 
+from contextlib import closing
 import importlib.util
 import json
 import sqlite3
@@ -20,7 +21,7 @@ def agent(version):
     return ("HEALTH = " + repr(json.dumps({"status": "ok", "version": version})) + "\n").encode()
 
 
-class FinalAcceptanceE2ETests(unittest.TestCase):
+class DeployRecoveryAcceptanceTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -46,7 +47,7 @@ class FinalAcceptanceE2ETests(unittest.TestCase):
         for key in ("agent_path", "executor_path", "state_path", "backup_root"):
             self.config[key] = str(self.base / key)
         database = self.base / "history.db"
-        with sqlite3.connect(database) as db:
+        with closing(sqlite3.connect(database)) as db, db:
             db.execute("CREATE TABLE evidence (id INTEGER PRIMARY KEY)")
             db.execute("INSERT INTO evidence VALUES (1)")
             db.execute(

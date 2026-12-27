@@ -201,7 +201,7 @@ Use with `RELEASE_TRACKER.md` and `FR01_AUDIT.md`.
 |--|--|
 | **Primary modules** | `tests/` (~363 `test_*.py`); workflows `resolver-tests.yml`, `staging-acceptance.yml`, `m610-security.yml`, `m69-stability.yml`; Playwright `test_final_release_candidate_playwright.py` + `requirements-ui-e2e.txt`; staging WireMock/Docker under `staging/` |
 | **Missing / placeholder** | Playwright **opt-in** (`INFRAOPS_PLAYWRIGHT=1`); many “e2e” suites are hermetic unittest not browser; CI unittest discover is huge / slow |
-| **Key tests** | Playwright RC suite; `test_final_acceptance_e2e.py`; phase20/21 worker e2e; viewport/UI contract tests; staging acceptance workflow |
+| **Key tests** | Playwright RC suite; `test_deploy_recovery_acceptance.py`; phase20/21 worker e2e; viewport/UI contract tests; staging acceptance workflow |
 | **Duplication risk** | **Medium** — overlapping phase/GP/final acceptance matrices |
 | **Maturity** | Unit/hermetic: `solid`; browser e2e: `partial` (gated) |
 
