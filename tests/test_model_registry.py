@@ -207,7 +207,7 @@ class ModelRegistryTests(unittest.TestCase):
         exec(compile(ast.Module(body=[node], type_ignores=[]), '<generated-request>', 'exec'), namespace)
         base = {'INFRAOPS_AI_LOCAL_PROVIDER':'ollama', 'INFRAOPS_LOCAL_AI_URL':'https://ai.example', 'INFRAOPS_OLLAMA_IDENTITY_ORIGIN':'https://ai.example'}
         for name, request in (('package', model_registry_request), ('generated', namespace['model_registry_request'])):
-            for action in ('promote', 'rollback'):
+            for action in ('promote', 'rollback', 'revalidate'):
                 body = {'action':action, 'model':'model', 'observed_digest':self.digest, 'expected_current':'', 'identity_reviewed':True}
                 for change in ({'INFRAOPS_LOCAL_AI_URL':'https://other.example'}, {'INFRAOPS_LOCAL_AI_URL':''},
                                {'INFRAOPS_LOCAL_AI_URL':'http://ai.example'}, {'INFRAOPS_AI_LOCAL_PROVIDER':'vllm'},
