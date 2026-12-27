@@ -1,6 +1,7 @@
 """Phase XXIV/XXV runtime integration tests (fixtures seed authority; production never does)."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -37,7 +38,7 @@ def _private_db(folder: Path, name: str = "agent.sqlite") -> Path:
 
 
 def _fence_db(path, *, token, dispatch, target, incident, generation, operation="start", owner="exec"):
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute(
             """CREATE TABLE platform_fences (
                 token INTEGER PRIMARY KEY, dispatch TEXT, target TEXT, owner TEXT, scope TEXT,
@@ -69,7 +70,7 @@ class Phase24RuntimeIntegrationTests(unittest.TestCase):
 
     def _agent_db(self):
         db = _private_db(self.base)
-        with sqlite3.connect(db) as conn:
+        with closing(sqlite3.connect(db)) as conn, conn:
             conn.execute("PRAGMA journal_mode=DELETE")
             conn.execute(
                 "CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
@@ -80,6 +81,19 @@ class Phase24RuntimeIntegrationTests(unittest.TestCase):
             )
         admission.ensure_execution_schema(db)
         return db
+
+    def test_claim_fixture_closes_connection_and_rejects_duplicate(self):
+        db = self.base / "fixture.sqlite"
+        args = dict(database=db, dispatch="a" * 64, incident="INC", generation=1,
+                    target="service:app", fence_token=3, owner="fixture")
+        seed_isolated_claim_prerequisites(**args)
+        with self.assertRaisesRegex(RuntimeError, "fixture_reservation_already_present"):
+            seed_isolated_claim_prerequisites(**args)
+        with closing(sqlite3.connect(db)) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM recovery_reservations").fetchone()[0], 1)
+            self.assertEqual(conn.execute("SELECT count(*) FROM platform_fences").fetchone()[0], 1)
+        db.unlink()
+        self.assertFalse(db.exists())
 
     def test_upgrade_chain_artifact_enrollment_not_synthetic(self):
         tests_dir = str(ROOT / "tests")
@@ -125,6 +139,7 @@ class Phase24RuntimeIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(bound.get("status"), "enrolled", bound)
 
+    @unittest.skipIf(os.name == "nt", "requires POSIX UID and mode-bit trust; mandatory on Linux")
     def test_dns_fail_recover_udp_tcp_then_app_via_claims(self):
         agent_db = self._agent_db()
         dns_dispatch = "d" * 64
@@ -338,6 +353,7 @@ class Phase24RuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(out["status"], "ok", out)
         self.assertTrue(out["recurrence_handled"])
 
+    @unittest.skipIf(os.name == "nt", "requires POSIX UID and mode-bit trust; mandatory on Linux")
     def test_http_adapter_via_software_contract(self):
         enroll_db = _private_db(self.base, "enroll-http.sqlite")
         target = "http-external-app-start"
@@ -418,7 +434,7 @@ class Phase24RuntimeIntegrationTests(unittest.TestCase):
                 return evidence
 
             stop_db = _private_db(self.base, "stop-http.sqlite")
-            with sqlite3.connect(stop_db) as conn:
+            with closing(sqlite3.connect(stop_db)) as conn, conn:
                 conn.execute(
                     "CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
                 )

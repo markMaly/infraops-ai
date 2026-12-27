@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -60,7 +60,7 @@ def seed_isolated_claim_prerequisites(
     if not isinstance(owner, str) or not owner:
         raise ValueError("fixture_owner_required")
     path = Path(database)
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.executescript(
             """
             CREATE TABLE IF NOT EXISTS recovery_reservations(

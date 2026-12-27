@@ -1,6 +1,7 @@
 """Phase XXIV/XXV generated artifact + claim lifecycle regressions."""
 from __future__ import annotations
 
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -47,7 +48,7 @@ class Phase24GeneratedRuntimeLifecycleTests(unittest.TestCase):
         cls.executor_sha256 = hashlib.sha256(cls.executor_src.encode()).hexdigest()
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-p24-rt-", ignore_cleanup_errors=True)
+        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-p24-rt-")
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         os.chmod(self.base, 0o700)
@@ -59,9 +60,10 @@ class Phase24GeneratedRuntimeLifecycleTests(unittest.TestCase):
         self.assertEqual(hashes["agent_sha256"], self.agent_sha256)
         self.assertEqual(hashes["executor_sha256"], self.executor_sha256)
 
+    @unittest.skipIf(os.name == "nt", "requires POSIX UID and mode-bit trust; mandatory on Linux")
     def test_crash_restart_blocks_duplicate_claim_for_same_dispatch(self):
         db = _private_db(self.base, "agent.sqlite")
-        with sqlite3.connect(db) as conn:
+        with closing(sqlite3.connect(db)) as conn, conn:
             conn.execute("PRAGMA journal_mode=DELETE")
             conn.execute(
                 "CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
@@ -116,9 +118,10 @@ class Phase24GeneratedRuntimeLifecycleTests(unittest.TestCase):
         self.assertEqual(PRODUCTION_ROLLBACK_ADAPTERS, {})
         self.assertEqual(PRODUCTION_MULTI_STEP_PLANS, {})
 
+    @unittest.skipIf(os.name == "nt", "requires POSIX UID and mode-bit trust; mandatory on Linux")
     def test_dns_multi_step_finalizes_claim(self):
         db = _private_db(self.base, "agent2.sqlite")
-        with sqlite3.connect(db) as conn:
+        with closing(sqlite3.connect(db)) as conn, conn:
             conn.execute("PRAGMA journal_mode=DELETE")
             conn.execute(
                 "CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
