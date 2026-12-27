@@ -16,6 +16,7 @@ from resolver.hybrid_ai_engine import (
     hybrid_ai_engine_snapshot,
     provider_health_snapshot,
     record_token_usage,
+    reserve_cloud_budget,
     run_hybrid_ai,
     select_backends,
     validate_structured_response,
@@ -131,6 +132,40 @@ class HybridAiEngineV238Tests(unittest.TestCase):
         )
         self.assertFalse(result.ok)
         self.assertEqual(result.reason, "budget_exceeded")
+
+    def test_invalid_budget_values_are_rejected_before_reservation(self):
+        invalid_amounts = (float("nan"), float("inf"), float("-inf"), -1.0, True)
+        for estimate in invalid_amounts:
+            with self.subTest(estimate=estimate), self.assertRaisesRegex(ValueError, "invalid_estimate_usd"):
+                reserve_cloud_budget(
+                    self.db,
+                    estimate_usd=estimate,
+                    session="test",
+                    provider="openai",
+                    daily_limit=1.0,
+                    monthly_limit=10.0,
+                )
+        for limit_name in ("daily_limit", "monthly_limit"):
+            with self.subTest(limit=limit_name), self.assertRaisesRegex(ValueError, f"invalid_{limit_name}"):
+                limits = {"daily_limit": 1.0, "monthly_limit": 10.0}
+                limits[limit_name] = float("nan")
+                reserve_cloud_budget(
+                    self.db,
+                    estimate_usd=0.01,
+                    session="test",
+                    provider="openai",
+                    **limits,
+                )
+        with self.assertRaisesRegex(ValueError, "invalid_timestamp"):
+            reserve_cloud_budget(
+                self.db,
+                estimate_usd=0.01,
+                session="test",
+                provider="openai",
+                daily_limit=1.0,
+                monthly_limit=10.0,
+                now=float("nan"),
+            )
 
     def test_unreadable_cost_ledger_blocks_cloud_dispatch(self):
         with closing(sqlite3.connect(self.db)) as db, db:

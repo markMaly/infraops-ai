@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -424,6 +425,15 @@ def _hybrid_ai_connect(database: str) -> sqlite3.Connection:
     return db
 
 
+def _finite_nonnegative_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value)) and value >= 0
+    except OverflowError:
+        return False
+
+
 def reserve_cloud_budget(
     database: str,
     *,
@@ -438,9 +448,20 @@ def reserve_cloud_budget(
 
     Returns the reservation row id, or None when the budget is exhausted.
     """
-    if estimate_usd < 0:
+    if not _finite_nonnegative_number(estimate_usd):
         raise ValueError("invalid_estimate_usd")
-    now = time.time() if now is None else now
+    if not _finite_nonnegative_number(daily_limit):
+        raise ValueError("invalid_daily_limit")
+    if not _finite_nonnegative_number(monthly_limit):
+        raise ValueError("invalid_monthly_limit")
+    if now is None:
+        now = time.time()
+    elif not _finite_nonnegative_number(now):
+        raise ValueError("invalid_timestamp")
+    estimate_usd = float(estimate_usd)
+    daily_limit = float(daily_limit)
+    monthly_limit = float(monthly_limit)
+    now = float(now)
     day_start = now - (now % 86400)
     month_start = now - 30 * 86400
     db = _hybrid_ai_connect(database)
