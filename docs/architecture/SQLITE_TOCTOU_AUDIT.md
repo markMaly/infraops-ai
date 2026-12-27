@@ -15,7 +15,7 @@ Authoritative mutation ledgers must combine:
 | Ledger | IMMEDIATE | CAS | flock | Multiprocess test | Notes |
 |--------|:---------:|:---:|:-----:|:-----------------:|-------|
 | `recovery_reservations` (DNS peers) | yes | yes | yes | yes (thread + process) | `reserve_authoritative_dns_peer` |
-| `recovery_execution_claims` | yes | yes | yes | yes (`test_phase6_execution_safety`) | flock added XXXVII |
+| `recovery_execution_claims` | yes | yes | yes | yes (`test_execution_admission_and_lab_safety`) | flock added XXXVII |
 | `platform_fences` | via claim tx | max-token check | via claim lock | covered by claim tests | Materialized from history |
 | `resolver_cases` phase moves | yes | phase CAS | no | hermetic resume tests | Worker restart uses phase CAS |
 | `jira_outbox` / delivery | yes | state CAS | no | hermetic | Delivery never auto-resends claimed/uncertain |

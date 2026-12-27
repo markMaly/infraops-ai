@@ -1,6 +1,7 @@
-"""Phase VI P0 safety: generation binding, DB trust, ambiguous mutation, finalize."""
+"""Execution admission and lab mutation safety regressions."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import math
 import os
@@ -51,7 +52,7 @@ def _os_claim_worker(db_path, dispatch, idx, queue):
 
 def _seed_db(path: Path, *, generation=1, phase="dispatching", fence_token=7, dispatch=None, target="service:staging-app"):
     dispatch = dispatch or ("a" * 64)
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.executescript(
             """
             CREATE TABLE recovery_reservations(
@@ -87,7 +88,7 @@ def _seed_db(path: Path, *, generation=1, phase="dispatching", fence_token=7, di
 
 class Phase6ExecutionSafetyTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.db = Path(tmp.name) / "agent.sqlite"
         self.dispatch = _seed_db(self.db)
@@ -120,7 +121,7 @@ class Phase6ExecutionSafetyTests(unittest.TestCase):
 
     def test_superseded_generation_rejected(self):
         """PR6-AUD-001: old generation cannot claim even if reservation is admitted."""
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 "INSERT INTO resolver_cases VALUES ('INC-1',2,'dispatching','firing',1)"
             )
@@ -132,7 +133,7 @@ class Phase6ExecutionSafetyTests(unittest.TestCase):
         self.assertEqual(result["status"], "rejected")
         self.assertEqual(result["reason"], "superseded_generation")
         self.assertEqual(result["writes"], 0)
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             claims = db.execute("SELECT COUNT(*) FROM recovery_execution_claims").fetchone()[0]
             state = db.execute(
                 "SELECT state FROM recovery_reservations WHERE dispatch=?",
@@ -143,9 +144,8 @@ class Phase6ExecutionSafetyTests(unittest.TestCase):
 
     def test_relative_path_rejected_without_creating_db(self):
         """PR6-AUD-002: relative path never initializes schema."""
-        rel = Path("relative-agent.sqlite")
-        if rel.exists():
-            rel.unlink()
+        rel = Path(self.db.parent.name) / "relative-agent.sqlite"
+        self.assertFalse(rel.exists())
         result = claim_execution(
             database=rel,
             dispatch=self.dispatch,
@@ -179,7 +179,7 @@ class Phase6ExecutionSafetyTests(unittest.TestCase):
 
     def test_conflicting_unresolved_reservation_blocks(self):
         other = "b" * 64
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 "INSERT INTO recovery_reservations VALUES (?,?,?,?,?)",
                 ("service:staging-app", "INC-2", 1, other, "quarantined"),
@@ -234,14 +234,14 @@ class Phase6ExecutionSafetyTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(worker, range(8)))
         self.assertEqual(errors, [])
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertIn("recovery_execution_claims", names)
         self.assertIn("recovery_execution_journal", names)
 
     def test_claim_rejects_stable_partial_ledger(self):
         """Partial safety ledger must reject claim without crashing the worker."""
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 """CREATE TABLE recovery_execution_claims(
                     dispatch TEXT PRIMARY KEY, incident TEXT, generation INTEGER, target TEXT,
@@ -252,7 +252,7 @@ class Phase6ExecutionSafetyTests(unittest.TestCase):
         self.assertEqual(result["status"], "rejected")
         self.assertEqual(result["reason"], "missing_safety_ledger")
         self.assertEqual(result["writes"], 0)
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertNotIn("recovery_execution_journal", names)
 
@@ -297,7 +297,7 @@ class Phase6ExecutionSafetyTests(unittest.TestCase):
         self.assertEqual(out["status"], "ok")
         self.assertIn(self.dispatch, out["quarantined"])
         self.assertFalse(out["replay"])
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             claim_state = db.execute(
                 "SELECT state FROM recovery_execution_claims WHERE dispatch=?",
                 (self.dispatch,),
@@ -308,7 +308,7 @@ class Phase6ExecutionSafetyTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(claim_state, "quarantined")
         self.assertEqual(res_state, "quarantined")
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             phase = db.execute(
                 "SELECT phase FROM resolver_cases WHERE id='INC-1' AND generation=1"
             ).fetchone()[0]
@@ -317,7 +317,7 @@ class Phase6ExecutionSafetyTests(unittest.TestCase):
 
 class Phase6LabMutationTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.db = Path(self.tmp.name) / "lab.sqlite"
         self.db.touch()
@@ -375,7 +375,7 @@ class Phase6LabMutationTests(unittest.TestCase):
 
     def test_crash_running_executing_without_interrupt_flag(self):
         """PR6-AUD-004: real crash shape — running plan + executing marker."""
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 """CREATE TABLE lab_multi_step_plans(
                     dispatch TEXT PRIMARY KEY, plan_id TEXT, status TEXT, created REAL)"""
