@@ -170,13 +170,28 @@ class SqliteEventStore:
             ).fetchone()
             if existing is not None:
                 body = json.loads(existing[2]) if existing[2] else {}
+                if not isinstance(body, dict):
+                    raise RuntimeError("event_store_idempotency_record_invalid")
                 clamp_event_authority(body)
+                identity_fields = (
+                    "type",
+                    "source",
+                    "subject",
+                    "correlation_id",
+                    "causation_id",
+                    "schema_version",
+                    "evidence_class",
+                    "provenance",
+                    "payload",
+                )
+                if any(body.get(field) != row.get(field) for field in identity_fields):
+                    raise ValueError("event_idempotency_key_conflict")
                 return {
                     "status": "duplicate",
                     "sequence": existing[0],
                     "event_id": existing[1],
                     "appended": False,
-                    "row": body if isinstance(body, dict) else {"event_id": existing[1], "sequence": existing[0]},
+                    "row": body,
                 }
         cur = db.execute(
             """

@@ -43,6 +43,24 @@ class DurableEventStoreTests(unittest.TestCase):
         self.assertEqual(loaded["subject"], "inc-1")
         self.assertEqual(loaded["authority"], "none")
 
+    def test_idempotency_key_reuse_with_different_payload_is_rejected(self):
+        original = infrastructure_event(
+            type="incident.evidence_pack",
+            source="test",
+            subject="inc-1",
+            idempotency_key="idem-conflict",
+            payload={"phase": "firing"},
+        )
+        self.store.append(original)
+        conflicting = dict(original, payload={"phase": "resolved"})
+
+        with self.assertRaisesRegex(ValueError, "event_idempotency_key_conflict"):
+            self.store.append(conflicting)
+
+        events = self.store.list_since(sequence=0, limit=10)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["payload"], {"phase": "firing"})
+
     def test_out_of_order_projection_rebuild(self):
         older = infrastructure_event(
             type="discovery.observation",
