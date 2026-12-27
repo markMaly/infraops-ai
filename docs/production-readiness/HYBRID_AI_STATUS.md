@@ -23,6 +23,12 @@
 | `ollama` | Local profile | Same OpenAI-compat transport |
 | `vllm` | Local profile | Same OpenAI-compat transport |
 | `openai` | Cloud (default) | `https://api.openai.com/v1/responses` |
+
+Local inference defaults to loopback. A non-loopback private server requires an exact
+`INFRAOPS_AI_LOCAL_TRUSTED_ENDPOINTS` JSON mapping from configured endpoint URL to
+approved private IPs; DNS answers are pinned and redirects are rejected. Set
+`INFRAOPS_AI_LOCAL_PROVIDER_ID` / `INFRAOPS_AI_CLOUD_PROVIDER_ID` for stable
+registry deployment IDs; provider kind and endpoint remain separate identity fields.
 | `null` / `deterministic` | No LLM | Mode 1 / offline / offline |
 
 ## SLA
