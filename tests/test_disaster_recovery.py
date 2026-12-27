@@ -816,6 +816,38 @@ class Phase7Int005TransactionalOutboxTests(unittest.TestCase):
         self.assertEqual(len(set(bus.published)), pending_before)
         self.assertEqual(self.store.outbox_status_counts().get("published"), pending_before)
 
+    def test_lost_heartbeat_lease_is_reported_and_not_marked_published(self):
+        class _LostRenewalStore(SqliteDisasterRecoveryStore):
+            def __init__(self, database):
+                super().__init__(database, worker_id="dr-lost-renewal", lease_seconds=0.15)
+                self.renewal_count = 0
+
+            def renew_lease(self, outbox_id, fencing_token):
+                self.renewal_count += 1
+                return {"ok": self.renewal_count == 1}
+
+        class _SlowBus:
+            def publish(self, event):
+                time.sleep(0.2)
+                return {"ok": True}
+
+        store = _LostRenewalStore(self.db)
+        service = DisasterRecoveryService(store)
+        service.record_hashed_backup(
+            artifact_id="art_lost_renewal",
+            source_label="agent.sqlite",
+            content=b"lost-renewal",
+            manifest=b"{}",
+            now=1_700_001_249.0,
+        )
+
+        result = store.publish_pending_to_bus(_SlowBus())
+
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["lease_renewed"])
+        self.assertEqual(result["published"], 0)
+        self.assertEqual(store.outbox_status_counts().get("pending"), 2)
+
     def test_failed_publish_retries_then_dead_letters(self):
         class _AlwaysFail:
             def publish(self, event):

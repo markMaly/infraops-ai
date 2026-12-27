@@ -109,6 +109,10 @@ _DEFAULT_LEASE_SECONDS = 30.0
 _DEFAULT_MAX_ATTEMPTS = 5
 
 
+class _OutboxLeaseLost(RuntimeError):
+    """A worker lost its fenced outbox claim while publishing."""
+
+
 def _encode(record: Any) -> str:
     return json.dumps(asdict(record), separators=(",", ":"), sort_keys=True)
 
@@ -845,9 +849,12 @@ class SqliteDisasterRecoveryStore:
 
     def _renew_claimed_batch(
         self, claimed: Sequence[tuple[int, str, int, str, int]]
-    ) -> None:
+    ) -> set[int]:
+        lost: set[int] = set()
         for outbox_id, _event_id, fence, _body, _attempts in claimed:
-            self.renew_lease(outbox_id, fence)
+            if not self.renew_lease(outbox_id, fence).get("ok"):
+                lost.add(outbox_id)
+        return lost
 
     def _is_sole_eda_bus(self, bus: Any) -> bool:
         """True only for the ADR-005 SqliteEventBus shape, not a path-bearing double."""
@@ -984,25 +991,42 @@ class SqliteDisasterRecoveryStore:
         fencing_token: int,
     ) -> Any:
         """Renew this claim and the rest of the in-flight batch during publish."""
-        self._renew_claimed_batch(claimed)
-        renewed = self.renew_lease(outbox_id, fencing_token)
-        if not renewed.get("ok"):
-            raise RuntimeError("lease_lost_before_publish")
+        if outbox_id in self._renew_claimed_batch(claimed):
+            raise _OutboxLeaseLost("lease_lost_before_publish")
         stop = threading.Event()
+        lease_lost = threading.Event()
+        renewal_errors: list[Exception] = []
         interval = max(0.05, float(self.lease_seconds) / 3.0)
 
         def _beat() -> None:
             while not stop.wait(interval):
-                self._renew_claimed_batch(claimed)
+                try:
+                    if outbox_id in self._renew_claimed_batch(claimed):
+                        lease_lost.set()
+                        return
+                except Exception as exc:
+                    renewal_errors.append(exc)
+                    lease_lost.set()
+                    return
 
         heartbeat = threading.Thread(target=_beat, daemon=True)
         heartbeat.start()
         try:
-            return bus.publish(event)
+            result = bus.publish(event)
         finally:
             stop.set()
-            heartbeat.join(timeout=1.0)
-            self._renew_claimed_batch(claimed)
+            heartbeat.join()
+            try:
+                if outbox_id in self._renew_claimed_batch(claimed):
+                    lease_lost.set()
+            except Exception as exc:
+                renewal_errors.append(exc)
+                lease_lost.set()
+        if renewal_errors:
+            raise _OutboxLeaseLost("lease_renewal_failed") from renewal_errors[0]
+        if lease_lost.is_set():
+            raise _OutboxLeaseLost("lease_lost_during_publish")
+        return result
 
     def publish_pending_to_bus(
         self,
@@ -1029,6 +1053,7 @@ class SqliteDisasterRecoveryStore:
         dlq = 0
         marked = 0
         decode_failed = 0
+        lease_renewed = True
         for outbox_id, event_id, fence, body, attempts in claimed:
             event = _decode_event(body)
             if event is None:
@@ -1057,7 +1082,9 @@ class SqliteDisasterRecoveryStore:
                     fencing_token=fence,
                     event_id=event_id,
                 )
-            except Exception:
+            except Exception as exc:
+                if isinstance(exc, _OutboxLeaseLost):
+                    lease_renewed = False
                 outcome = self._fail_claimed(
                     outbox_id=outbox_id, fencing_token=fence, attempts=attempts
                 )
@@ -1105,7 +1132,7 @@ class SqliteDisasterRecoveryStore:
             "marked": marked,
             "worker_id": self.worker_id,
             "fenced": True,
-            "lease_renewed": True,
+            "lease_renewed": lease_renewed,
             "second_bus": False,
             "event_bus_composition": self._composition_label(bus),
         }
