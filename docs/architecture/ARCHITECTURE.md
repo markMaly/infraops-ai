@@ -152,8 +152,10 @@ Operator model promotion and rollback requests require a server-side Ollama
 identity lookup against `INFRAOPS_OLLAMA_IDENTITY_ORIGIN`, regardless of managed
 mode. The configured local provider must be Ollama and its explicitly configured
 `INFRAOPS_LOCAL_AI_URL` must match the HTTPS identity origin (apart from a trailing
-slash); missing or mismatched configuration fails closed. Matching an origin does
-not prove an immutable deployment identity or bind acceptance to that deployment.
+slash); missing or mismatched configuration fails closed. The inventory lookup
+requires a successful HTTP response and rejects duplicate JSON keys; an injected
+opener must not follow redirects. Matching an origin does not prove an immutable
+deployment identity or bind acceptance to that deployment.
 
 The training export uses a temporary file and atomic, non-overwriting publication.
 On POSIX, the export is tested for owner-only `0600` permissions in the mandatory

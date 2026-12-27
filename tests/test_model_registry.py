@@ -67,6 +67,7 @@ class ModelRegistryTests(unittest.TestCase):
         opener=Mock()
         def response(rows):
             opener.open.return_value=io.BytesIO(json.dumps({"models":rows}).encode())
+            opener.open.return_value.status=200
         row={"name":"model","model":"model","digest":self.digest}
         response([row])
         self.assertEqual(local_model_artifact_digest("https://ai.example","model",opener),self.digest)
@@ -76,6 +77,38 @@ class ModelRegistryTests(unittest.TestCase):
                 local_model_artifact_digest("https://ai.example","model",opener)
         with self.assertRaises(ValueError):
             local_model_artifact_digest("http://ai.example","model",opener)
+
+    def test_live_digest_rejects_bad_status_and_duplicate_keys_in_generated_runtime(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree = ast.parse(generate_release_agent_v238()['agent'])
+        node = [item for item in tree.body if isinstance(item, ast.FunctionDef) and item.name == 'local_model_artifact_digest'][-1]
+        namespace = dict(vars(model_registry))
+        exec(compile(ast.Module(body=[node], type_ignores=[]), '<generated-digest>', 'exec'), namespace)
+        for digest_lookup in (local_model_artifact_digest, namespace['local_model_artifact_digest']):
+            opener = Mock()
+            payload = ('{"models":[{"name":"model","digest":"' + self.digest + '"}]}').encode()
+            for status in (301, 307, 400, 503, None, '200', True):
+                response = Mock()
+                response.status = status
+                response.__enter__ = Mock(return_value=response)
+                response.__exit__ = Mock(return_value=False)
+                response.read.return_value = payload
+                opener.open.return_value = response
+                with self.subTest(runtime=digest_lookup.__globals__ is namespace, status=status), self.assertRaisesRegex(ValueError, 'HTTP status invalid'):
+                    digest_lookup('https://ai.example', 'model', opener)
+                response.read.assert_not_called()
+            for payload in (
+                b'{"models":[],"models":[]}',
+                ('{"models":[{"name":"other","name":"model","digest":"' + self.digest + '"}]}').encode(),
+                ('{"models":[{"name":"model","digest":"' + 'b'*64 + '","digest":"' + self.digest + '"}]}').encode(),
+            ):
+                response = io.BytesIO(payload)
+                response.status = 200
+                opener.open.return_value = response
+                with self.subTest(runtime=digest_lookup.__globals__ is namespace, payload=payload), self.assertRaisesRegex(ValueError, 'Duplicate model inventory key'):
+                    digest_lookup('https://ai.example', 'model', opener)
 
     def test_operator_selection_requires_live_digest_in_all_modes(self):
         from resolver import model_registry

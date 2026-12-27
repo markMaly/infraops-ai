@@ -347,6 +347,7 @@ def local_model_artifact_digest(endpoint,model,opener=None):
 
     OpenAI-compatible /models does not define an artifact digest. Unsupported
     providers fail closed rather than treating a mutable tag as an identity.
+    Injected openers must not follow redirects.
     """
     import urllib.parse
     import urllib.request
@@ -363,10 +364,20 @@ def local_model_artifact_digest(endpoint,model,opener=None):
         opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoModelRedirect())
     req=urllib.request.Request(endpoint.rstrip("/")+"/api/tags",headers={"Accept":"application/json"})
     with opener.open(req,timeout=5) as response:
+        status=getattr(response,"status",None)
+        if type(status) is not int or not 200<=status<300:
+            raise ValueError("Model inventory HTTP status invalid")
         raw=response.read(1048577)
     if len(raw)>1048576:
         raise ValueError("Model inventory too large")
-    obj=json.loads(raw)
+    def unique_keys(pairs):
+        result={}
+        for key,value in pairs:
+            if key in result:
+                raise ValueError("Duplicate model inventory key")
+            result[key]=value
+        return result
+    obj=json.loads(raw,object_pairs_hook=unique_keys)
     if not isinstance(obj,dict) or not isinstance(obj.get("models"),list):
         raise ValueError("Invalid model inventory")
     matches=[row for row in obj["models"] if isinstance(row,dict) and row.get("name")==model]
