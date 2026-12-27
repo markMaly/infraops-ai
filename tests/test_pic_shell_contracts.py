@@ -1,4 +1,4 @@
-"""UX-FIX-11…20 / debt tip 760f431 — PIC shell contracts without closing RC-05."""
+"""PIC shell contracts; automated checks do not replace operator visual acceptance."""
 from __future__ import annotations
 
 import json
@@ -12,7 +12,7 @@ MODULES = (ROOT / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="utf-8
 CSS = (ROOT / "ui" / "modules" / "ux-overhaul.css").read_text(encoding="utf-8")
 
 
-class PicUxFix1120ContractTests(unittest.TestCase):
+class PicShellContractTests(unittest.TestCase):
     def test_fr011_hero_lede_and_infra_health_hooks(self):
         self.assertIn("heroLede", UI)
         self.assertIn("infraHealth", UI)
