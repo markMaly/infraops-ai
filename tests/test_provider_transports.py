@@ -131,6 +131,13 @@ class ProviderTransportTests(unittest.TestCase):
 			self.transport.openai(ProviderTransportConfig("model-x", api_key="key"), "prompt")
 		self.assertEqual(raised.exception.classification["kind"], "rate_limited")
 		self.assertTrue(raised.exception.classification["retryable"])
+		self.assertEqual(raised.exception.classification['retry_after'], '4')
+		for value in ('secret-value', '1' * 100, '86401', '-1', 'Wed, 21 Oct 2015 07:28:00 GMT'):
+			with self.subTest(value=value):
+				self.opener.open.side_effect = urllib.error.HTTPError('url', 429, 'rate', {'Retry-After': value}, None)
+				with self.assertRaises(ProviderTransportError) as error:
+					self.transport.openai(ProviderTransportConfig('model-x'), 'prompt')
+				self.assertIsNone(error.exception.classification['retry_after'])
 
 
 if __name__ == "__main__":

@@ -89,23 +89,25 @@ class HttpProviderTransport:
 			with self._opener.open(request, timeout=config.timeout) as response:
 				raw = response.read(config.max_response_bytes + 1)
 				status = getattr(response, "status", 200)
-				response_headers = getattr(response, "headers", {})
 		except urllib.error.HTTPError as exc:
 			retry_after = exc.headers.get("Retry-After") if exc.headers else None
-			raise ProviderTransportError(provider, classify_provider_error(exc.code, retry_after=retry_after), exc.code) from exc
-		except (urllib.error.URLError, TimeoutError, OSError) as exc:
-			raise ProviderTransportError(provider, classify_provider_error(None), None) from exc
+			if not isinstance(retry_after, str) or not re.fullmatch(r"[0-9]{1,5}", retry_after) or int(retry_after) > 86400:
+				retry_after = None
+			status = exc.code
+			exc.close()
+			raise ProviderTransportError(provider, classify_provider_error(status, retry_after=retry_after), status) from None
+		except (urllib.error.URLError, TimeoutError, OSError):
+			raise ProviderTransportError(provider, classify_provider_error(None), None) from None
 		if len(raw) > config.max_response_bytes:
 			raise ProviderTransportError(provider, {"kind": "response_too_large", "retryable": False}, status)
 		try:
 			parsed = json.loads(raw.decode("utf-8"))
-		except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-			raise ProviderTransportError(provider, {"kind": "invalid_provider_response", "retryable": False}, status) from exc
+		except (UnicodeDecodeError, json.JSONDecodeError):
+			raise ProviderTransportError(provider, {"kind": "invalid_provider_response", "retryable": False}, status) from None
 		if not isinstance(parsed, dict):
 			raise ProviderTransportError(provider, {"kind": "invalid_provider_response", "retryable": False}, status)
 		elapsed = (self._clock() - started) * 1000
 		parsed.setdefault("_transport_latency_ms", round(elapsed, 3))
-		parsed.setdefault("_response_headers", dict(response_headers))
 		return parsed, elapsed
 
 	def openai(self, config: ProviderTransportConfig, prompt: str) -> ProviderResponse:

@@ -3,7 +3,9 @@ from pathlib import Path
 import ast
 import builtins
 import threading
+import traceback
 import unittest
+import urllib.error
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
@@ -73,6 +75,14 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 			transport.openai(provider_transports.ProviderTransportConfig('model', api_key='secret'), 'x' * 1_048_576)
 		self.assertEqual(error.exception.classification['kind'], 'request_too_large')
 		opener.open.assert_not_called()
+		opener.open.side_effect = urllib.error.URLError('sensitive-fixture-value')
+		try:
+			transport.gemini(config, 'prompt')
+		except provider_transports.ProviderTransportError as exc:
+			self.assertNotIn('sensitive-fixture-value', ''.join(traceback.format_exception(exc)))
+		else:
+			self.fail('transport error not raised')
+		opener.open.side_effect = None
 		parsers = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_parse_chat_completion']
 		self.assertTrue(parsers)
 		exec(compile(ast.Module(body=[parsers[-1]], type_ignores=[]), '<generated-chat-parser>', 'exec'), transport_globals)

@@ -2,7 +2,9 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
+import traceback
 import unittest
+import urllib.error
 from unittest.mock import Mock
 
 from resolver.architecture import HttpProviderTransport, ProviderTransportConfig, ProviderTransportError
@@ -106,6 +108,33 @@ class ProviderTransportSecurityTests(unittest.TestCase):
 				with self.subTest(method=method, endpoint=endpoint), self.assertRaises(ValueError):
 					getattr(self.transport, method)(ProviderTransportConfig('model', api_key='secret', endpoint=endpoint), 'prompt')
 		self.opener.open.assert_not_called()
+
+	def test_errors_do_not_include_provider_data_in_formatted_tracebacks(self):
+		secret = 'sensitive-fixture-value'
+		for failure in (
+			urllib.error.HTTPError('https://example.test/?credential=' + secret, 429, secret, {'Retry-After': secret}, None),
+			urllib.error.URLError(secret),
+			TimeoutError(secret),
+		):
+			with self.subTest(failure=type(failure).__name__):
+				self.opener.open.side_effect = failure
+				try:
+					self.transport.anthropic(ProviderTransportConfig('model', api_key=secret), 'prompt')
+				except ProviderTransportError as exc:
+					self.assertNotIn(secret, ''.join(traceback.format_exception(exc)))
+					self.assertNotIn(secret, repr(exc.classification))
+				else:
+					self.fail('transport error not raised')
+		self.opener.open.side_effect = None
+		self.opener.open.return_value = Response({})
+		self.opener.open.return_value.payload = (secret + '\\ufffd').encode() + b'\xff'
+		try:
+			self.transport.anthropic(ProviderTransportConfig('model', api_key=secret), 'prompt')
+		except ProviderTransportError as exc:
+			self.assertEqual(exc.classification['kind'], 'invalid_provider_response')
+			self.assertNotIn(secret, ''.join(traceback.format_exception(exc)))
+		else:
+			self.fail('invalid response was accepted')
 
 	def test_redirect_and_cloud_authority_are_rejected(self):
 		with self.assertRaises(ValueError):
