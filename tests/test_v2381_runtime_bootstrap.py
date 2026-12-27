@@ -1,11 +1,10 @@
-"""V2.38.1 runtime hotfix hermetic gates (no Exact rebuild, no physical writes)."""
+"""V2.38.1 bootstrap and runtime gates without Exact rebuild or physical writes."""
 from __future__ import annotations
 
 import ast
 import importlib.util
 import json
 import os
-import socket
 import tempfile
 import unittest
 from pathlib import Path
@@ -44,6 +43,7 @@ class V2381ImportTimeHttp(unittest.TestCase):
 
 
 class V2381SocketAcl(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "requires POSIX Unix socket mode bits; mandatory on Linux")
     def test_bind_uses_umask_before_listen(self):
         from resolver.bootstrap.executor_main import bind_propose_socket
 
@@ -113,12 +113,10 @@ class V2381EmergencyStopSecurity(unittest.TestCase):
     def test_peer_auth_rejects_empty_allowlist(self):
         from resolver.executor_guard import executor_rpc_peer_authorized
 
-        with mock.patch.dict(os.environ, {"INFRAOPS_AGENT_DATABASE_UID": "not-a-uid"}, clear=False):
-            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            try:
-                self.assertFalse(executor_rpc_peer_authorized(sock))
-            finally:
-                sock.close()
+        sock = mock.Mock()
+        with mock.patch.dict(os.environ, {"INFRAOPS_AGENT_DATABASE_UID": "not-a-uid"}, clear=False), mock.patch.object(os, "geteuid", return_value=1, create=True):
+            self.assertFalse(executor_rpc_peer_authorized(sock))
+        sock.getsockopt.assert_not_called()
 
 
 class V2381PackageRemount(unittest.TestCase):

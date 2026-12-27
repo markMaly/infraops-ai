@@ -61,8 +61,9 @@ directory is for isolated exercises, not production authorization.
   document narrowly scoped exceptions and their removal conditions.
 - Unix peer authorization depends on Linux `SO_PEERCRED`; simulated UID policy
   tests are cross-platform, but the real socket credential test requires Linux.
-  The Ubuntu Resolver tests job discovers it alongside the full test suite. A
-  Windows result does not establish Linux peer-credential enforcement. The
+  The Unix socket mode-bit test also requires POSIX; Windows results do not prove
+  equivalent ACL protection. The Ubuntu Resolver tests job discovers both alongside
+  the full test suite. A Windows result does not establish Linux peer-credential enforcement. The
   network mutation-interception and WAN controller import tests also require the
   POSIX `fcntl` WAN helper; they are skipped on Windows and executed by the
   Ubuntu Resolver discovery job. Other WAN observation imports run on Windows.
