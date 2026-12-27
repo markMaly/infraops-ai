@@ -2,11 +2,23 @@
 """Repository-wide architecture boundary gate (Phase XXXVII)."""
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RESOLVER = ROOT / "resolver"
+
+# Existing phase-named modules remain until their consumers can be migrated.
+LEGACY_PHASE_MODULES = frozenset({
+    "application/use_cases/phase9_incident_intelligence.py",
+    "application/use_cases/phase9_smarthome_observe.py",
+    "bootstrap/phase2_wiring.py",
+    "bootstrap/phase9_wiring.py",
+})
+PROHIBITED_MODULE_NAME = re.compile(
+    r"(?:^|_)(?:(?:phase|round|wave|audit|aud)_?r?\d+|hotfix|temporary|temp|final)(?:_|$)"
+)
 
 
 def check_dependency_graph() -> list[str]:
@@ -133,12 +145,24 @@ def check_phase_named_modules_removed() -> list[str]:
     return errors
 
 
+def check_production_module_names(resolver: Path = RESOLVER) -> list[str]:
+    errors = []
+    for path in sorted(resolver.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        relative = path.relative_to(resolver).as_posix()
+        if PROHIBITED_MODULE_NAME.search(path.stem) and relative not in LEGACY_PHASE_MODULES:
+            errors.append(f"prohibited_production_module_name:{relative}")
+    return errors
+
+
 def main() -> int:
     errors: list[str] = []
     errors.extend(check_dependency_graph())
     errors.extend(check_freeze())
     errors.extend(check_lifecycle())
     errors.extend(check_phase_named_modules_removed())
+    errors.extend(check_production_module_names())
     # de-dupe preserve order
     seen = set()
     uniq = []

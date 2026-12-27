@@ -29,7 +29,11 @@ directory is for isolated exercises, not production authorization.
   Production names describe responsibilities, not audit rounds, findings,
   remediation waves, temporary fixes or arbitrary replacement versions.
   Established migration, protocol, compatibility and release artifact versions
-  are permitted when required by their contracts.
+  are permitted when required by their contracts. The CI architecture gate
+  checks selected remediation-style production module names under `resolver`;
+  its four exact phase-named exceptions are legacy debt pending consumer
+  migration, not patterns permitted for new modules. The gate is not a complete
+  semantic naming validator.
 - Preserve transaction boundaries, atomic outbox publication, durable execution
   fencing, idempotency and recovery. Do not replace durable state with in-memory
   flags or assume a transaction can revoke an already transmitted request.

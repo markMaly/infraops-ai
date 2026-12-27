@@ -23,6 +23,25 @@ class ArchitectureEnforcementTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("ARCHITECTURE_BOUNDARY_OK", proc.stdout)
 
+    def test_production_naming_gate_detects_new_remediation_names(self):
+        import tempfile
+        from scripts.architecture_boundaries import check_production_module_names
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            names = ("round13_fix.py", "wave_36_remediation.py", "phase2_extra.py",
+                     "audit_13_fix.py", "aud_r4_fix.py", "final_patch.py",
+                     "temporary_adapter.py", "provider_hotfix.py")
+            for name in names:
+                (root / name).touch()
+            for name in ("audit_retention.py", "preventive_remediation.py", "runtime_v233.py"):
+                (root / name).touch()
+            legacy = root / "bootstrap" / "phase2_wiring.py"
+            legacy.parent.mkdir()
+            legacy.touch()
+            errors = check_production_module_names(root)
+            self.assertEqual(set(errors), {f"prohibited_production_module_name:{name}" for name in names})
+
     def test_domain_catalog_has_no_infra_imports(self):
         forbidden = {"sqlite3", "flask", "requests", "httpx", "paramiko", "docker"}
         for rel in (
