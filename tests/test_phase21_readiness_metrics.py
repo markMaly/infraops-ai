@@ -6,6 +6,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from resolver.readiness_observability import build_ready_snapshot, render_prometheus_metrics
@@ -18,7 +19,7 @@ class Phase21ReadinessMetricsTests(unittest.TestCase):
         self.db = Path(self.tmp.name) / "agent.sqlite"
         self.db.touch()
         os.chmod(self.db, 0o600)
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.executescript(
                 """
                 CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL);
@@ -55,7 +56,7 @@ class Phase21ReadinessMetricsTests(unittest.TestCase):
         self.assertIn("infraops_emergency_stop 1", text)
 
     def test_model_registry_metrics_are_exported(self):
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("CREATE TABLE ai_model_registry(model TEXT PRIMARY KEY, artifact_sha256 TEXT NOT NULL, registered REAL NOT NULL, state TEXT NOT NULL)")
             db.execute("CREATE TABLE ai_model_switches(id INTEGER PRIMARY KEY, previous TEXT NOT NULL, selected TEXT NOT NULL, action TEXT NOT NULL, observed REAL NOT NULL)")
             db.execute("CREATE TABLE ai_model_acceptance(model TEXT PRIMARY KEY, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL)")
@@ -67,10 +68,14 @@ class Phase21ReadinessMetricsTests(unittest.TestCase):
         snap=build_ready_snapshot(database=self.db,stop_active=False,trusted_database=True)
         text=render_prometheus_metrics(snap)
         self.assertIn('infraops_ai_model_registry_models{state="validated"} 1',text)
-        self.assertIn('infraops_ai_model_registry_provider_up{backend="local",provider="local"} 1',text)
+        samples = [line for line in text.splitlines() if line.startswith('infraops_ai_model_registry_provider_up{')]
+        self.assertEqual(len(samples), 1)
+        labels, value = samples[0].split('} ', 1)
+        self.assertEqual(set(labels.split('{', 1)[1].split(',')), {'backend="local"', 'provider="local"'})
+        self.assertEqual(value, '1')
 
     def test_verifying_and_jira_backlog_surface(self):
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 "INSERT INTO recovery_execution_claims VALUES ('a'*64,'verifying','exec',1.0)".replace(
                     "'a'*64", "'" + ("a" * 64) + "'"
