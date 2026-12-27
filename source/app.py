@@ -569,8 +569,11 @@ def reserve_cost(payload,session,incident,*,provider='openai',operation_id=None)
     with closing(sqlite3.connect(DB,timeout=20)) as db,db:
         db.execute('begin immediate')
         if operation_id is not None:
-            if 'operation_id' not in {row[1] for row in db.execute('pragma table_info(ai_cost)')}:
+            columns_present={row[1] for row in db.execute('pragma table_info(ai_cost)')}
+            if 'operation_id' not in columns_present:
                 db.execute('alter table ai_cost add column operation_id text')
+            if 'dispatch_state' not in columns_present:
+                db.execute('alter table ai_cost add column dispatch_state text')
             db.execute('create unique index if not exists ai_cost_operation_id on ai_cost(operation_id)')
             if db.execute('select 1 from ai_cost where operation_id=?',(operation_id,)).fetchone():
                 raise RuntimeError('AI operation already reserved; reconciliation required')
@@ -589,11 +592,22 @@ def reserve_cost(payload,session,incident,*,provider='openai',operation_id=None)
         columns='id,ts,session,kind,model,input,cached,output,usd,state'
         values=(ident,ts,session,'incident' if linked else 'chat',model,0,0,0,estimate,'reserved')
         if operation_id is not None:
-            db.execute('insert into ai_cost ('+columns+',operation_id) values (?,?,?,?,?,?,?,?,?,?,?)',(*values,operation_id))
+            db.execute('insert into ai_cost ('+columns+',operation_id,dispatch_state) values (?,?,?,?,?,?,?,?,?,?,?,?)',(*values,operation_id,'reserved'))
         else:
             db.execute('insert into ai_cost ('+columns+') values (?,?,?,?,?,?,?,?,?,?)',values)
         db.execute('insert into usage values (?)',(ts,))
     return ident
+
+def transition_cost_dispatch(ident,target):
+    from contextlib import closing
+    if target not in ('started','not_dispatched'):
+        raise ValueError('invalid_cost_dispatch_transition')
+    with closing(sqlite3.connect(DB,timeout=20)) as db,db:
+        db.execute('begin immediate')
+        changed=db.execute("update ai_cost set dispatch_state=? where id=? and operation_id is not null and state='reserved' and dispatch_state='reserved'",(target,ident)).rowcount
+        if changed!=1:
+            raise RuntimeError('AI dispatch reservation is not available')
+    return target
 
 def settle_cost(ident,response):
     from contextlib import closing
@@ -640,7 +654,8 @@ def cost_overview():
         calls=db.execute('select count(*) from usage where ts>?',(time.time()-86400,)).fetchone()[0]
         recent=db.execute('select session,kind,sum(usd),count(*) from ai_cost where ts>=? group by session,kind order by sum(usd) desc limit 20',(month,)).fetchall()
         unresolved_count=db.execute("select count(*) from ai_cost where state='reserved'").fetchone()[0]
-        unresolved_rows=db.execute("select id,ts,model,kind,usd from ai_cost where state='reserved' order by ts,id limit 50").fetchall()
+        dispatch_column='dispatch_state' if 'dispatch_state' in {row[1] for row in db.execute('pragma table_info(ai_cost)')} else 'NULL'
+        unresolved_rows=db.execute("select id,ts,model,kind,usd,"+dispatch_column+" from ai_cost where state='reserved' order by ts,id limit 50").fetchall()
         raw=db.execute('select ts,usd,state from ai_cost where ts>=? order by ts',(month,)).fetchall()
     m=ledger_month+s['prior_month_usd']; d=ledger_day+s['prior_today_usd']
     observed=max(1,(now.timestamp()-max(started,month))/86400)
@@ -648,7 +663,7 @@ def cost_overview():
     daily_rows={}
     for ts,usd,state in raw:
         key=datetime.datetime.fromtimestamp(ts,tz).strftime('%Y-%m-%d'); v=daily_rows.setdefault(key,[0.0,0.0]);v[0 if state=='measured' else 1]+=usd
-    unresolved={'count':unresolved_count,'truncated':unresolved_count>len(unresolved_rows),'items':[dict(zip(('id','created','model','kind','usd'),row)) for row in unresolved_rows]}
+    unresolved={'count':unresolved_count,'truncated':unresolved_count>len(unresolved_rows),'items':[dict(zip(('id','created','model','kind','usd','dispatch_state'),row)) for row in unresolved_rows]}
     return dict(settings=s,timezone=str(LOCAL_TZ),model=MODEL,tariff=RATES.get(MODEL),daily=d,weekly=week,monthly=m,measured=measured,reserved=max(0,ledger_month-measured),carried_reservations={'daily':carried_day,'monthly':carried_month},unresolved_reservations=unresolved,total=total,remaining=max(0,s['monthly']-m),forecast=m+rate*max(0,days-month_elapsed),calls=calls,tokens=tokens,groups=groups,recent=recent,days=daily_rows,started=started,history_note='Evidencia od V2.17; bez DPH a iných aplikácií. Nevyriešené rezervácie sa započítavajú do limitu aj po zmene obdobia. Staršiu spotrebu zadaj ručne z OpenAI Usage.')
 
 def heal_record(ident,status,detail,attempts,delay):

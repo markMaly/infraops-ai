@@ -195,8 +195,12 @@ path is not covered by this resolver operation claim. This byte-based estimate i
 not a provider-guaranteed token or cost upper bound. The budget response reports
 carried exposure and the oldest 50 unresolved reservations, with the total count
 and truncation status; historical measured usage remains attributed to its original
-period. This read-only inventory does not implement authorized reconciliation and
-never retries or releases a reservation. The ledger does not yet distinguish proven
-non-dispatch from ambiguous outcomes or provide a disaster-recovery fencing scheme.
+period. Keyed resolver reservations record `reserved`, `started`, or
+`not_dispatched` in the ledger before external HTTP. A started request is treated as
+potentially billed even if the process fails before sending it. The bounded unresolved
+inventory reports the persisted dispatch state; legacy rows report null because they
+have no reliable dispatch state. This read-only inventory does not implement authorized
+reconciliation and never retries or releases a reservation. A disaster-recovery
+fencing scheme is still required.
 
 V2.38 first wave (Hybrid AI Engine, Intelligent Discovery, Command Center, Infrastructure Assistant) is documented in `docs/architecture/v238-intelligent-infrastructure.md`.

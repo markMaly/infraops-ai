@@ -20,6 +20,7 @@ import sys
 import tempfile
 import types
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 
@@ -164,9 +165,10 @@ class FlattenNamespaceCollisionTests(unittest.TestCase):
                 "Any": object,
             }
             exec(compile(host + "\n" + briefing + "\n", "aud_r3_03_slice", "exec"), ns)
+            ns["db"].close()
             self.assertTrue(hasattr(ns["datetime"], "datetime"))
             # cost_overview also reads the baseline ``usage`` table (created earlier in app.py).
-            with sqlite3.connect(str(db)) as conn:
+            with closing(sqlite3.connect(str(db))) as conn, conn:
                 conn.execute("create table if not exists usage (ts real)")
             overview = ns["cost_overview"]()
             self.assertIsInstance(overview, dict)

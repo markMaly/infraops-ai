@@ -25,6 +25,7 @@ def compile_cloud(node, namespace):
 	module.body[0].body.insert(-1, node)
 	ast.fix_missing_locations(module)
 	namespace['threading'] = threading
+	namespace.setdefault('transition_cost_dispatch',Mock())
 	exec(compile(module, '<runtime-cloud>', 'exec'), namespace)
 	return namespace['factory']()
 
@@ -225,6 +226,7 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 				cloud=next(node for node in runtime.body if isinstance(node,ast.FunctionDef) and node.name=='cloud')
 				host=ast.parse(host_source if host_source is not None else runtime_source)
 				reserve=[node for node in host.body if isinstance(node,ast.FunctionDef) and node.name=='reserve_cost'][-1]
+				transition=[node for node in host.body if isinstance(node,ast.FunctionDef) and node.name=='transition_cost_dispatch'][-1]
 				database=str(Path(directory)/'ledger.sqlite')
 				with closing(sqlite3.connect(database)) as db,db:
 					db.execute('CREATE TABLE ai_cost (id TEXT PRIMARY KEY, ts REAL, session TEXT, kind TEXT, model TEXT, input INTEGER, cached INTEGER, output INTEGER, usd REAL, state TEXT)')
@@ -235,8 +237,12 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 					return db.execute('SELECT COALESCE(SUM(usd),0) FROM ai_cost '+where,args).fetchone()[0]
 				ledger={'sqlite3':sqlite3,'DB':database,'RATES':{'model-x':(1,0.1,2)},'json':json,'math':math,
 					'uuid':uuid,'time':time,'periods':lambda:(None,0,0),'budget_settings':lambda db:settings,'cost_sum':cost_sum}
-				exec(compile(ast.Module(body=[reserve],type_ignores=[]),'<reservation>','exec'),ledger)
-				transport=SimpleNamespace(openai=Mock(side_effect=TimeoutError('ambiguous dispatch')))
+				exec(compile(ast.Module(body=[reserve,transition],type_ignores=[]),'<reservation>','exec'),ledger)
+				def ambiguous(*_):
+					with closing(sqlite3.connect(database)) as db:
+						self.assertEqual(db.execute('SELECT dispatch_state FROM ai_cost').fetchone(),('started',))
+					raise TimeoutError('ambiguous dispatch')
+				transport=SimpleNamespace(openai=Mock(side_effect=ambiguous))
 				@contextmanager
 				def connect(_):
 					yield SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchall=lambda: []))
@@ -245,7 +251,8 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 					'json':json,'cloud_diagnostic_prompt':lambda *_:'safe','stage':'analysis','HttpProviderTransport':lambda:transport,
 					'ProviderTransportConfig':ProviderTransportConfig,'ProviderTransportError':ProviderTransportError,
 					'cloud_config':SimpleNamespace(provider='openai',credential='fixture',model='model-x',endpoint='https://api.openai.com/v1/responses'),
-					'cloud_model':'model-x','session':'session','reserve_cost':ledger['reserve_cost'],'settle_cost':Mock(),'check_model_eligibility':Mock()}
+					'cloud_model':'model-x','session':'session','reserve_cost':ledger['reserve_cost'],'settle_cost':Mock(),'check_model_eligibility':Mock(),
+					'transition_cost_dispatch':ledger['transition_cost_dispatch']}
 				barrier=threading.Barrier(2)
 				def attempt():
 					call=compile_cloud(cloud,dict(env))
@@ -262,7 +269,7 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 					compile_cloud(cloud,dict(env))()
 				transport.openai.assert_called_once()
 				with closing(sqlite3.connect(database)) as db:
-					self.assertEqual(db.execute('SELECT count(*),state FROM ai_cost').fetchone(),(1,'reserved'))
+					self.assertEqual(db.execute('SELECT count(*),state,dispatch_state FROM ai_cost').fetchone(),(1,'reserved','started'))
 					self.assertEqual(db.execute('SELECT count(*) FROM usage').fetchone()[0],1)
 
 	def test_missing_episode_identity_prevents_paid_dispatch(self):

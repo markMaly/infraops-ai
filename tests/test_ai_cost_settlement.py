@@ -143,9 +143,11 @@ class AiCostReservationTests(unittest.TestCase):
 		cls.nodes = {}
 		cls.overviews = {}
 		cls.settlements = {}
+		cls.transitions = {}
 		for name, source in sources.items():
 			tree = ast.parse(source)
 			cls.nodes[name] = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'reserve_cost'][-1]
+			cls.transitions[name] = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'transition_cost_dispatch'][-1]
 			cls.overviews[name] = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'cost_overview'][-1]
 			cls.settlements[name] = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'settle_cost'][-1]
 
@@ -238,6 +240,34 @@ class AiCostReservationTests(unittest.TestCase):
 					db.execute('DELETE FROM ai_cost')
 					db.execute('DELETE FROM usage')
 
+	def test_competing_dispatch_transitions_are_fenced_and_retain_exposure(self):
+		for name in self.nodes:
+			with self.subTest(runtime=name):
+				reserve=self.reserve_function(name)
+				ident=reserve({'model':'model','max_output_tokens':100},name,True,operation_id='resolver:'+'a'*64)
+				env={'sqlite3':sqlite3,'DB':self.database}
+				exec(compile(ast.Module(body=[self.transitions[name]],type_ignores=[]),'<dispatch-transition>','exec'),env)
+				transition=env['transition_cost_dispatch']
+				barrier=threading.Barrier(2)
+				def attempt(target):
+					barrier.wait(timeout=10)
+					try:
+						return transition(ident,target)
+					except RuntimeError as exc:
+						return str(exc)
+				with ThreadPoolExecutor(max_workers=2) as pool:
+					outcomes=list(pool.map(attempt,('started','not_dispatched')))
+				self.assertEqual(outcomes.count('AI dispatch reservation is not available'),1)
+				winner=next(value for value in outcomes if value!='AI dispatch reservation is not available')
+				with self.assertRaisesRegex(RuntimeError,'AI dispatch reservation is not available'):
+					transition(ident,'started')
+				with closing(sqlite3.connect(self.database)) as db, db:
+					state,dispatch,usd=db.execute('SELECT state,dispatch_state,usd FROM ai_cost WHERE id=?',(ident,)).fetchone()
+					self.assertEqual((state,dispatch),('reserved',winner))
+					self.assertGreater(usd,0)
+					db.execute('DELETE FROM ai_cost')
+					db.execute('DELETE FROM usage')
+
 	def test_operation_migration_rolls_back_with_reservation_failure(self):
 		payload = {'model':'model', 'max_output_tokens':100}
 		with closing(sqlite3.connect(self.database)) as db, db:
@@ -248,7 +278,9 @@ class AiCostReservationTests(unittest.TestCase):
 				with self.assertRaisesRegex(sqlite3.IntegrityError, 'injected'):
 					reserve(payload, name, True, operation_id='resolver:'+'a'*64)
 				with closing(sqlite3.connect(self.database)) as db:
-					self.assertNotIn('operation_id', {row[1] for row in db.execute('PRAGMA table_info(ai_cost)')})
+					columns={row[1] for row in db.execute('PRAGMA table_info(ai_cost)')}
+					self.assertNotIn('operation_id', columns)
+					self.assertNotIn('dispatch_state', columns)
 					self.assertEqual(db.execute('SELECT count(*) FROM ai_cost').fetchone()[0], 0)
 
 	def test_concurrent_reservations_cannot_overspend(self):
@@ -322,7 +354,8 @@ class AiCostReservationTests(unittest.TestCase):
 				self.assertEqual(result['unresolved_reservations']['count'], 3)
 				self.assertFalse(result['unresolved_reservations']['truncated'])
 				self.assertEqual([row['id'] for row in result['unresolved_reservations']['items']], ['old','earlier','today'])
-				self.assertEqual(set(result['unresolved_reservations']['items'][0]), {'id','created','model','kind','usd'})
+				self.assertEqual(set(result['unresolved_reservations']['items'][0]), {'id','created','model','kind','usd','dispatch_state'})
+				self.assertTrue(all(row['dispatch_state'] is None for row in result['unresolved_reservations']['items']))
 				with closing(sqlite3.connect(self.database)) as db, db:
 					db.executemany('INSERT INTO ai_cost VALUES (?,?,?,?,?,?,?,?,?,?)',
 						[('extra-%02d'%i,month+i,'session','chat','model',0,0,0,1.0,'reserved') for i in range(55)])
@@ -334,6 +367,33 @@ class AiCostReservationTests(unittest.TestCase):
 				with closing(sqlite3.connect(self.database)) as db, db:
 					self.assertEqual(db.execute("SELECT count(*) FROM ai_cost WHERE state='reserved'").fetchone()[0], 58)
 					db.execute("DELETE FROM ai_cost WHERE id LIKE 'extra-%'")
+
+	def test_overview_exposes_recorded_dispatch_without_backfilling_legacy(self):
+		now=datetime.datetime.now(datetime.timezone.utc)
+		with closing(sqlite3.connect(self.database)) as db,db:
+			db.execute('CREATE TABLE ai_cost_meta (id INTEGER PRIMARY KEY, started REAL)')
+			db.execute('INSERT INTO ai_cost_meta VALUES (1,?)',(now.timestamp(),))
+		settings={'monthly':20.0,'prior_today_usd':0.0,'prior_month_usd':0.0}
+		def cost_sum(db,where='',args=()):
+			return db.execute('SELECT COALESCE(SUM(usd),0) FROM ai_cost '+where,args).fetchone()[0]
+		for name,node in self.overviews.items():
+			with self.subTest(runtime=name):
+				reserve=self.reserve_function(name)
+				first=reserve({'model':'model','max_output_tokens':100},'first',True,operation_id='resolver:'+'a'*64)
+				second=reserve({'model':'model','max_output_tokens':100},'second',True,operation_id='resolver:'+'b'*64)
+				legacy=reserve({'model':'model','max_output_tokens':100},'legacy',True)
+				env={'sqlite3':sqlite3,'DB':self.database}
+				exec(compile(ast.Module(body=[self.transitions[name]],type_ignores=[]),'<transition>','exec'),env)
+				env['transition_cost_dispatch'](first,'not_dispatched')
+				env['transition_cost_dispatch'](second,'started')
+				env.update(budget_settings=lambda db:settings,periods=lambda:(now,0,0),LOCAL_TZ=datetime.timezone.utc,
+					datetime=datetime,calendar=calendar,time=time,MODEL='model',RATES={},cost_sum=cost_sum)
+				exec(compile(ast.Module(body=[node],type_ignores=[]),'<overview>','exec'),env)
+				items=env['cost_overview']()['unresolved_reservations']['items']
+				self.assertEqual({row['id']:row['dispatch_state'] for row in items},{first:'not_dispatched',second:'started',legacy:None})
+				with closing(sqlite3.connect(self.database)) as db,db:
+					db.execute('DELETE FROM ai_cost')
+					db.execute('DELETE FROM usage')
 
 	def test_write_failure_rolls_back_and_closes_connection(self):
 		with closing(sqlite3.connect(self.database)) as db, db:

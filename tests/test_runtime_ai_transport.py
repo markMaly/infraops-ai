@@ -19,7 +19,7 @@ class RuntimeTransportTests(unittest.TestCase):
         exec(compile((legacy.ROOT/"resolver/runtime.py").read_text(encoding="utf-8"),str(legacy.ROOT/"resolver/runtime.py"),"exec"),self.env)
         for fn in legacy._RESERVATION_GLOBALS:
             self.env[fn.__name__]=fn
-        self.env.update(cloud_diagnostic_prompt=cloud_diagnostic_prompt,adaptive_route=adaptive_route,adaptive_report_valid=adaptive_report_valid,runbook_performance=runbook_performance,KEY="fake-key",reserve_cost=Mock(return_value="reservation"),settle_cost=Mock())
+        self.env.update(cloud_diagnostic_prompt=cloud_diagnostic_prompt,adaptive_route=adaptive_route,adaptive_report_valid=adaptive_report_valid,runbook_performance=runbook_performance,KEY="fake-key",reserve_cost=Mock(return_value="reservation"),settle_cost=Mock(),transition_cost_dispatch=Mock())
         self.env['eligible_replacement_for_inference']=Mock(side_effect=lambda _db, _capability, _backend, **kwargs: kwargs['configured'])
         self.env['eligible_model_for_inference']=Mock(side_effect=lambda _db, model, _capability, _backend, **kwargs: model)
         self.fixture.event()
@@ -130,6 +130,7 @@ class RuntimeTransportTests(unittest.TestCase):
             self.ai(self.case,'analysis','private','session')
         self.env['reserve_cost'].assert_called_once()
         self.env['settle_cost'].assert_not_called()
+        self.env['transition_cost_dispatch'].assert_called_once_with('reservation','not_dispatched')
         self.opener.open.assert_not_called()
         self.assertEqual(self.env['eligible_model_for_inference'].call_count,2)
 

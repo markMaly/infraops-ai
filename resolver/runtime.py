@@ -684,8 +684,18 @@ def resolver_ai(case, stage, prompt, session, jira_references=None, *, runtime_p
 		import hashlib
 		identity=json.dumps([ident,generation,stage],ensure_ascii=True,separators=(',',':')).encode('ascii')
 		operation_id='resolver:'+hashlib.sha256(identity).hexdigest()
+		transition=globals().get('transition_cost_dispatch')
+		if not callable(transition):
+			raise RuntimeError('Durable AI dispatch boundary unavailable')
 		reservation=reserve_cost(cost_payload,session,True,provider=provider_kind,operation_id=operation_id)
-		check_model_eligibility('cloud', cloud_config)
+		ready=False
+		try:
+			check_model_eligibility('cloud', cloud_config)
+			ready=True
+		finally:
+			if not ready:
+				transition(reservation,'not_dispatched')
+		transition(reservation,'started')
 		try:
 			if provider_kind == 'anthropic':
 				result=transport.anthropic(config, projected)

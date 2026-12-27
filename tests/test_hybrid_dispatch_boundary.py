@@ -59,7 +59,7 @@ class HybridDispatchBoundaryTests(unittest.TestCase):
 			'adaptive_route': lambda *_: {'backends': ['cloud'], 'reason': 'fixture'},
 			'adaptive_report_valid': lambda report: report.startswith('valid'),
 			'resolver_log': Mock(), 'reserve_cost': reserve, 'settle_cost': settle,
-			'hybrid_advisory_execute': hybrid,
+			'transition_cost_dispatch': Mock(), 'hybrid_advisory_execute': hybrid,
 		}
 		exec(compile(ast.Module(body=[self.functions[name]], type_ignores=[]), '<resolver-ai>', 'exec'), env)
 		ports = None
