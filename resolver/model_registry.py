@@ -1,6 +1,7 @@
 """Operator-managed local model selection; never grants repair authority."""
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import time
@@ -61,6 +62,8 @@ def discover_providers(database, discovery: ProviderDiscoveryPort, *, now=None):
     if not hasattr(discovery, "discover") or not callable(discovery.discover):
         raise ValueError("provider_discovery_port_required")
     observed = time.time() if now is None else float(now)
+    if not math.isfinite(observed) or observed < 0:
+        raise ValueError("invalid_provider_observation_time")
     rows = discovery.discover()
     if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes)):
         raise ValueError("invalid_provider_discovery")

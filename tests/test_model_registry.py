@@ -436,6 +436,27 @@ class ModelRegistryTests(unittest.TestCase):
                     history = db.execute('SELECT kind,backend,endpoint,observed,claimed_models_json FROM ai_provider_observation_history WHERE provider=? ORDER BY id', (provider,)).fetchall()
                     self.assertEqual(history, [('ollama','local','https://ai.example',now,json.dumps([model])), ('ollama','local','https://ai.example',now+2,'[]')])
 
+    def test_invalid_discovery_times_do_not_poison_future_observations(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+        tree = ast.parse(generate_release_agent_v238()['agent'])
+        node = [item for item in tree.body if isinstance(item, ast.FunctionDef) and item.name == 'discover_providers'][-1]
+        namespace = dict(vars(model_registry))
+        exec(compile(ast.Module(body=[node], type_ignores=[]), '<generated-discovery>', 'exec'), namespace)
+        for name, discover in (('package', discover_providers), ('generated', namespace['discover_providers'])):
+            row = {'provider':name, 'kind':'ollama', 'backend':'local', 'endpoint':'https://ai.example',
+                   'capabilities':['diagnosis'], 'metadata':{'models':['candidate']}}
+            reader = Mock(discover=Mock(return_value=[row]))
+            discover(self.db, reader, now=1)
+            for invalid in (float('nan'),float('inf'),float('-inf'),-1):
+                with self.subTest(runtime=name, timestamp=invalid), self.assertRaisesRegex(ValueError, 'invalid_provider_observation_time'):
+                    discover(self.db, reader, now=invalid)
+            self.assertEqual(reader.discover.call_count, 1)
+            discover(self.db, reader, now=2)
+            with closing(sqlite3.connect(self.db)) as db:
+                self.assertEqual(db.execute('SELECT observed FROM ai_provider_registry WHERE provider=?', (name,)).fetchone(), (2,))
+                self.assertEqual(db.execute('SELECT count(*) FROM ai_provider_observation_history WHERE provider=?', (name,)).fetchone()[0], 2)
+
     def test_discovery_history_rolls_back_with_failed_snapshot(self):
         now = time.time()
         base = {'provider':'existing', 'kind':'ollama', 'backend':'local', 'endpoint':'https://ai.example',

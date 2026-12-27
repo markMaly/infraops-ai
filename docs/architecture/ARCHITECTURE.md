@@ -138,9 +138,10 @@ Enforced by `architecture/production_freeze.py` and CI `scripts/architecture_bou
 
 Provider discovery reports a complete model snapshot for each provider it
 returns. Refresh replaces that provider's earlier model observations atomically;
-a duplicate provider or an observation no newer than the stored one fails. A
-transactional append-only history records provider-scoped model-name claims from
-new observations; it does not backfill old snapshots or verify artifact identity.
+a duplicate provider, non-finite or negative observation time, or an observation
+no newer than the stored one fails. A transactional append-only history records
+provider-scoped model-name claims from new observations; it does not backfill old
+snapshots or verify artifact identity.
 Discovery no longer writes or deletes the legacy model provider evidence table;
 existing rows and model-wide acceptance remain available for audit but are not
 trusted for inference. Each subsequent promotion or rollback records its acceptance
