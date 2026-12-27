@@ -64,6 +64,21 @@ Cloud secret-file configuration is provider-specific: `INFRAOPS_AI_CLOUD_OPENAI_
 
 Provider response token counts are `None` when usage is absent, rather than fabricated zeroes. A successful cloud response with unknown usage leaves its existing reservation outstanding; malformed counts fail closed. Settlement serializes updates to the existing ledger, accepts identical repeated usage, and rejects conflicting usage. Within one resolver operation, cloud attempts are bounded to one and Hybrid rejection or ambiguity cannot fall through to legacy routing; only explicit engine unavailability permits that handoff. Cross-operation durable dispatch idempotency, durable reconciliation, and provider-guaranteed reservation bounds are not yet implemented and remain release blockers.
 
+### Resolver suite skip interpretation
+
+In Resolver workflow run `52117946270`, attempt 1, for PR head `3b0b47a0582154c1e848b6315e0b0acade9e8d35` (tested checkout was the PR merge commit), the unit and integration job reported 26 skips:
+
+| Count | Reason | Required interpretation |
+|-------|--------|-------------------------|
+| 17 | Final release candidate Playwright tests require the browser opt-in. | The separate `ui-playwright-e2e` job runs them against a mock agent; check its actual exact-revision result. |
+| 4 | Remount Playwright tests require the browser opt-in. | The separate `v2381-remount-playwright` job runs the generated remount suite; check its actual exact-revision result. |
+| 2 | Candidate-sandbox probes require the deployment sandbox marker. | They are intended for `deploy.prepare()` discovery; host execution does not establish sandbox success. |
+| 1 | Generated-runtime webhook E2E is gated to its dedicated job. | The `grafana-webhook-generated-runtime-e2e` job explicitly enables it; check its actual exact-revision result. |
+| 1 | Hour-long soak requires explicit opt-in. | The `M6.9 Stability` extended job opts in and rejects a skip; check its actual exact-revision result. |
+| 1 | The Lane B branch-only design gate did not apply to this branch. | This skip supplies no evidence for Lane B. |
+
+These are reasons for skipping in that job, not proof that corresponding acceptance jobs succeeded. Missing, cancelled, or failed dedicated runs are not passing evidence. A newer revision or attempt requires its own CI evidence; this historical run failed and cannot authorize a release.
+
 ---
 
 ## Cross-cutting loops (what “functional” means)
