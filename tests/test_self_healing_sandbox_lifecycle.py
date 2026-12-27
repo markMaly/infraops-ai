@@ -4,8 +4,10 @@ No fabricated repairs. Physical writes forbidden. Draft #36 only.
 """
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from resolver.application.adapters.self_healing import (
@@ -83,6 +85,39 @@ class Int003SandboxLifecycleTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_schema_migration_is_repeatable_and_preserves_legacy_runs(self):
+        legacy_db = Path(self.tmp.name) / "legacy-heal.db"
+        with closing(sqlite3.connect(legacy_db)) as db:
+            db.execute(
+                "CREATE TABLE self_heal_sandbox_runs("
+                "run_id TEXT PRIMARY KEY, subject TEXT NOT NULL, "
+                "correlation_id TEXT NOT NULL, status TEXT NOT NULL, "
+                "current_stage TEXT NOT NULL, physical_writes INTEGER NOT NULL DEFAULT 0, "
+                "execution_authorization INTEGER NOT NULL DEFAULT 0, "
+                "fabricated INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, "
+                "updated_at REAL NOT NULL)"
+            )
+            db.execute(
+                "INSERT INTO self_heal_sandbox_runs VALUES(?,?,?,?,?,?,?,?,?,?)",
+                ("legacy-run", "svc", "corr", "running", "detection", 0, 0, 0, 1.0, 2.0),
+            )
+            db.commit()
+
+        migrated = SqliteSelfHealSandboxStore(legacy_db)
+        migrated.ensure_schema()
+        with closing(sqlite3.connect(legacy_db)) as db:
+            columns = {
+                row[1]
+                for row in db.execute(
+                    "PRAGMA table_info(self_heal_sandbox_runs)"
+                ).fetchall()
+            }
+            self.assertIn("lease_until", columns)
+            row = db.execute(
+                "SELECT run_id, status, lease_until FROM self_heal_sandbox_runs"
+            ).fetchone()
+        self.assertEqual(row, ("legacy-run", "running", 0.0))
 
     def test_full_lifecycle_fail_closed_without_live_observer(self):
         obs = new_heal_observation(

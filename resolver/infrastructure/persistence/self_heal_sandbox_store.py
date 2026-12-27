@@ -75,13 +75,24 @@ class SqliteSelfHealSandboxStore:
 
     def ensure_schema(self) -> None:
         with closing(sqlite3.connect(self.path)) as db:
-            db.executescript(_SCHEMA)
-            cols = {row[1] for row in db.execute("PRAGMA table_info(self_heal_sandbox_runs)").fetchall()}
-            if "lease_until" not in cols:
-                db.execute(
-                    "ALTER TABLE self_heal_sandbox_runs ADD COLUMN lease_until REAL NOT NULL DEFAULT 0"
-                )
-            db.commit()
+            try:
+                db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
+                cols = {
+                    row[1]
+                    for row in db.execute(
+                        "PRAGMA table_info(self_heal_sandbox_runs)"
+                    ).fetchall()
+                }
+                if "lease_until" not in cols:
+                    db.execute(
+                        "ALTER TABLE self_heal_sandbox_runs "
+                        "ADD COLUMN lease_until REAL NOT NULL DEFAULT 0"
+                    )
+                db.execute("COMMIT")
+            except Exception:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
 
     def _same_db(self, event_store: Any | None) -> bool:
         if event_store is None:
