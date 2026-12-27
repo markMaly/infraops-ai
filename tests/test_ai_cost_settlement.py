@@ -2,8 +2,10 @@
 import ast
 import calendar
 import datetime
+import io
 import json
 import math
+import os
 import sqlite3
 import tempfile
 import threading
@@ -12,8 +14,10 @@ import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from email.message import Message
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -144,10 +148,15 @@ class AiCostReservationTests(unittest.TestCase):
 		cls.overviews = {}
 		cls.settlements = {}
 		cls.transitions = {}
+		cls.reconciliations = {}
+		cls.handlers = {}
 		for name, source in sources.items():
 			tree = ast.parse(source)
 			cls.nodes[name] = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'reserve_cost'][-1]
 			cls.transitions[name] = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'transition_cost_dispatch'][-1]
+			cls.reconciliations[name] = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'reconcile_undispatched_cost'][-1]
+			handler = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'Handler'][-1]
+			cls.handlers[name] = [node for node in handler.body if isinstance(node, ast.FunctionDef) and node.name == 'do_POST'][-1]
 			cls.overviews[name] = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'cost_overview'][-1]
 			cls.settlements[name] = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'settle_cost'][-1]
 
@@ -267,6 +276,106 @@ class AiCostReservationTests(unittest.TestCase):
 					self.assertGreater(usd,0)
 					db.execute('DELETE FROM ai_cost')
 					db.execute('DELETE FROM usage')
+
+	def test_reconciliation_competes_with_dispatch_and_preserves_audit(self):
+		for name in self.nodes:
+			with self.subTest(runtime=name):
+				reserve=self.reserve_function(name)
+				ident=reserve({'model':'model','max_output_tokens':100},name,True,operation_id='resolver:'+'a'*64)
+				env={'sqlite3':sqlite3,'DB':self.database,'time':time}
+				exec(compile(ast.Module(body=[self.transitions[name],self.reconciliations[name]],type_ignores=[]),'<reconcile>','exec'),env)
+				barrier=threading.Barrier(2)
+				def attempt(action):
+					barrier.wait(timeout=10)
+					try:
+						return env['transition_cost_dispatch'](ident,'started') if action=='start' else env['reconcile_undispatched_cost'](ident,'verified by operator')
+					except (RuntimeError,ValueError) as exc:
+						return str(exc)
+				with ThreadPoolExecutor(max_workers=2) as pool:
+					start,release=list(pool.map(attempt,('start','release')))
+				with closing(sqlite3.connect(self.database)) as db:
+					state,dispatch,usd=db.execute('SELECT state,dispatch_state,usd FROM ai_cost WHERE id=?',(ident,)).fetchone()
+				if start=='started':
+					self.assertEqual(release,'cost_non_dispatch_not_proven')
+					self.assertEqual((state,dispatch),('reserved','started'))
+					self.assertGreater(usd,0)
+				else:
+					self.assertEqual(start,'AI dispatch reservation is not available')
+					self.assertEqual(release,{'id':ident,'state':'released','replayed':False})
+					self.assertEqual((state,dispatch,usd),('released','not_dispatched',0))
+					self.assertTrue(env['reconcile_undispatched_cost'](ident,'verified by operator')['replayed'])
+					with self.assertRaisesRegex(ValueError,'cost_reconciliation_conflict'):
+						env['reconcile_undispatched_cost'](ident,'changed reason')
+					with closing(sqlite3.connect(self.database)) as db:
+						self.assertEqual(db.execute('SELECT principal,decision,prior_dispatch_state,reason FROM ai_cost_reconciliation_history WHERE reservation=?',(ident,)).fetchone(),('integration_admin','release_proven_not_dispatched','reserved','verified by operator'))
+					with self.assertRaisesRegex(RuntimeError,'AI operation already reserved'):
+						reserve({'model':'model','max_output_tokens':100},name,True,operation_id='resolver:'+'a'*64)
+				with closing(sqlite3.connect(self.database)) as db,db:
+					db.execute('DELETE FROM ai_cost')
+					db.execute('DELETE FROM usage')
+					if db.execute("SELECT 1 FROM sqlite_master WHERE name='ai_cost_reconciliation_history'").fetchone(): db.execute('DELETE FROM ai_cost_reconciliation_history')
+
+	def test_reconciliation_audit_failure_rolls_back_release(self):
+		for name in self.nodes:
+			with self.subTest(runtime=name):
+				ident=self.reserve_function(name)({'model':'model','max_output_tokens':100},name,True,operation_id='resolver:'+'a'*64)
+				with closing(sqlite3.connect(self.database)) as db,db:
+					db.execute('CREATE TABLE IF NOT EXISTS ai_cost_reconciliation_history (reservation TEXT PRIMARY KEY, operation_id TEXT NOT NULL, observed REAL NOT NULL, principal TEXT NOT NULL, decision TEXT NOT NULL, prior_dispatch_state TEXT NOT NULL, reason TEXT NOT NULL)')
+					db.execute("CREATE TRIGGER reject_cost_audit BEFORE INSERT ON ai_cost_reconciliation_history BEGIN SELECT RAISE(ABORT, 'audit failure'); END")
+				env={'sqlite3':sqlite3,'DB':self.database,'time':time}
+				exec(compile(ast.Module(body=[self.reconciliations[name]],type_ignores=[]),'<reconcile>','exec'),env)
+				with self.assertRaisesRegex(sqlite3.IntegrityError,'audit failure'):
+					env['reconcile_undispatched_cost'](ident,'operator reason')
+				with closing(sqlite3.connect(self.database)) as db,db:
+					state,dispatch,usd=db.execute('SELECT state,dispatch_state,usd FROM ai_cost WHERE id=?',(ident,)).fetchone()
+					self.assertEqual((state,dispatch),('reserved','reserved'))
+					self.assertGreater(usd,0)
+					db.execute('DROP TRIGGER reject_cost_audit')
+					db.execute('DELETE FROM ai_cost')
+					db.execute('DELETE FROM usage')
+
+	def test_reconciliation_requires_admin_and_rejects_ambiguous_evidence(self):
+		for name in self.nodes:
+			with self.subTest(runtime=name):
+				reserve=self.reserve_function(name)
+				payload={'model':'model','max_output_tokens':100}
+				ident=reserve(payload,name,True,operation_id='resolver:'+'a'*64)
+				legacy=reserve(payload,'legacy',True)
+				started=reserve(payload,'other',True,operation_id='resolver:'+'b'*64)
+				env={'sqlite3':sqlite3,'DB':self.database,'time':time,'json':json,'os':os,'KEY':'test-key'}
+				exec(compile(ast.Module(body=[self.transitions[name],self.reconciliations[name],self.handlers[name]],type_ignores=[]),'<handler>','exec'),env)
+				env['transition_cost_dispatch'](started,'started')
+				def request(body, token, origin='http://localhost:8090'):
+					raw=json.dumps(body).encode()
+					responses=[]
+					def respond(status,data):
+						responses.append((status,json.loads(data)))
+					headers=Message()
+					headers['Origin']=origin
+					headers['Content-Length']=str(len(raw))
+					headers['Content-Type']='application/json'
+					headers['Authorization']=token
+					handler=SimpleNamespace(path='/budget',command='POST',client_address=('127.0.0.1',12345),headers=headers,rfile=io.BytesIO(raw),valid=lambda:True,application_admin_authorized=lambda:True,respond=respond)
+					env['do_POST'](handler)
+					self.assertEqual(len(responses),1)
+					return responses[0]
+				body={'action':'release_proven_not_dispatched','id':ident,'reason':'operator reviewed'}
+				with patch.dict(os.environ,{'INFRAOPS_INTEGRATION_ADMIN_TOKEN':'x'*32}):
+					self.assertEqual(request(body,'Bearer invalid')[0],403)
+					self.assertEqual(request(body,'Bearer '+'x'*32,origin='https://invalid.example')[0],403)
+					self.assertEqual(request({**body,'id':legacy},'Bearer '+'x'*32)[0],400)
+					self.assertEqual(request({**body,'id':started},'Bearer '+'x'*32)[0],400)
+					self.assertEqual(request({**body,'reason':'unsafe\nreason'},'Bearer '+'x'*32)[0],400)
+					status,result=request(body,'Bearer '+'x'*32)
+					self.assertEqual((status,result),(200,{'id':ident,'state':'released','replayed':False}))
+					self.assertTrue(request(body,'Bearer '+'x'*32)[1]['replayed'])
+					self.assertEqual(request({**body,'reason':'other'},'Bearer '+'x'*32)[0],400)
+				with closing(sqlite3.connect(self.database)) as db,db:
+					self.assertEqual(db.execute('SELECT state,dispatch_state FROM ai_cost WHERE id=?',(legacy,)).fetchone(),('reserved',None))
+					self.assertEqual(db.execute('SELECT state,dispatch_state FROM ai_cost WHERE id=?',(started,)).fetchone(),('reserved','started'))
+					db.execute('DELETE FROM ai_cost')
+					db.execute('DELETE FROM usage')
+					db.execute('DELETE FROM ai_cost_reconciliation_history')
 
 	def test_operation_migration_rolls_back_with_reservation_failure(self):
 		payload = {'model':'model', 'max_output_tokens':100}

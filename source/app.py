@@ -609,6 +609,30 @@ def transition_cost_dispatch(ident,target):
             raise RuntimeError('AI dispatch reservation is not available')
     return target
 
+def reconcile_undispatched_cost(ident,reason):
+    from contextlib import closing
+    import re
+    if not isinstance(ident,str) or not re.fullmatch(r'[a-f0-9]{32}',ident): raise ValueError('invalid_cost_reservation_id')
+    if not isinstance(reason,str) or not reason.strip() or len(reason)>500 or not reason.isprintable(): raise ValueError('invalid_reconciliation_reason')
+    with closing(sqlite3.connect(DB,timeout=20)) as db,db:
+        db.execute('begin immediate')
+        columns={row[1] for row in db.execute('pragma table_info(ai_cost)')}
+        if not {'operation_id','dispatch_state'} <= columns: raise ValueError('cost_dispatch_evidence_unavailable')
+        row=db.execute('select state,dispatch_state,operation_id from ai_cost where id=?',(ident,)).fetchone()
+        if not row: raise ValueError('cost_reservation_not_found')
+        state,dispatch,operation_id=row
+        db.execute('create table if not exists ai_cost_reconciliation_history (reservation text primary key, operation_id text not null, observed real not null, principal text not null, decision text not null, prior_dispatch_state text not null, reason text not null)')
+        if state=='released':
+            previous=db.execute('select reason,decision from ai_cost_reconciliation_history where reservation=?',(ident,)).fetchone()
+            if previous==(reason,'release_proven_not_dispatched'): return {'id':ident,'state':'released','replayed':True}
+            raise ValueError('cost_reconciliation_conflict')
+        if state!='reserved' or dispatch not in ('reserved','not_dispatched') or not operation_id:
+            raise ValueError('cost_non_dispatch_not_proven')
+        changed=db.execute("update ai_cost set state='released',dispatch_state='not_dispatched',usd=0 where id=? and state='reserved' and dispatch_state=? and operation_id=?",(ident,dispatch,operation_id)).rowcount
+        if changed!=1: raise RuntimeError('cost_reconciliation_race')
+        db.execute('insert into ai_cost_reconciliation_history values (?,?,?,?,?,?,?)',(ident,operation_id,time.time(),'integration_admin','release_proven_not_dispatched',dispatch,reason))
+    return {'id':ident,'state':'released','replayed':False}
+
 def settle_cost(ident,response):
     from contextlib import closing
     if not isinstance(response,dict): raise ValueError('invalid_cost_response')
@@ -1661,6 +1685,12 @@ class Handler(BaseHTTPRequestHandler):
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<=20000: raise ValueError('Invalid request length')
             body=json.loads(self.rfile.read(n))
+            if self.path=='/budget' and isinstance(body,dict) and body.get('action')=='release_proven_not_dispatched':
+                import hmac
+                admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')
+                if len(admin)<32 or not hmac.compare_digest(self.headers.get('Authorization','').encode(),('Bearer '+admin).encode()): return self.respond(403,'{}')
+                if set(body)!={'action','id','reason'}: raise ValueError('invalid_reconciliation_request')
+                return self.respond(200,json.dumps(reconcile_undispatched_cost(body['id'],body['reason'])))
             if self.path=='/budget': return self.respond(200,json.dumps(save_budget(body)))
             if self.path=='/knowledge': return self.respond(200,json.dumps(km_ui_change(body)))
             if self.path=='/device-decision':

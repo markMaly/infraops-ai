@@ -199,8 +199,17 @@ period. Keyed resolver reservations record `reserved`, `started`, or
 `not_dispatched` in the ledger before external HTTP. A started request is treated as
 potentially billed even if the process fails before sending it. The bounded unresolved
 inventory reports the persisted dispatch state; legacy rows report null because they
-have no reliable dispatch state. This read-only inventory does not implement authorized
-reconciliation and never retries or releases a reservation. A disaster-recovery
-fencing scheme is still required.
+have no reliable dispatch state. Operators can POST to `/budget` with the existing
+integration-admin bearer token, an allowed Host and Origin, `Content-Type:
+application/json`, and JSON fields `action` (`release_proven_not_dispatched`), `id`,
+and `reason` (1-500 printable characters; do not include secrets). Generated runtimes
+also enforce their existing administrator and request-framing gates. The ledger
+atomically releases only a keyed reservation still in `reserved` or
+`not_dispatched` dispatch state, fences any competing start, and records the decision,
+reason, prior state and authenticated `integration_admin` role. The shared token does
+not identify an individual operator. Repeating the same decision is idempotent; a
+different reason conflicts. Started, legacy and unknown cases remain reserved; no
+operation claim is removed and no request is retried. Usage reconciliation, individual
+operator attribution and disaster-recovery fencing remain required.
 
 V2.38 first wave (Hybrid AI Engine, Intelligent Discovery, Command Center, Infrastructure Assistant) is documented in `docs/architecture/v238-intelligent-infrastructure.md`.
