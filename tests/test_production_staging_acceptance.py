@@ -338,10 +338,28 @@ class ProductionStagingAcceptanceTests(unittest.TestCase):
             binding.get("template_build_inputs"), binding.get("effective_build_inputs")
         )
         self.assertIn("-tip-local", default_bind.get("_bind_path", ""))
-        drift = accept._candidate_build_input_error(
-            {"dockerfile_sha256": "0" * 64}, {"dockerfile_sha256": "1" * 64}
+        fingerprint_fields = (
+            "source_sha",
+            "source_tree_sha256",
+            "app_py_sha256",
+            "executor_sha256",
+            "release_content_sha256",
+            "dockerfile_sha256",
+            "requirements_sha256",
+            "upgrade_script_sha256",
+            "v238_upgrade_script_sha256",
+            "release_generator_sha256",
+            "image_builder_sha256",
+            "docker_build_context_sha256",
         )
-        self.assertEqual(drift, "candidate_build_input_drift:dockerfile_sha256")
+        current_inputs = {field: "a" * 64 for field in fingerprint_fields}
+        for field in fingerprint_fields:
+            with self.subTest(fingerprint=field):
+                stale_inputs = dict(current_inputs, **{field: "b" * 64})
+                self.assertEqual(
+                    accept._candidate_build_input_error(stale_inputs, current_inputs),
+                    f"candidate_build_input_drift:{field}",
+                )
         auth_on_disk = json.loads(auth_path.read_text(encoding="utf-8"))
         self.assertTrue(
             str((auth_on_disk.get("build_inputs") or {}).get("app_py_sha256") or "").startswith(
