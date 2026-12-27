@@ -28,6 +28,8 @@ Historical test names below are retained for the audited revision. Current suite
 
 ## Local verification
 
+Historical command names below refer to the tested revision; the adapter priority and correlation suites are now `test_adapter_priority_inventory` and `test_upstream_recovery_correlation`.
+
 ```text
 INFRAOPS_DEPLOYMENT=test python3 -m unittest \
   tests.test_phase28_audits tests.test_phase27_audits \

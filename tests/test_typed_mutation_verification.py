@@ -1,4 +1,4 @@
-"""Phase XXI: typed mutation results — callers must distinguish applied vs verified."""
+"""Typed mutation results distinguish applied changes from verified recovery."""
 from __future__ import annotations
 
 import ast
@@ -17,7 +17,7 @@ from resolver.software_rollback_contracts import TYPED_OUTCOMES, TypedMutationRe
 ROOT = Path(__file__).resolve().parents[1]
 
 
-class Phase21TypedMutationAuditTests(unittest.TestCase):
+class TypedMutationVerificationTests(unittest.TestCase):
     def test_mutation_outcome_sets_aligned(self):
         self.assertEqual(MUTATION_OUTCOMES, CONTRACT_MUTATION_OUTCOMES)
         self.assertIn("confirmed_applied", MUTATION_OUTCOMES)

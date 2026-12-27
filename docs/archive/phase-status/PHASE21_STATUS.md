@@ -67,6 +67,8 @@ Generated-runtime E2E additionally records per-run app/executor hashes inside th
 
 `tests/test_phase21_*.py` — verified recovery, generated runtime, finalize, Mode 1–3, multi-step, typed, crash, Jira, Memory, correlation, readiness metrics, process identity, negatives, adapter priority, coverage gaps.
 
+The adapter priority, correlation, readiness metrics and typed mutation suites have since moved to `test_adapter_priority_inventory.py`, `test_upstream_recovery_correlation.py`, `test_recovery_readiness_metrics.py` and `test_typed_mutation_verification.py`, respectively.
+
 ## Remaining gaps (human / physical)
 
 1. NUC signed deploy of a pinned SHA (commands in `DEPLOYMENT_RUNBOOK.md` — **do not run** without authorization).

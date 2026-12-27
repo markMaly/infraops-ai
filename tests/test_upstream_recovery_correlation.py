@@ -1,4 +1,4 @@
-"""Phase XXI: multi-app alerts → one upstream; suppress duplicate restarts."""
+"""Correlate multi-app alerts upstream and suppress duplicate restarts."""
 from __future__ import annotations
 
 import unittest
@@ -7,7 +7,7 @@ from resolver.root_cause import multi_app_correlation_plan, prioritize_due_cases
 from resolver.root_cause_discovery import discover_root_causes
 
 
-class Phase21CorrelationTests(unittest.TestCase):
+class UpstreamRecoveryCorrelationTests(unittest.TestCase):
     def event(self, ident, device, started=100, status="firing", phase="diagnosing"):
         return dict(
             id=ident,

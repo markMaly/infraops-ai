@@ -1,4 +1,4 @@
-"""Phase XXI: adapter priority extensions — existing APIs only; physical blocked."""
+"""Adapter priority inventory and blocked physical-write authority."""
 from __future__ import annotations
 
 import unittest
@@ -8,9 +8,8 @@ from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
 from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
 
 
-class Phase21AdapterPriorityTests(unittest.TestCase):
+class AdapterPriorityInventoryTests(unittest.TestCase):
     def test_priority_order_and_existing_surfaces(self):
-        # Phase XXIII extended the inventory; keep Phase XXI head order intact.
         self.assertEqual(
             list(ADAPTER_PRIORITY)[:7],
             [

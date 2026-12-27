@@ -1,4 +1,4 @@
-"""Phase XXI: readiness snapshot + Prometheus metrics; no false auto-recovery claim."""
+"""Readiness snapshots and metrics must not falsely claim auto-recovery."""
 from __future__ import annotations
 
 import json
@@ -12,9 +12,9 @@ from pathlib import Path
 from resolver.readiness_observability import build_ready_snapshot, render_prometheus_metrics
 
 
-class Phase21ReadinessMetricsTests(unittest.TestCase):
+class RecoveryReadinessMetricsTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-p21-ready-")
+        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-ready-")
         self.addCleanup(self.tmp.cleanup)
         self.db = Path(self.tmp.name) / "agent.sqlite"
         self.db.touch()
