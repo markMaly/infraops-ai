@@ -3,6 +3,7 @@ import ast
 import json
 import sqlite3
 import tempfile
+import threading
 import unittest
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -13,6 +14,15 @@ from resolver.architecture import HttpProviderTransport, ProviderTransportConfig
 from resolver.architecture.ai_providers import ProviderResponse, normalize_provider_response
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def compile_cloud(node, namespace):
+	module = ast.parse('def factory():\n    cloud_attempted = False\n    cloud_attempt_lock = threading.Lock()\n    return cloud\n')
+	module.body[0].body.insert(-1, node)
+	ast.fix_missing_locations(module)
+	namespace['threading'] = threading
+	exec(compile(module, '<runtime-cloud>', 'exec'), namespace)
+	return namespace['factory']()
 
 
 class Response:
@@ -106,8 +116,8 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 						'cloud_model': 'model-x', 'session': 'session', 'reserve_cost': reserve,
 						'settle_cost': settle,
 					}
-					exec(compile(ast.Module(body=[cloud], type_ignores=[]), '<runtime-cloud>', 'exec'), namespace)
-					self.assertEqual(namespace['cloud'](), 'verified advisory')
+					cloud_call = compile_cloud(cloud, namespace)
+					self.assertEqual(cloud_call(), 'verified advisory')
 					reserve.assert_called_once()
 					if input_tokens is None:
 						settle.assert_not_called()
@@ -143,8 +153,8 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 				'cloud_model': 'model-x', 'session': 'session', 'reserve_cost': lambda *_: 'reservation-id',
 				'settle_cost': settle_globals['settle_cost'],
 			}
-			exec(compile(ast.Module(body=[cloud], type_ignores=[]), '<runtime-cloud>', 'exec'), namespace)
-			self.assertEqual(namespace['cloud'](), 'advisory')
+			cloud_call = compile_cloud(cloud, namespace)
+			self.assertEqual(cloud_call(), 'advisory')
 			with closing(sqlite3.connect(database)) as db:
 				self.assertEqual(db.execute("SELECT usd,state FROM ai_cost WHERE id='reservation-id'").fetchone(), (0.5, 'reserved'))
 

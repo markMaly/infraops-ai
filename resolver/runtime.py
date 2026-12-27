@@ -573,6 +573,8 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 	cloud_kind = cloud_config.provider
 	model = ''
 	cloud_model = ''
+	cloud_attempt_lock = resolver_threading.Lock()
+	cloud_attempted = False
 	HttpProviderTransport=globals().get('HttpProviderTransport')
 	ProviderTransportConfig=globals().get('ProviderTransportConfig')
 	ProviderTransportError=globals().get('ProviderTransportError')
@@ -666,6 +668,11 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 		transport=HttpProviderTransport()
 		config=ProviderTransportConfig(model=cloud_config.model, api_key=cloud_config.credential, endpoint=cloud_config.endpoint, timeout=20.0)
 		projected=project(stage,labels,rows)
+		nonlocal cloud_attempted
+		with cloud_attempt_lock:
+			if cloud_attempted:
+				raise RuntimeError('Cloud inference already attempted for this operation')
+			cloud_attempted = True
 		reservation=reserve_cost({'model': cloud_model, 'max_output_tokens': 1000},session,True)
 		try:
 			if provider_kind == 'anthropic':
@@ -772,16 +779,10 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 			if hybrid_reason or hybrid_report in (None,''):
 				with resolver_database.connect(DB) as db:
 					resolver_log(db,case['id'],'hybrid_engine',{'stage':stage,'outcome':'rejected','reason':hybrid_reason,'error_type':hybrid_error_type})
-		# Hard policy: never bypass Hybrid budget / local_only via legacy cloud spend.
-		block_legacy=(
-			hybrid_reason in ('budget_exceeded','local_only_cloud_forbidden','offline_backends_forbidden')
-			or (isinstance(hybrid_reason,str) and hybrid_reason.startswith('budget_'))
-			or (mode=='local_only' and hybrid_reason not in (None,'hybrid_engine_unavailable'))
-		)
-		if block_legacy:
+		# Only an explicitly unavailable engine may hand off to legacy routing.
+		# A rejected or ambiguous Hybrid result must not bypass its policy.
+		if hybrid_reason!='hybrid_engine_unavailable' or cloud_attempted:
 			raise RuntimeError(f'Hybrid AI blocked legacy fallback ({hybrid_reason or hybrid_error_type or "policy"})')
-		# Engine missing → legacy transport fallback remains allowed.
-		# Other soft misses also fall through, but never for the hard reasons above.
 	backends=[]
 	for name in dict.fromkeys(decision['backends']):
 		if name not in allowed:

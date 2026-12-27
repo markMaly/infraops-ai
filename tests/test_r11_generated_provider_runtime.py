@@ -2,6 +2,7 @@
 from pathlib import Path
 import ast
 import builtins
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
@@ -92,6 +93,7 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 					'HttpProviderTransport': object,
 					'ProviderTransportConfig': object,
 					'ProviderTransportError': Exception,
+					'resolver_threading': threading,
 					'DB': 'unused',
 				}
 				if name == 'generated':
