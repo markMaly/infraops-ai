@@ -80,6 +80,18 @@ class AiCostSettlementTests(unittest.TestCase):
 				with self.assertRaisesRegex(ValueError, 'cost_settlement_already_measured'):
 					settle(name, {})
 
+	def test_unverified_service_tier_preserves_reservation(self):
+		for name in self.nodes:
+			with self.subTest(runtime=name):
+				self.insert_reservation(name)
+				settle=self.settle_function(name)
+				usage={'input_tokens':2,'output_tokens':1}
+				for tier in ('priority','flex','auto',None,False):
+					with self.subTest(tier=tier), self.assertRaisesRegex(ValueError,'cost_service_tier_unverified'):
+						settle(name,{'usage':usage,'service_tier':tier})
+					self.assertEqual(self.row(name),(0,0,0,0.5,'reserved'))
+				self.assertEqual(settle(name,{'usage':usage,'service_tier':'default'}),'measured')
+
 	def test_unknown_tariff_and_unexpected_state_preserve_reservation(self):
 		for name in self.nodes:
 			with self.subTest(runtime=name):

@@ -272,6 +272,49 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 					self.assertEqual(db.execute('SELECT count(*),state,dispatch_state FROM ai_cost').fetchone(),(1,'reserved','started'))
 					self.assertEqual(db.execute('SELECT count(*) FROM usage').fetchone()[0],1)
 
+	def test_reported_unverified_tier_keeps_dispatched_reservation(self):
+		from scripts.release_agent_artifact import generate_release_agent_v238
+		app_source=(ROOT/'source'/'app.py').read_text(encoding='utf-8')
+		for name,source in (('package',(ROOT/'resolver'/'runtime.py').read_text(encoding='utf-8')),
+							('generated',generate_release_agent_v238()['agent'])):
+			with self.subTest(runtime=name), tempfile.TemporaryDirectory() as directory:
+				tree=ast.parse(source)
+				runtime=[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='resolver_ai'][-1]
+				cloud=next(node for node in runtime.body if isinstance(node,ast.FunctionDef) and node.name=='cloud')
+				host=ast.parse(app_source if name=='package' else source)
+				nodes=[[node for node in host.body if isinstance(node,ast.FunctionDef) and node.name==symbol][-1]
+					   for symbol in ('reserve_cost','transition_cost_dispatch','settle_cost')]
+				database=str(Path(directory)/'ledger.sqlite')
+				with closing(sqlite3.connect(database)) as db,db:
+					db.execute('CREATE TABLE ai_cost (id TEXT PRIMARY KEY, ts REAL, session TEXT, kind TEXT, model TEXT, input INTEGER, cached INTEGER, output INTEGER, usd REAL, state TEXT)')
+					db.execute('CREATE TABLE usage (ts REAL)')
+					db.execute('CREATE TABLE incidents (session TEXT)')
+				settings={'calls':500,'daily':1,'monthly':1,'incident':1,'prior_today_usd':0,'prior_month_usd':0}
+				def cost_sum(db,where='',args=()):
+					return db.execute('SELECT COALESCE(SUM(usd),0) FROM ai_cost '+where,args).fetchone()[0]
+				ledger={'sqlite3':sqlite3,'DB':database,'RATES':{'model-x':(1,0.1,2)},'json':json,'math':math,
+					'uuid':uuid,'time':time,'periods':lambda:(None,0,0),'budget_settings':lambda db:settings,'cost_sum':cost_sum}
+				exec(compile(ast.Module(body=nodes,type_ignores=[]),'<ledger>','exec'),ledger)
+				opener=Mock()
+				opener.open.return_value=Response({'status':'completed','output_text':'ok','service_tier':'priority','usage':{'input_tokens':2,'output_tokens':1}})
+				transport=HttpProviderTransport(opener=opener)
+				@contextmanager
+				def connect(_):
+					yield SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchall=lambda: []))
+				env={'mode':'cloud_only','resolver_settings':lambda:{'ai_mode':'cloud_only'},
+					'resolver_database':SimpleNamespace(connect=connect),'DB':database,'case':{'id':'case','generation':1,'fingerprint':'fp','event':'{}'},
+					'json':json,'cloud_diagnostic_prompt':lambda *_:'safe','stage':'analysis','HttpProviderTransport':lambda:transport,
+					'ProviderTransportConfig':ProviderTransportConfig,'ProviderTransportError':ProviderTransportError,
+					'cloud_config':SimpleNamespace(provider='openai',credential='fixture',model='model-x',endpoint='https://api.openai.com/v1/responses'),
+					'cloud_model':'model-x','session':'session','reserve_cost':ledger['reserve_cost'],'settle_cost':ledger['settle_cost'],
+					'check_model_eligibility':Mock(),'transition_cost_dispatch':ledger['transition_cost_dispatch']}
+				with self.assertRaisesRegex(RuntimeError,'openai:unverified_service_tier'):
+					compile_cloud(cloud,env)()
+				with closing(sqlite3.connect(database)) as db:
+					state,dispatch,amount=db.execute('SELECT state,dispatch_state,usd FROM ai_cost').fetchone()
+					self.assertEqual((state,dispatch),('reserved','started'))
+					self.assertGreater(amount,0)
+
 	def test_missing_episode_identity_prevents_paid_dispatch(self):
 		tree=ast.parse((ROOT/'resolver'/'runtime.py').read_text(encoding='utf-8'))
 		runtime=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='resolver_ai')

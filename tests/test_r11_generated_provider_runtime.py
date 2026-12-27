@@ -121,6 +121,10 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		response.read.return_value = b'{"status":"completed","output_text":"ok"}'
 		self.assertEqual(transport.openai(provider_transports.ProviderTransportConfig('cloud-model', api_key='test'), 'prompt').text, 'ok')
 		self.assertEqual(json.loads(opener.open.call_args.args[0].data)['service_tier'], 'default')
+		response.read.return_value = b'{"status":"completed","output_text":"ok","service_tier":"priority"}'
+		with self.assertRaises(provider_transports.ProviderTransportError) as error:
+			transport.openai(provider_transports.ProviderTransportConfig('cloud-model', api_key='test'), 'prompt')
+		self.assertEqual(error.exception.classification['kind'], 'unverified_service_tier')
 		from resolver.architecture import ai_providers
 		resolvers = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'resolve_provider_config']
 		self.assertTrue(resolvers)

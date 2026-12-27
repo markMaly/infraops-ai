@@ -190,8 +190,11 @@ the prompt itself is not stored in the ledger. The existing tariffs are OpenAI-o
 other cloud providers fail closed even if they report an OpenAI model name, until
 provider-specific verified tariffs and settlement are implemented. Resolver OpenAI
 requests explicitly select the default service tier assumed by the existing rates.
-This does not account for all potential premiums or make the rates versioned; tariff
-verification and reservation-time version binding remain production blockers. Resolver
+If an OpenAI response explicitly reports another tier, settlement is rejected and
+exposure is retained; an omitted tier remains accepted for historical compatibility
+and is not evidence that the actual billing tier was verified. This does not account
+for all potential premiums or make the rates versioned; tariff verification and
+reservation-time version binding remain production blockers. Resolver
 cloud calls require a reservation keyed by incident ID, generation and stage. The key is
 stored atomically in the existing ledger and remains claimed even after settlement;
 replays, concurrent calls, and subsequent attempts in the same episode stage are

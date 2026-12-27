@@ -83,6 +83,14 @@ class ProviderTransportTests(unittest.TestCase):
 		result = self.call({'status': 'completed', 'output': [{'type': 'reasoning'}, message]}, 'openai')
 		self.assertEqual(result.text, 'advice')
 
+	def test_openai_rejects_conflicting_reported_service_tier(self):
+		body={'status':'completed','output_text':'ok','usage':{'input_tokens':2,'output_tokens':1}}
+		for tier in ('priority','flex','auto',None,False):
+			with self.subTest(tier=tier), self.assertRaises(ProviderTransportError) as error:
+				self.call({**body,'service_tier':tier},'openai')
+			self.assertEqual(error.exception.classification['kind'],'unverified_service_tier')
+		self.assertEqual(self.call({**body,'service_tier':'default'},'openai').text,'ok')
+
 	def test_anthropic_gemini_and_ollama(self):
 		result = self.call({"id": "m1", "model": "model-x", "stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}], "usage": {"input_tokens": 2, "output_tokens": 3}}, "anthropic")
 		self.assertEqual(result.output_tokens, 3)

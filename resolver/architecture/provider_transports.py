@@ -229,6 +229,8 @@ def _parse_chat_completion(data: dict[str, Any], provider: str) -> ProviderRespo
 def _parse_openai(data: dict[str, Any]) -> ProviderResponse:
 	if data.get("status") != "completed":
 		raise ProviderTransportError("openai", {"kind": "incomplete_provider_response", "retryable": False})
+	if "service_tier" in data and data["service_tier"] != "default":
+		raise ProviderTransportError("openai", {"kind": "unverified_service_tier", "retryable": False})
 	text = data.get("output_text")
 	if "output" in data:
 		output = data["output"]

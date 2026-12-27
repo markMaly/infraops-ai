@@ -655,6 +655,7 @@ def cost_reconciliation_history():
 def settle_cost(ident,response):
     from contextlib import closing
     if not isinstance(response,dict): raise ValueError('invalid_cost_response')
+    if 'service_tier' in response and response['service_tier']!='default': raise ValueError('cost_service_tier_unverified')
     with closing(sqlite3.connect(DB,timeout=20)) as db,db:
         db.execute('begin immediate')
         columns={column[1] for column in db.execute('pragma table_info(ai_cost)')}
