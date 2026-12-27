@@ -1,6 +1,7 @@
 """Phase XXV P0 audits — production authority, DNS service recovery, terminal claims."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -35,7 +36,7 @@ def _private_db(folder: Path, name: str = "agent.sqlite") -> Path:
 
 
 def _fence(path, *, token, dispatch, target, incident, generation, owner="exec", operation="start"):
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute(
             """CREATE TABLE platform_fences (
                 token INTEGER PRIMARY KEY, dispatch TEXT, target TEXT, owner TEXT, scope TEXT,
@@ -58,7 +59,7 @@ def _fence(path, *, token, dispatch, target, incident, generation, owner="exec",
 
 class Phase25AuditTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-p25-", ignore_cleanup_errors=True)
+        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-p25-")
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         os.chmod(self.base, 0o700)
@@ -75,8 +76,11 @@ class Phase25AuditTests(unittest.TestCase):
                 target="t",
                 fence_token=1,
             )
+
+    @unittest.skipIf(os.name == "nt", "requires POSIX UID and mode-bit trust; mandatory on Linux")
+    def test_missing_authority_cannot_claim(self):
         db = _private_db(self.base)
-        with sqlite3.connect(db) as conn:
+        with closing(sqlite3.connect(db)) as conn, conn:
             conn.execute(
                 "CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
             )
@@ -159,9 +163,10 @@ class Phase25AuditTests(unittest.TestCase):
                 )
             )
 
+    @unittest.skipIf(os.name == "nt", "requires POSIX UID and mode-bit trust; mandatory on Linux")
     def test_aud004_http_rollback_uses_inverse_http_api(self):
         stop_db = _private_db(self.base, "stop-aud004.sqlite")
-        with sqlite3.connect(stop_db) as conn:
+        with closing(sqlite3.connect(stop_db)) as conn, conn:
             conn.execute(
                 "CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
             )
@@ -181,9 +186,10 @@ class Phase25AuditTests(unittest.TestCase):
                 self.assertEqual(app.rollback_count, 1)
                 self.assertFalse(app.health_ok())
 
+    @unittest.skipIf(os.name == "nt", "requires POSIX UID and mode-bit trust; mandatory on Linux")
     def test_aud005_006_007_multistep_terminal_and_stop_and_owner(self):
         db = _private_db(self.base, "ms.sqlite")
-        with sqlite3.connect(db) as conn:
+        with closing(sqlite3.connect(db)) as conn, conn:
             conn.execute("PRAGMA journal_mode=DELETE")
             conn.execute(
                 "CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
@@ -301,10 +307,11 @@ class Phase25AuditTests(unittest.TestCase):
         self.assertFalse(decision["authorize_mutation"])
         self.assertTrue(decision["requires_authoritative_recovery_engine"])
 
+    @unittest.skipIf(os.name == "nt", "requires POSIX UID and mode-bit trust; mandatory on Linux")
     def test_aud008_os_process_crash_after_claim(self):
         """Terminate a real helper process after claim; restart must not remutate."""
         db = _private_db(self.base, "crash.sqlite")
-        with sqlite3.connect(db) as conn:
+        with closing(sqlite3.connect(db)) as conn, conn:
             conn.execute("PRAGMA journal_mode=DELETE")
             conn.execute(
                 "CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"

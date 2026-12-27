@@ -1,6 +1,7 @@
 """Phase XXVI P0 audits — genuine verification, enrollment, multi-step authority."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -36,7 +37,7 @@ def _private_db(folder: Path, name: str = "agent.sqlite") -> Path:
 
 class Phase26AuditTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-p26-", ignore_cleanup_errors=True)
+        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-p26-")
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         os.chmod(self.base, 0o700)
@@ -45,7 +46,7 @@ class Phase26AuditTests(unittest.TestCase):
 
     def _agent(self, name="agent.sqlite"):
         db = _private_db(self.base, name)
-        with sqlite3.connect(db) as conn:
+        with closing(sqlite3.connect(db)) as conn, conn:
             conn.execute("PRAGMA journal_mode=DELETE")
             conn.execute(
                 "CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
@@ -57,6 +58,7 @@ class Phase26AuditTests(unittest.TestCase):
         admission.ensure_execution_schema(db)
         return db
 
+    @unittest.skipIf(os.name == "nt", "requires POSIX UID and mode-bit trust; mandatory on Linux")
     def test_aud001_verified_true_without_evidence_cannot_resolve(self):
         db = self._agent()
         dispatch = "1" * 64
@@ -96,7 +98,7 @@ class Phase26AuditTests(unittest.TestCase):
             )
             self.assertEqual(out.get("reason"), "verification_evidence_required")
             self.assertNotEqual((out.get("terminal") or {}).get("outcome"), "verified_automatic_repair")
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 state = conn.execute(
                     "SELECT state FROM recovery_execution_claims WHERE dispatch=?",
                     (dispatch,),
@@ -142,7 +144,7 @@ class Phase26AuditTests(unittest.TestCase):
         self.assertNotIn("from_transport", evidence)
 
     def test_aud004_shared_dispatch_or_fence_rejected(self):
-        db = self._agent("ms.sqlite")
+        db = self.base / "not-opened.sqlite"
         blocked = p24.multi_step_dns_fail_recover_then_app(
             dns_name="x.phase26.test.",
             dns_answer="10.26.0.1",
@@ -173,6 +175,7 @@ class Phase26AuditTests(unittest.TestCase):
             test_stop_probe=lambda: False,
         )
         self.assertEqual(blocked2["reason"], "shared_fence_forbidden")
+        self.assertFalse(db.exists())
 
     def test_aud008_jira_isolated_lifecycle(self):
         with p23.IsolatedJiraLifecycle() as jira:
