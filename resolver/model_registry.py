@@ -5,18 +5,13 @@ import re
 import sqlite3
 import time
 from contextlib import closing
-from typing import Any, Mapping, Protocol, Sequence
+from typing import Any, Mapping, Sequence
+from .architecture.ai_providers import ProviderDiscoveryPort
 from .local_ai_benchmark import BENCHMARK_CASES, BENCHMARK_VERSION
 from .continuous_learning import feedback_model_assessment
 
 LIFECYCLE_STATES = frozenset({"candidate", "validated", "active", "draining", "quarantined", "retired"})
 MODEL_CAPABILITIES = frozenset({"diagnosis", "planning", "verification", "structured_output", "tool_use"})
-
-
-class ProviderDiscoveryPort(Protocol):
-    """Explicit, read-only provider discovery boundary for JI-12.1."""
-
-    def discover(self) -> Sequence[Mapping[str, Any]]: ...
 
 
 def model_registry_schema(db):

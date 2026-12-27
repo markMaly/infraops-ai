@@ -27,6 +27,17 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		compile(artifact["agent"], "app.py", "exec", dont_inherit=True)
 		self.assertIn(b"class HttpProviderTransport", artifact["agent"])
 		self.assertIn(b"def resolve_provider_config", artifact["agent"])
+		self.assertNotIn(b"from resolver.", artifact["agent"])
+		tree = ast.parse(artifact["agent"])
+		ports = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "ProviderDiscoveryPort"]
+		self.assertTrue(ports)
+		self.assertEqual(len({ast.dump(node, include_attributes=False) for node in ports}), 1)
+
+	def test_registry_uses_canonical_discovery_port(self):
+		from resolver import model_registry
+		from resolver.architecture.ai_providers import ProviderDiscoveryPort
+
+		self.assertIs(model_registry.ProviderDiscoveryPort, ProviderDiscoveryPort)
 
 
 if __name__ == "__main__":
