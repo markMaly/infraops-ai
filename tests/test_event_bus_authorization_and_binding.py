@@ -137,6 +137,38 @@ class Arch006DurableAndMidTxnAuthTests(unittest.TestCase):
                 )
             self.assertIn("reused", str(ctx.exception))
 
+    def test_concurrent_policy_updates_advance_generation_without_lost_update(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "eda.db"
+            buses = [
+                SqliteEventBus(
+                    db,
+                    worker_id=f"worker-{index}",
+                    auto_recover_on_start=False,
+                    policy_context=trusted(),
+                )
+                for index in range(2)
+            ]
+            initial_generation = buses[0]._policy_generation
+            barrier = threading.Barrier(2)
+
+            def update(bus):
+                barrier.wait(timeout=5)
+                bus.set_policy_context(trusted(emergency_stop=True))
+                return bus._policy_generation
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                generations = list(pool.map(update, buses))
+
+            with closing(sqlite3.connect(db)) as conn:
+                durable_generation = int(
+                    conn.execute(
+                        "SELECT value FROM bus_runtime_policy WHERE key='policy_generation'"
+                    ).fetchone()[0]
+                )
+            self.assertEqual(durable_generation, initial_generation + 2)
+            self.assertEqual(sorted(generations), [initial_generation + 1, initial_generation + 2])
+
     def test_estop_after_auth_before_write_aborts(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "eda.db"
