@@ -177,6 +177,11 @@ The training export uses a temporary file and atomic, non-overwriting publicatio
 On POSIX, the export is tested for owner-only `0600` permissions in the mandatory
 Linux suite. Windows mode bits do not describe access-control lists; Windows export
 ACL privacy has not been verified and must not be inferred from this POSIX test.
+The resolver inbox currently requires POSIX `O_NOFOLLOW` and `O_NONBLOCK`; on hosts
+without them, valid input is quarantined rather than ingested. Windows tests verify
+that fail-closed behavior, but Windows incident intake is not production-ready.
+Tests requiring real secure inbox processing or POSIX FIFOs run in the mandatory
+Ubuntu Resolver CI; Windows symlink coverage requires OS permission to create links.
 
 The `ai_cost` ledger includes every unresolved reservation in both current daily
 and monthly budget exposure, including reservations from earlier periods. Cloud
