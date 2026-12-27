@@ -134,6 +134,23 @@ class ProviderTransportTests(unittest.TestCase):
 			self.transport.openai(ProviderTransportConfig('model-x', max_response_bytes=4), 'prompt')
 		self.assertEqual(error.exception.classification['kind'], 'response_too_large')
 
+	def test_non_success_or_invalid_http_status_is_never_parsed(self):
+		for status in (199, 300, 301, 302, 303, 307, 308, 400, 429, 500, 503, None, '200', True):
+			for operation in ('inference', 'discovery'):
+				with self.subTest(status=status, operation=operation):
+					response = Mock()
+					response.status = status
+					response.__enter__ = Mock(return_value=response)
+					response.__exit__ = Mock(return_value=False)
+					self.opener.open.return_value = response
+					with self.assertRaises(ProviderTransportError) as error:
+						if operation == 'inference':
+							self.transport.openai(ProviderTransportConfig('model-x'), 'prompt')
+						else:
+							self.transport.discover_ollama()
+					self.assertEqual(error.exception.classification, {'kind': 'unexpected_http_status', 'retryable': False})
+					response.read.assert_not_called()
+
 	def test_local_discovery_is_bounded_and_rejects_malformed_results(self):
 		self.opener.open.return_value = Response({'models': [{'name': 'local-model'}]})
 		self.assertEqual(self.transport.discover_ollama('http://127.0.0.1:11434'), [{'name': 'local-model'}])

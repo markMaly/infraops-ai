@@ -34,7 +34,9 @@ class RuntimeTransportTests(unittest.TestCase):
         self.opener=p.start().return_value
         self.addCleanup(p.stop)
     def response(self,data):
-        return io.BytesIO(json.dumps(data).encode())
+        response = io.BytesIO(json.dumps(data).encode())
+        response.status = 200
+        return response
     def local_choice(self,text):
         return {"choices":[{"finish_reason":"stop","message":{"content":text}}]}
 
@@ -131,6 +133,17 @@ class RuntimeTransportTests(unittest.TestCase):
         self.opener.open.assert_not_called()
         self.assertEqual(self.env['eligible_model_for_inference'].call_count,2)
 
+    def test_cloud_non_success_response_keeps_reservation(self):
+        self.settings['ai_mode'] = 'cloud_only'
+        response = self.response({'status':'completed', 'output_text':'misleading success', 'usage':{'input_tokens':2, 'output_tokens':3}})
+        response.status = 503
+        self.opener.open.return_value = response
+        with self.assertRaises(RuntimeError):
+            self.ai(self.case, 'analysis', 'private', 'session')
+        self.opener.open.assert_called_once()
+        self.env['reserve_cost'].assert_called_once()
+        self.env['settle_cost'].assert_not_called()
+
     def test_local_only_no_cloud_or_budget(self):
         self.settings["ai_mode"]="local_only"
         self.opener.open.return_value=self.response(self.local_choice("Local evidence indicates service failure."))
@@ -195,7 +208,9 @@ class RuntimeTransportTests(unittest.TestCase):
         self.assertEqual(self.opener.open.call_count,2)
     def test_oversized_and_empty_local_response(self):
         self.settings["ai_mode"]="local_only"
-        for response in (io.BytesIO(b"x"*1048577),self.response({"choices":[{"finish_reason":"stop","message":{"content":""}}]})):
+        oversized = io.BytesIO(b"x"*1048577)
+        oversized.status = 200
+        for response in (oversized,self.response({"choices":[{"finish_reason":"stop","message":{"content":""}}]})):
             self.env["RESOLVER_BACKEND_FAILURES"].clear()
             self.opener.open.return_value=response
             with self.assertRaises(RuntimeError):

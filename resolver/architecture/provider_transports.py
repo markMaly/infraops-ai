@@ -38,7 +38,7 @@ class ProviderTransportConfig:
 
 
 class HttpProviderTransport:
-	"""Native provider HTTP implementation; opener is injectable for contract tests."""
+	"""Native provider HTTP implementation; injected openers must not follow redirects."""
 
 	def __init__(self, *, opener: Any = None, clock: Callable[[], float] = time.monotonic):
 		if opener is None:
@@ -66,6 +66,13 @@ class HttpProviderTransport:
 		if parts.query:
 			raise ValueError("provider_endpoint_query_not_allowed")
 
+	@staticmethod
+	def _require_success_status(response: Any, provider: str) -> int:
+		status = getattr(response, "status", None)
+		if type(status) is not int or not 200 <= status < 300:
+			raise ProviderTransportError(provider, {"kind": "unexpected_http_status", "retryable": False}, status if type(status) is int else None)
+		return status
+
 	def _request(self, provider: str, url: str, payload: dict[str, Any], headers: dict[str, str], config: ProviderTransportConfig) -> tuple[dict[str, Any], float]:
 		if (not config.model or type(config.timeout) not in (int, float) or not 0 < config.timeout <= 120
 				or type(config.max_response_bytes) is not int or not 0 < config.max_response_bytes <= 1_048_576):
@@ -87,8 +94,8 @@ class HttpProviderTransport:
 		started = self._clock()
 		try:
 			with self._opener.open(request, timeout=config.timeout) as response:
+				status = self._require_success_status(response, provider)
 				raw = response.read(config.max_response_bytes + 1)
-				status = getattr(response, "status", 200)
 		except urllib.error.HTTPError as exc:
 			retry_after = exc.headers.get("Retry-After") if exc.headers else None
 			if not isinstance(retry_after, str) or not re.fullmatch(r"[0-9]{1,5}", retry_after) or int(retry_after) > 86400:
@@ -176,6 +183,7 @@ class HttpProviderTransport:
 		request = urllib.request.Request(url, method="GET")
 		try:
 			with self._opener.open(request, timeout=timeout) as response:
+				self._require_success_status(response, "ollama")
 				raw = response.read(1_048_577)
 		except (urllib.error.URLError, TimeoutError, OSError):
 			raise ProviderTransportError("ollama", classify_provider_error(None)) from None

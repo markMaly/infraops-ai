@@ -66,6 +66,18 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		self.assertEqual(request.full_url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent')
 		self.assertEqual(request.headers['X-goog-api-key'], 'gemini-secret')
 		self.assertNotIn('secret', request.full_url)
+		for status in (301, 307, 429, 503, None, '200', True):
+			for operation in ('inference', 'discovery'):
+				response.status = status
+				response.read.reset_mock()
+				with self.subTest(status=status, operation=operation), self.assertRaises(provider_transports.ProviderTransportError) as error:
+					if operation == 'inference':
+						transport.gemini(config, 'prompt')
+					else:
+						transport.discover_ollama()
+				self.assertEqual(error.exception.classification['kind'], 'unexpected_http_status')
+				response.read.assert_not_called()
+		response.status = 200
 		for method, payload in (
 			('gemini', b'{"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"partial"}]}}]}'),
 			('anthropic', b'{"stop_reason":"tool_use","content":[{"type":"text","text":"partial"}]}'),
