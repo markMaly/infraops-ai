@@ -39,9 +39,11 @@ In-repo `docs/v2381/aud-r4-08-v2381-candidate-bind.json` is a **pointer** (`tip_
 v1 helper fields (insufficient alone): `agent_sha256` / `executor_sha256` / `workflow.run_id` / gates including Extended + security + unique CI / `signature_sha256` content-addressed.
 
 `release_artifacts.py --verify` checks complete package, upgrade and migration
-inventories against the local files, including the package digest. It does not
-establish that those files came from the declared commit, authenticate a release,
-or replace the external source/tree-bound provenance and acceptance above.
+inventories against the local files, including the package digest. Its `--repo`
+option selects the checkout containing both the manifest and checksums for read
+and write operations. Verification does not establish that those files came from
+the declared commit, authenticate a release, or replace the external
+source/tree-bound provenance and acceptance above.
 
 ## Forbidden
 

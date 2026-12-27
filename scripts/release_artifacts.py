@@ -16,8 +16,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE_VERSION = "2.38.1"
-CHECKSUM_PATH = ROOT / "deploy" / "release-checksums.json"
-MANIFEST_PATH = ROOT / "deploy" / "manifest.json"
 
 # Paths included in the software install package digest (relative to repo).
 PACKAGE_PATHS = (
@@ -80,7 +78,7 @@ def git_rev_parse(repo: Path, ref: str = "HEAD") -> str:
 
 
 def build_release_checksums(*, repo: Path, commit: str) -> dict:
-    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    manifest = json.loads((repo / "deploy" / "manifest.json").read_text(encoding="utf-8"))
     if manifest.get("schema") != 1:
         raise ValueError("unsupported_deploy_manifest_schema")
     upgrades = {}
@@ -179,9 +177,11 @@ def build_release_checksums(*, repo: Path, commit: str) -> dict:
 
 
 def write_checksums(payload: dict, *, repo: Path, update_manifest: bool) -> Path:
-    CHECKSUM_PATH.parent.mkdir(parents=True, exist_ok=True)
+    checksum_path = repo / "deploy" / "release-checksums.json"
+    manifest_path = repo / "deploy" / "manifest.json"
+    checksum_path.parent.mkdir(parents=True, exist_ok=True)
     if update_manifest:
-        manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         v237 = payload["upgrades"].get("upgrades/upgrade-infraops-v237.py", {})
         manifest["artifact_checksums"] = {
             "note": "Filled by scripts/release_artifacts.py for the release commit.",
@@ -190,12 +190,12 @@ def write_checksums(payload: dict, *, repo: Path, update_manifest: bool) -> Path
             "release_checksums_path": "deploy/release-checksums.json",
             "commit": payload["commit"],
         }
-        MANIFEST_PATH.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         # Recompute package digests after manifest mutation so verify stays consistent.
         payload = build_release_checksums(repo=repo, commit=payload["commit"])
         payload["artifact_checksums_updated"] = True
-    CHECKSUM_PATH.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    return CHECKSUM_PATH
+    checksum_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return checksum_path
 
 
 def verify_against_disk(payload: dict, *, repo: Path) -> list[str]:
@@ -280,11 +280,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     repo = args.repo.resolve()
+    checksum_path = repo / "deploy" / "release-checksums.json"
     if args.verify:
-        if not CHECKSUM_PATH.is_file():
+        if not checksum_path.is_file():
             print(json.dumps({"ok": False, "errors": ["release_checksums_missing"]}, indent=2))
             return 1
-        payload = json.loads(CHECKSUM_PATH.read_text(encoding="utf-8"))
+        payload = json.loads(checksum_path.read_text(encoding="utf-8"))
         errors = verify_against_disk(payload, repo=repo)
         print(json.dumps({"ok": not errors, "commit": payload.get("commit"), "errors": errors}, indent=2))
         return 0 if not errors else 1

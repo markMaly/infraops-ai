@@ -22,6 +22,42 @@ class Phase39ReleaseArtifactsTests(unittest.TestCase):
         self.assertEqual(len(payload["package_sha256"]), 64)
         self.assertEqual(verify_against_disk(payload, repo=ROOT), [])
 
+    def test_alternate_repo_is_used_for_manifest_checksums_and_cli(self):
+        import contextlib
+        import io
+        import shutil
+        from scripts import release_artifacts
+        from upgrades.migration_framework import discover_migrations
+
+        original_manifest = (ROOT / 'deploy' / 'manifest.json').read_bytes()
+        original_checksums = (ROOT / 'deploy' / 'release-checksums.json').read_bytes()
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp)
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(release_artifacts.main(['--repo', str(repo), '--verify']), 1)
+            self.assertIn('release_checksums_missing', output.getvalue())
+            paths = list(release_artifacts.PACKAGE_PATHS) + [str(m.path.relative_to(ROOT)) for m in discover_migrations(ROOT)]
+            for path in paths:
+                target = repo / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / path, target)
+            manifest_path = repo / 'deploy' / 'manifest.json'
+            manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+            target = next(row for row in manifest['upgrades'] if row['version'] == '2.37')
+            target['version'] = 'fixture-version'
+            manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+            payload = release_artifacts.build_release_checksums(repo=repo, commit='a'*40)
+            self.assertEqual(payload['upgrades']['upgrades/upgrade-infraops-v237.py']['version'], 'fixture-version')
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(release_artifacts.main(['--repo', str(repo), '--commit', 'a'*40, '--write', '--update-manifest']), 0)
+                self.assertEqual(release_artifacts.main(['--repo', str(repo), '--verify']), 0)
+            written = json.loads((repo / 'deploy' / 'release-checksums.json').read_text(encoding='utf-8'))
+            self.assertEqual(written['commit'], 'a'*40)
+            self.assertEqual(json.loads(manifest_path.read_text(encoding='utf-8'))['artifact_checksums']['commit'], 'a'*40)
+            self.assertEqual(release_artifacts.verify_against_disk(written, repo=repo), [])
+        self.assertEqual((ROOT / 'deploy' / 'manifest.json').read_bytes(), original_manifest)
+        self.assertEqual((ROOT / 'deploy' / 'release-checksums.json').read_bytes(), original_checksums)
+
     def test_checksum_verifier_rejects_missing_and_forged_inventory(self):
         from copy import deepcopy
         from scripts.release_artifacts import build_release_checksums, verify_against_disk
