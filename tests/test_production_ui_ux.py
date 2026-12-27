@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -107,20 +109,34 @@ class ProductionUiUxTests(unittest.TestCase):
 
     def test_adaptive_model_admin_controls_use_authenticated_registry_contract(self):
         for marker in (
-            "modelRegistrySettings",
-            "Refresh catalog evidence",
-            "Select eligible model",
+            "adaptiveModelRegistrySettings",
+            "Reload registry evidence",
+            "Check eligible model",
+            "This check does not change the active selection",
             "action:'lifecycle'",
             "operator_enabled",
             "operator_disabled",
             "operator_retired",
             "Retired models cannot be reactivated",
             "Current active/validated models",
-            "Promotion, rollback, benchmark execution, budget changes",
+            "Promotion and rollback are available in the existing model registry controls",
             "request('/model-registry'",
         ):
             self.assertIn(marker, MODULES_JS)
         self.assertIn("X-Jarvis-CSRF", UI)
+
+    def test_adaptive_panel_does_not_shadow_legacy_registry_controls(self):
+        self.assertIn("function modelRegistrySettings(root)", UI)
+        self.assertIn("async function adaptiveModelRegistrySettings(parent)", MODULES_JS)
+        self.assertIn("adaptiveModelRegistrySettings(controlPane)", MODULES_JS)
+        self.assertNotIn("function modelRegistrySettings(", MODULES_JS)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for JavaScript interaction tests")
+    def test_adaptive_registry_eligibility_interaction(self):
+        subprocess.run(
+            [shutil.which("node"), str(ROOT / "tests" / "adaptive_model_registry_ui_test.cjs")],
+            check=True, timeout=30, cwd=ROOT,
+        )
 
     def test_modules_are_source_of_overhaul(self):
         self.assertIn("SIDEBAR_NAV", MODULES_JS)

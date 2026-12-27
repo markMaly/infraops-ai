@@ -1247,7 +1247,7 @@ resolverIncidents=async function resolverIncidents(root){
  q.addEventListener('input',()=>draw());site.addEventListener('change',()=>draw());vis.addEventListener('change',()=>draw());
  await draw();
 }
-async function modelRegistrySettings(parent){
+async function adaptiveModelRegistrySettings(parent){
   const pane=card('JI-12.1 Adaptive AI models','Authenticated registry controls; every change remains digest, lifecycle, acceptance and provider gated.');
   const body=el('div');
   const message=el('p','Loading model registry…','muted');
@@ -1277,16 +1277,16 @@ async function modelRegistrySettings(parent){
     const providers=Array.isArray(data?.providers)?data.providers:[];
     const active=models.filter(model=>['active','validated'].includes(model.state));
     body.append(statusBadge(data?.feature||'JI-12.1','running'));
-    body.append(el('p',`${models.length} registered model(s) · ${providers.length} discovered provider(s) · ${active.length} eligible lifecycle candidate(s)`,'muted'));
+    body.append(el('p',`${models.length} registered model(s) · ${providers.length} discovered provider(s) · ${active.length} active/validated model(s)`,'muted'));
     const activeNames=active.map(model=>model.model).join(', ')||'None';
     body.append(el('p',`Current active/validated models: ${activeNames}`,'muted'));
-    const refresh=button('Refresh catalog evidence',draw,'chip');
+    const refresh=button('Reload registry evidence',draw,'chip');
     body.append(refresh);
     if(providers.length){
      const providerList=el('ul');
      providers.forEach(provider=>providerList.append(el('li',`${provider.provider} · ${provider.kind} · ${provider.backend} · ${provider.state}`)));
-     body.append(el('h3','Provider health'),providerList);
-    }else body.append(el('p','No provider discovery evidence is available. Paid providers remain disabled.','warning'));
+     body.append(el('h3','Provider discovery evidence'),providerList);
+    }else body.append(el('p','No provider discovery evidence is available.','warning'));
     if(!models.length){
      body.append(el('p','No models are registered. Register a digest-bound model through the authenticated operator API before selecting one.','warning'));
      return;
@@ -1296,16 +1296,28 @@ async function modelRegistrySettings(parent){
      const row=el('li');
      row.append(el('span',`${model.model} · ${model.state} · digest ${String(model.artifact_sha256||'').slice(0,12)}`));
      const actions=el('span','', 'row');
-     if(model.state!=='retired')actions.append(button('Enable',()=>{if(window.confirm(`Enable ${model.model} after registry eligibility checks?`))post({action:'lifecycle',model:model.model,state:'active',reason:'operator_enabled'});},'chip'));
+     if(model.state!=='retired')actions.append(button('Set active state',()=>{if(window.confirm(`Set ${model.model} to active? Inference eligibility is checked separately.`))post({action:'lifecycle',model:model.model,state:'active',reason:'operator_enabled'});},'chip'));
      if(model.state!=='retired')actions.append(button('Disable',()=>{if(window.confirm(`Disable ${model.model}? Inference will fail closed until a replacement is eligible.`))post({action:'lifecycle',model:model.model,state:'quarantined',reason:'operator_disabled'});},'chip'));
      if(model.state==='active'||model.state==='validated')actions.append(button('Retire',()=>{if(window.confirm(`Retire ${model.model}? Retired models cannot be reactivated.`))post({action:'lifecycle',model:model.model,state:'retired',reason:'operator_retired'});},'chip'));
      row.append(actions);list.append(row);
     });
     body.append(el('h3','Lifecycle and retirement warnings'),list);
     const capability=el('select');
+    capability.setAttribute('aria-label','Required model capability');
     ['diagnosis','planning','verification','structured_output','tool_use'].forEach(value=>{const option=el('option',value);option.value=value;capability.append(option);});
-    body.append(capability,button('Select eligible model',()=>post({action:'select',capability:capability.value}),'primary'));
-    body.append(el('p','Promotion, rollback, benchmark execution, budget changes and provider configuration require dedicated backend actions not exposed by the current registry contract; no unsupported request is sent.','muted'));
+    const selection=el('p','','muted');
+    const check=button('Check eligible model',async()=>{
+     check.disabled=true;
+     selection.textContent='Checking registry eligibility…';
+     try{
+      const result=await request('/model-registry',{action:'select',capability:capability.value});
+      selection.textContent=result?.model?`Eligible model: ${result.model}. This check does not change the active selection.`:'No eligible model found; this check does not change the active selection.';
+     }catch(error){
+      selection.textContent=`Eligibility check failed: ${error?.message||'unavailable'}`;
+     }finally{check.disabled=false;}
+    },'primary');
+    body.append(capability,check,selection);
+    body.append(el('p','Promotion and rollback are available in the existing model registry controls. Benchmark execution, budget changes and provider configuration are not available in this panel.','muted'));
    }catch(error){
     body.replaceChildren(el('p','Model registry unavailable — no model state inferred.','warning'),button('Retry',draw,'chip'));
    }
@@ -1344,7 +1356,7 @@ async function modelRegistrySettings(parent){
  wrap.append(controls);
  await resolverSettings(controlPane);
  await aiQualitySettings(controlPane);
- modelRegistrySettings(controlPane);
+ adaptiveModelRegistrySettings(controlPane);
  const hybridCard=card('Hybrid AI','Odporúčania nikdy neautorizujú mutácie.');
  hybridCard.append(skeletonBlock(1));
  controlPane.append(hybridCard);
