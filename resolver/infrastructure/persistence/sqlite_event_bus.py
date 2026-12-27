@@ -305,6 +305,12 @@ class SqliteEventBus:
         self.policy_context = updated
         self._trace("policy_context_set", source=context.source, policy_generation=new_gen)
 
+    @staticmethod
+    def _parse_durable_policy_generation(value: Any) -> int:
+        if not isinstance(value, str) or not value.isascii() or not value.isdigit():
+            raise RuntimeError("policy_generation_invalid")
+        return int(value)
+
     def _load_or_init_durable_policy_generation(self, seed: int) -> int:
         """ARCH-006: durable policy generation shared by all workers on this DB."""
         with closing(self._connect()) as db:
@@ -323,7 +329,7 @@ class SqliteEventBus:
                         (str(gen), time.time()),
                     )
                 else:
-                    gen = int(row[0] or 0)
+                    gen = self._parse_durable_policy_generation(row[0])
                 db.execute("COMMIT")
             except Exception:
                 db.execute("ROLLBACK")
@@ -339,7 +345,7 @@ class SqliteEventBus:
             row = conn.execute(
                 "SELECT value FROM bus_runtime_policy WHERE key='policy_generation'"
             ).fetchone()
-            return int(row[0] or 0) if row is not None else None
+            return self._parse_durable_policy_generation(row[0]) if row is not None else None
         finally:
             if own:
                 conn.close()
@@ -353,7 +359,7 @@ class SqliteEventBus:
                 ).fetchone()
                 if row is None:
                     raise RuntimeError("policy_generation_missing")
-                current = int(row[0] or 0)
+                current = self._parse_durable_policy_generation(row[0])
                 new_gen = current + 1
                 db.execute(
                     """
