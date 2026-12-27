@@ -73,7 +73,9 @@ directory is for isolated exercises, not production authorization.
   or POSIX lifecycle commands also run in the Ubuntu Resolver discovery job.
   Process identity tests exercise real POSIX-style artifact paths and proc symlinks
   there; Windows tests simulate artifact reads for the identity policy and do not
-  establish equivalent filesystem or process identity guarantees.
+  establish equivalent filesystem or process identity guarantees. Deployment
+  symlink and active apply-lock tests require Linux boot ID and filesystem semantics
+  and run in the same Ubuntu discovery job, not on Windows.
 
 Existing violations and exceptions are migration debt, not precedents for new
 code. In particular, `scripts/architecture_boundaries.py` enforces only the
