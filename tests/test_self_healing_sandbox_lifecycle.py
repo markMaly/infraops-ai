@@ -1,4 +1,4 @@
-"""INT-003 — durable self-heal sandbox lifecycle E2E (Twin/Memory/Policy/EDA).
+"""Durable self-heal sandbox lifecycle E2E (Twin/Memory/Policy/EDA).
 
 No fabricated repairs. Physical writes forbidden. Draft #36 only.
 """
@@ -27,7 +27,7 @@ from resolver.infrastructure.adapters.self_healing_memory import SqliteHealOutco
 from resolver.infrastructure.persistence.event_store import SqliteEventStore
 from resolver.infrastructure.persistence.self_heal_sandbox_store import SqliteSelfHealSandboxStore
 from resolver.infrastructure.persistence.sqlite_event_bus import SqliteEventBus
-from tests.helpers.phase6_self_healing_fakes import (
+from tests.helpers.self_healing_fakes import (
     FakeIndependentProbePort,
     StaticCascadePrecheckPort,
 )

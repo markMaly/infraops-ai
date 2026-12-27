@@ -1,4 +1,4 @@
-"""JARVIS 3.0 Phase 6 — autonomous self-healing READY slices (hermetic).
+"""Autonomous self-healing orchestration tests (hermetic).
 
 No physical writes. Twin/memory remain DEPENDENCY_BLOCKED via typed fakes.
 """
@@ -25,7 +25,7 @@ from resolver.domain.contracts.self_healing import (
     new_heal_observation,
     new_heal_signal,
 )
-from tests.helpers.phase6_self_healing_fakes import (
+from tests.helpers.self_healing_fakes import (
     FakeHealOutcomeMemoryPort,
     FakeIndependentProbePort,
     FakeTwinScenarioPort,

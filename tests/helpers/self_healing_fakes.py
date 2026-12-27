@@ -1,4 +1,4 @@
-"""Test-only fakes for Phase 6 self-healing (INT-003 hardening).
+"""Test-only fakes for self-healing orchestration.
 
 Not imported by production application modules.
 """

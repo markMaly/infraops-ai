@@ -1,10 +1,11 @@
-"""Phase 6 disposable recovery target + independent live probe.
+"""Disposable recovery target and independent live probe tests.
 
 Command success is not recovery. Self-asserted flags stay fail-closed.
 Physical writes forbidden. Local tests are not acceptance.
 """
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import sqlite3
 import tempfile
@@ -36,7 +37,7 @@ from resolver.infrastructure.adapters.self_healing_memory import SqliteHealOutco
 from resolver.infrastructure.persistence.event_store import SqliteEventStore
 from resolver.infrastructure.persistence.self_heal_sandbox_store import SqliteSelfHealSandboxStore
 from resolver.infrastructure.persistence.sqlite_event_bus import SqliteEventBus
-from tests.helpers.phase6_self_healing_fakes import StaticCascadePrecheckPort
+from tests.helpers.self_healing_fakes import StaticCascadePrecheckPort
 
 
 def _policy_ctx() -> BusPolicyContext:
@@ -181,7 +182,7 @@ class DisposableRecoveryProbeTests(unittest.TestCase):
         }
 
     def _memory_verified_rows(self) -> int:
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             return int(
                 db.execute(
                     "SELECT COUNT(*) FROM self_heal_outcome_memory WHERE verified=1"
