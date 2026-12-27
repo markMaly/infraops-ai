@@ -6,7 +6,7 @@ import sqlite3
 import time
 from contextlib import closing
 from typing import Any, Mapping, Sequence
-from .architecture.ai_providers import ProviderDiscoveryPort
+from .architecture.ai_providers import ProviderDiscoveryPort, resolve_provider_config
 from .local_ai_benchmark import BENCHMARK_CASES, BENCHMARK_VERSION
 from .continuous_learning import feedback_model_assessment
 
@@ -313,8 +313,13 @@ def model_registry_request(database,body):
         return model_management_snapshot(database)
     if action in ("promote","rollback") and set(body)=={"action","model","observed_digest","expected_current","identity_reviewed"} and body["identity_reviewed"] is True:
         import os
+        origin=os.environ.get("INFRAOPS_OLLAMA_IDENTITY_ORIGIN","")
+        endpoint=os.environ.get("INFRAOPS_LOCAL_AI_URL","")
+        config=resolve_provider_config("local",kind=os.environ.get("INFRAOPS_AI_LOCAL_PROVIDER"),model=body["model"],endpoint=endpoint)
+        if config.provider!="ollama" or not endpoint or origin.rstrip("/")!=config.endpoint.rstrip("/"):
+            raise ValueError("Model identity origin must match the configured Ollama endpoint")
         digest=body["observed_digest"]
-        observed=local_model_artifact_digest(os.environ.get("INFRAOPS_OLLAMA_IDENTITY_ORIGIN",""),body["model"])
+        observed=local_model_artifact_digest(origin,body["model"])
         if observed!=digest:
             raise ValueError("Live artifact identity mismatch")
         return select_local_model(database,body["model"],digest,body["expected_current"],action=action)

@@ -94,18 +94,56 @@ class ModelRegistryTests(unittest.TestCase):
                         body = {'action':action, 'model':'model', 'observed_digest':self.digest, 'expected_current':'', 'identity_reviewed':True}
                         verify = Mock(return_value='b'*64)
                         target = vars(model_registry) if name == 'package' else namespace
-                        with patch.dict('os.environ', {'INFRAOPS_MANAGED_MODEL_REGISTRY':managed, 'INFRAOPS_OLLAMA_IDENTITY_ORIGIN':'https://ai.example'}, clear=True), patch.dict(target, {'local_model_artifact_digest':verify}):
+                        env = {'INFRAOPS_MANAGED_MODEL_REGISTRY':managed, 'INFRAOPS_AI_LOCAL_PROVIDER':'ollama', 'INFRAOPS_LOCAL_AI_URL':'https://ai.example/', 'INFRAOPS_OLLAMA_IDENTITY_ORIGIN':'https://ai.example'}
+                        with patch.dict('os.environ', env, clear=True), patch.dict(target, {'local_model_artifact_digest':verify}):
                             with self.assertRaisesRegex(ValueError, 'Live artifact identity mismatch'):
                                 request(self.db, body)
                         verify.assert_called_once_with('https://ai.example', 'model')
                         self.assertEqual(self.current()['local_model'], '')
         body = {'action':'promote', 'model':'model', 'observed_digest':self.digest, 'expected_current':'', 'identity_reviewed':True}
         with patch.dict('os.environ', {}, clear=True):
-            with self.assertRaisesRegex(ValueError, 'Trusted HTTPS Ollama origin required'):
+            with self.assertRaisesRegex(ValueError, 'configured Ollama endpoint'):
                 model_registry_request(self.db, body)
-        with patch.dict('os.environ', {'INFRAOPS_OLLAMA_IDENTITY_ORIGIN':'https://ai.example'}, clear=True), patch('resolver.model_registry.local_model_artifact_digest', return_value=self.digest):
+        env = {'INFRAOPS_AI_LOCAL_PROVIDER':'ollama', 'INFRAOPS_LOCAL_AI_URL':'https://ai.example/', 'INFRAOPS_OLLAMA_IDENTITY_ORIGIN':'https://ai.example'}
+        with patch.dict('os.environ', env, clear=True), patch('resolver.model_registry.local_model_artifact_digest', return_value=self.digest):
             self.assertEqual(model_registry_request(self.db, body)['status'], 'selected')
         self.assertEqual(self.current()['local_model'], 'model')
+        register_local_model(self.db, 'generated-model', self.digest)
+        self.benchmark('generated-model')
+        body.update(model='generated-model', expected_current='model')
+        with patch.dict('os.environ', env, clear=True), patch.dict(namespace, {'local_model_artifact_digest':Mock(return_value=self.digest)}):
+            self.assertEqual(namespace['model_registry_request'](self.db, body)['status'], 'selected')
+        self.assertEqual(self.current()['local_model'], 'generated-model')
+        insecure = dict(env, INFRAOPS_LOCAL_AI_URL='http://ai.example', INFRAOPS_OLLAMA_IDENTITY_ORIGIN='http://ai.example')
+        body.update(model='model', expected_current='generated-model', action='rollback')
+        for request in (model_registry_request, namespace['model_registry_request']):
+            with patch.dict('os.environ', insecure, clear=True), self.assertRaisesRegex(ValueError, 'Trusted HTTPS Ollama origin required'):
+                request(self.db, body)
+        self.assertEqual(self.current()['local_model'], 'generated-model')
+
+    def test_operator_selection_rejects_identity_from_another_endpoint_or_provider(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree = ast.parse(generate_release_agent_v238()['agent'])
+        node = [item for item in tree.body if isinstance(item, ast.FunctionDef) and item.name == 'model_registry_request'][-1]
+        namespace = dict(vars(model_registry))
+        exec(compile(ast.Module(body=[node], type_ignores=[]), '<generated-request>', 'exec'), namespace)
+        base = {'INFRAOPS_AI_LOCAL_PROVIDER':'ollama', 'INFRAOPS_LOCAL_AI_URL':'https://ai.example', 'INFRAOPS_OLLAMA_IDENTITY_ORIGIN':'https://ai.example'}
+        for name, request in (('package', model_registry_request), ('generated', namespace['model_registry_request'])):
+            target = vars(model_registry) if name == 'package' else namespace
+            for action in ('promote', 'rollback'):
+                body = {'action':action, 'model':'model', 'observed_digest':self.digest, 'expected_current':'', 'identity_reviewed':True}
+                for change in ({'INFRAOPS_LOCAL_AI_URL':'https://other.example'}, {'INFRAOPS_LOCAL_AI_URL':''},
+                               {'INFRAOPS_LOCAL_AI_URL':'http://ai.example'}, {'INFRAOPS_AI_LOCAL_PROVIDER':'vllm'},
+                               {'INFRAOPS_OLLAMA_IDENTITY_ORIGIN':'https://other.example'}):
+                    with self.subTest(runtime=name, action=action, change=change):
+                        verify = Mock(return_value=self.digest)
+                        with patch.dict('os.environ', {**base, **change}, clear=True), patch.dict(target, {'local_model_artifact_digest':verify}):
+                            with self.assertRaisesRegex(ValueError, 'configured Ollama endpoint'):
+                                request(self.db, body)
+                        verify.assert_not_called()
+                        self.assertEqual(self.current()['local_model'], '')
 
     def test_provider_discovery_lifecycle_capability_selection_and_fallback(self):
         class Discovery:

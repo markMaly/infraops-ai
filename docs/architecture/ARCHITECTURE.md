@@ -137,7 +137,9 @@ not independent proof of an artifact digest or provider deployment identity;
 trusted verification and provider-bound acceptance remain release blockers.
 Operator model promotion and rollback requests require a server-side Ollama
 identity lookup against `INFRAOPS_OLLAMA_IDENTITY_ORIGIN`, regardless of managed
-mode; absent or mismatched identity fails closed. This lookup alone does not
-bind acceptance to the active inference deployment.
+mode. The configured local provider must be Ollama and its explicitly configured
+`INFRAOPS_LOCAL_AI_URL` must match the HTTPS identity origin (apart from a trailing
+slash); missing or mismatched configuration fails closed. Matching an origin does
+not prove an immutable deployment identity or bind acceptance to that deployment.
 
 V2.38 first wave (Hybrid AI Engine, Intelligent Discovery, Command Center, Infrastructure Assistant) is documented in `docs/architecture/v238-intelligent-infrastructure.md`.
