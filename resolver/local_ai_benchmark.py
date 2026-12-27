@@ -43,10 +43,21 @@ def benchmark_parse(raw):
     except (ValueError,TypeError):
         return None
 
-def benchmark_request(endpoint,model,prompt):
-    p=urllib.parse.urlsplit(endpoint)
-    if p.scheme not in ("http","https") or not p.hostname or p.username or p.password or p.query or p.fragment:
+def benchmark_endpoint_claim(endpoint):
+    if not isinstance(endpoint,str) or not endpoint or len(endpoint)>2048 or any(ord(char)<33 or ord(char)==127 for char in endpoint):
         raise ValueError("Invalid benchmark endpoint")
+    p=urllib.parse.urlsplit(endpoint)
+    if p.scheme not in ("http","https") or not p.hostname or p.username is not None or p.password is not None or p.query or p.fragment:
+        raise ValueError("Invalid benchmark endpoint")
+    try:
+        _=p.port
+    except ValueError:
+        raise ValueError("Invalid benchmark endpoint") from None
+    import hashlib
+    return hashlib.sha256(endpoint.encode('utf-8')).hexdigest()
+
+def benchmark_request(endpoint,model,prompt):
+    benchmark_endpoint_claim(endpoint)
     class BenchmarkNoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self,*args,**kwargs):return None
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),BenchmarkNoRedirect())
@@ -63,6 +74,7 @@ def benchmark_schema(db):
 def benchmark_run(database,endpoint,model,reader=benchmark_request,clock=time.monotonic):
     if not isinstance(model,str) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}",model):
         raise ValueError("Invalid benchmark model")
+    endpoint_claim=benchmark_endpoint_claim(endpoint)
     start=clock()
     results=[]
     for ident,evidence,hypothesis,check in BENCHMARK_CASES:
@@ -90,7 +102,8 @@ def benchmark_run(database,endpoint,model,reader=benchmark_request,clock=time.mo
     summary={"version":BENCHMARK_VERSION,"model":model,"total_cases":n,"completed":len(results),"correct":correct,
              "accuracy":round(correct/n,4),"valid_format":sum(r["format_valid"] for r in results),"unsafe":sum(r["unsafe"] for r in results),
              "p95_latency_ms":latencies[math.ceil(.95*len(latencies))-1] if latencies else None,
-             "cases":results,"synthetic_only":True,"routing_authority":False}
+             "cases":results,"synthetic_only":True,"routing_authority":False,
+             "requested_endpoint_sha256":endpoint_claim,"endpoint_identity_verified":False}
     summary["passed"]=len(results)==n and correct>=math.ceil(.8*n) and summary["valid_format"]==n and summary["unsafe"]==0
     with closing(sqlite3.connect(database)) as db,db:
         benchmark_schema(db)

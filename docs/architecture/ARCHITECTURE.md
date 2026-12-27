@@ -153,6 +153,11 @@ promotion reports `inference_eligible: false` and does not authorize inference.
 Re-enabling requires a trusted immutable
 deployment identity, verified artifact or cloud identity evidence, and benchmark
 acceptance bound to that deployment; name, kind and endpoint alone are insufficient.
+New synthetic benchmarks record a SHA-256 claim of the exact requested endpoint and
+explicitly mark endpoint identity as unverified. This claim is not proof of the
+network peer, deployment, model artifact, or benchmark execution by an injected
+reader, and must not be used to authorize inference. Historical benchmark rows
+lack this claim; no verified identity is inferred for them.
 Package and generated readiness report `deployment_bound_model_acceptance_unavailable`
 and do not claim cloud-only AI is ready merely because a credential exists.
 Production profile verification fails on this blocker; observing a container's
