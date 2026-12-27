@@ -3,6 +3,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 from resolver.digital_twin import digital_twin_snapshot,simulate_twin_change
@@ -30,7 +31,7 @@ class TwinTests(unittest.TestCase):
         self.assertTrue(result["simulation_only"])
         self.assertEqual(simulate_twin_change("unknown","service")["risk"],"unknown")
     def test_firing_alerts_mapped_only_to_enrolled_identity(self):
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("CREATE TABLE resolver_cases(id TEXT,phase TEXT,grafana TEXT)")
             db.execute("CREATE TABLE incidents(id TEXT,event TEXT)")
             db.execute("INSERT INTO resolver_cases VALUES ('a','diagnosing','firing')")
