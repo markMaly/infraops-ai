@@ -33,8 +33,10 @@ registry identity is explicit and separate: configure `INFRAOPS_AI_LOCAL_PROVIDE
 `INFRAOPS_AI_CLOUD_DEPLOYMENT_ID` as applicable. Only Ollama currently supports
 verified deployment acceptance, which requires the exact active registry observation,
 configured HTTPS endpoint, live manifest digest, registered artifact digest and a
-fresh passing benchmark. Other local providers and cloud providers stay fail-closed;
-no cloud artifact digest or unverified tariff is invented.
+fresh passing benchmark. Other local providers and cloud providers stay fail-closed.
+Reported provider model identities must match the requested model or an explicit
+provider alias; omitted claims remain unknown. No cloud artifact digest or unverified
+tariff is invented.
 
 ## SLA
 

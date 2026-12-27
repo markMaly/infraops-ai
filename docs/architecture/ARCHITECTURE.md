@@ -195,17 +195,18 @@ package/generated regression coverage for migration and acceptance.
 
 Other local provider kinds and all cloud providers remain fail-closed for registry
 inference. Cloud identity evidence is not assigned a fabricated artifact digest;
-cloud paid inference remains blocked until provider response identity and verified
-provider-specific tariffs are available. An OpenAI credential or a model-name
-claim does not make cloud-only AI ready. Production readiness must report these
-provider limitations rather than infer deployment acceptance from a tag.
+cloud paid inference remains blocked until verified provider-specific tariffs are
+available. Provider-reported model names must exactly match the requested model or
+an explicit provider alias; unexpected claims are rejected. An OpenAI credential or
+a model-name claim does not make cloud-only AI ready. Production readiness must
+report these provider limitations rather than infer deployment acceptance from a tag.
 
 New synthetic benchmarks explicitly mark endpoint identity as unverified; they
 cannot prove the network peer, deployment, artifact, or benchmark execution by an
 injected reader. Historical benchmark rows do not gain verified identity through
-migration. Transport responses preserve a provider-reported model or Gemini
-`modelVersion` as an untrusted claim; an omitted claim remains unknown rather than
-being copied from the request. Registry identity keeps `provider_id`,
+migration. Transport responses validate a provider-reported model or Gemini
+`modelVersion` against the requested model or explicit alias; an omitted claim remains
+unknown rather than being copied from the request. Registry identity keeps `provider_id`,
 `provider_kind`, endpoint, deployment ID, model identity, and artifact identity
 separate. The Ollama manifest request is performed before the acceptance
 transaction, and duplicate JSON keys or failed responses are rejected.

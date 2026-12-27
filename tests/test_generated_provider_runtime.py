@@ -92,8 +92,12 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		config = provider_transports.ProviderTransportConfig('gemini-test', api_key='gemini-secret')
 		result = transport.gemini(config, 'prompt')
 		self.assertEqual((result.text, result.model), ('ok', ''))
-		response.read.return_value = b'{"modelVersion":"snapshot-1","candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]}'
-		self.assertEqual(transport.gemini(config, 'prompt').model, 'snapshot-1')
+		response.read.return_value = b'{"modelVersion":"gemini-test","candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]}'
+		self.assertEqual(transport.gemini(config, 'prompt').model, 'gemini-test')
+		response.read.return_value = b'{"modelVersion":"unexpected-model","candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]}'
+		with self.assertRaises(provider_transports.ProviderTransportError) as error:
+			transport.gemini(config, 'prompt')
+		self.assertEqual(error.exception.classification['kind'], 'provider_model_identity_mismatch')
 		response.read.return_value = b'{"modelVersion":42,"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]}'
 		with self.assertRaises(provider_transports.ProviderTransportError) as error:
 			transport.gemini(config, 'prompt')

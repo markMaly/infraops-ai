@@ -30,9 +30,9 @@ class ProviderTransportTests(unittest.TestCase):
 		self.opener.supports_pinned_local_endpoints = True
 		self.transport = HttpProviderTransport(opener=self.opener, clock=lambda: 1.0)
 
-	def call(self, payload, method, endpoint=None):
+	def call(self, payload, method, endpoint=None, model="model-x"):
 		self.opener.open.return_value = Response(payload)
-		config = ProviderTransportConfig("model-x", endpoint=endpoint or "", api_key="key")
+		config = ProviderTransportConfig(model, endpoint=endpoint or "", api_key="key")
 		if method == "openai_compatible":
 			return self.transport.openai_compatible("openai_compat", config, "diagnose")
 		return getattr(self.transport, method)(config, "diagnose")
@@ -104,11 +104,15 @@ class ProviderTransportTests(unittest.TestCase):
 		for method,body,key in cases:
 			with self.subTest(provider=method):
 				self.assertEqual(self.call(body,method).model,'')
-				self.assertEqual(self.call({**body,key:'provider-snapshot-1'},method).model,'provider-snapshot-1')
+				self.assertEqual(self.call({**body,key:'model-x'},method).model,'model-x')
+				with self.assertRaises(ProviderTransportError) as error:
+					self.call({**body,key:'provider-snapshot-1'},method)
+				self.assertEqual(error.exception.classification['kind'],'provider_model_identity_mismatch')
 				for invalid in (None,False,4,'',' model','model\n','x'*513):
 					with self.subTest(invalid=invalid), self.assertRaises(ProviderTransportError) as error:
 						self.call({**body,key:invalid},method)
 					self.assertEqual(error.exception.classification['kind'],'invalid_provider_model_claim')
+		self.assertEqual(self.call({'status':'completed','model':'gpt-4.1-mini-2025-04-14','output_text':'ok'},'openai',model='gpt-4.1-mini').model,'gpt-4.1-mini-2025-04-14')
 
 	def test_anthropic_gemini_and_ollama(self):
 		result = self.call({"id": "m1", "model": "model-x", "stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}], "usage": {"input_tokens": 2, "output_tokens": 3}}, "anthropic")

@@ -291,8 +291,8 @@ class ProviderTransportSecurityTests(unittest.TestCase):
 		message = {"content": "diagnostic advice"}
 		for choice in ({"message": message}, {"finish_reason": "length", "message": message}):
 			with self.subTest(choice=choice), self.assertRaises(ProviderTransportError):
-				_parse_chat_completion({"choices": [choice]}, "openai_compat")
-		result = _parse_chat_completion({"choices": [{"finish_reason": "stop", "message": message}]}, "openai_compat")
+				_parse_chat_completion({"choices": [choice]}, "openai_compat", "test-model")
+		result = _parse_chat_completion({"choices": [{"finish_reason": "stop", "message": message}]}, "openai_compat", "test-model")
 		self.assertEqual(result.text, "diagnostic advice")
 
 
