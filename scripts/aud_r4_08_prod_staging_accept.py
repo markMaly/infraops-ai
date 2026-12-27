@@ -566,6 +566,85 @@ def _release_identity_error(inputs: dict, release: dict) -> str | None:
     return None
 
 
+def _git_worktree_clean() -> bool:
+    try:
+        result = _run(
+            ["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no"],
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0 and not result.stdout.strip()
+
+
+def _git_checkout_tree_sha() -> str:
+    try:
+        result = _run(
+            ["git", "-C", str(ROOT), "rev-parse", "--verify", "HEAD^{tree}"],
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"unavailable:{type(exc).__name__}"
+    if result.returncode != 0:
+        return f"unavailable:git_exit_{result.returncode}"
+    tree = result.stdout.strip()
+    if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", tree):
+        return "unavailable:invalid_git_tree_id"
+    return tree
+
+
+def _candidate_build_inputs(release: dict) -> dict[str, str]:
+    """Fingerprint the exact source and inputs used by isolated candidate builds."""
+    from scripts.runtime_dependencies import MANAGED_DOCKERFILE
+
+    checkout_sha = _git_checkout_sha()
+    source_tree_sha = _git_checkout_tree_sha()
+    if checkout_sha.startswith("unavailable:") or source_tree_sha.startswith("unavailable:"):
+        raise SystemExit("candidate_source_identity_unavailable")
+    provenance = release.get("provenance") or {}
+    upgrade_name = str(provenance.get("upgrade_script") or "")
+    if upgrade_name not in ("upgrades/upgrade-infraops-v238.py", "upgrades/upgrade-infraops-v2381.py"):
+        raise SystemExit("candidate_upgrade_script_identity_unavailable")
+    upgrade_path = ROOT / upgrade_name
+    v238_path = ROOT / "upgrades" / "upgrade-infraops-v238.py"
+    requirements = ROOT / "requirements-integrations.lock.txt"
+    builder = ROOT / "scripts" / "aud_r2_02_production_image_scan.py"
+    generator = ROOT / "scripts" / "release_agent_artifact.py"
+    dockerfile = MANAGED_DOCKERFILE.encode("utf-8")
+    requirements_bytes = requirements.read_bytes()
+    agent = release.get("agent")
+    executor = release.get("executor")
+    if not isinstance(agent, bytes) or not isinstance(executor, bytes):
+        raise SystemExit("candidate_generated_artifact_bytes_unavailable")
+    context = b"".join(
+        name.encode("ascii") + bytes([0]) + content + bytes([0])
+        for name, content in sorted(
+            (("Dockerfile", dockerfile), ("requirements.txt", requirements_bytes), ("app.py", agent))
+        )
+    )
+    return {
+        "source_sha": checkout_sha,
+        "source_tree_sha256": source_tree_sha,
+        "app_py_sha256": hashlib.sha256(agent).hexdigest(),
+        "executor_sha256": hashlib.sha256(executor).hexdigest(),
+        "release_content_sha256": hashlib.sha256(agent + bytes([0]) + executor).hexdigest(),
+        "dockerfile_sha256": hashlib.sha256(dockerfile).hexdigest(),
+        "requirements_sha256": hashlib.sha256(requirements_bytes).hexdigest(),
+        "upgrade_script_sha256": hashlib.sha256(upgrade_path.read_bytes()).hexdigest(),
+        "v238_upgrade_script_sha256": hashlib.sha256(v238_path.read_bytes()).hexdigest(),
+        "release_generator_sha256": hashlib.sha256(generator.read_bytes()).hexdigest(),
+        "image_builder_sha256": hashlib.sha256(builder.read_bytes()).hexdigest(),
+        "docker_build_context_sha256": hashlib.sha256(context).hexdigest(),
+    }
+
+
+def _candidate_build_input_error(inputs: dict, current: dict[str, str]) -> str | None:
+    for field, expected in current.items():
+        if inputs.get(field) != expected:
+            return f"candidate_build_input_drift:{field}"
+    return None
+
+
 def _discover_tip_local_v2381_bind(
     *, match_generated: bool = True, allow_stale_template: bool = False
 ) -> Path | None:
@@ -624,7 +703,11 @@ def _load_v2381_bind(*, match_generated: bool = True) -> dict:
     path = _resolve_v2381_bind_path(match_generated=match_generated)
     if not path.is_file():
         raise SystemExit(f"missing_v2381_candidate_bind:{path}")
-    data = json.loads(path.read_text(encoding="utf-8"))
+    raw_bind = path.read_bytes()
+    data = json.loads(raw_bind.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise SystemExit("v2381_bind_expected_object")
+    original_inputs = dict(data.get("build_inputs") or {})
     if data.get("overwrites_f98a2ed9") is True:
         raise SystemExit("v2381_bind_claims_exact_overwrite")
     frozen = str(data.get("exact_image_frozen") or "")
@@ -664,9 +747,30 @@ def _load_v2381_bind(*, match_generated: bool = True) -> dict:
                     inputs[field] = digest
                 agent = generated["agent"]
                 executor = generated["executor"]
+                current_inputs = _candidate_build_inputs(generated)
+                inputs.update(current_inputs)
                 if hashlib.sha256(agent + b"\0" + executor).hexdigest() != inputs["release_content_sha256"]:
                     raise SystemExit("generated_tip_local_release_content_sha256_mismatch")
     data = dict(data)
+    binding_mode = (
+        "authoritative_immutable"
+        if path.resolve() == V2381_BIND_PATH.resolve()
+        else "explicit_immutable_candidate"
+        if override
+        else "dynamic_isolated_candidate"
+    )
+    data["_binding"] = {
+        "mode": binding_mode,
+        "candidate_acceptance_only": binding_mode != "authoritative_immutable",
+        "trusted_release_authority": False,
+        "template_sha256": hashlib.sha256(raw_bind).hexdigest(),
+        "template_build_inputs": original_inputs,
+        "effective_build_inputs": dict(data.get("build_inputs") or {}),
+        "effective_build_inputs_sha256": hashlib.sha256(
+            json.dumps(data.get("build_inputs") or {}, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest(),
+        "dynamically_generated": binding_mode == "dynamic_isolated_candidate",
+    }
     data["_bind_path"] = str(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path)
     return data
 
@@ -1502,6 +1606,7 @@ def run_acceptance(
             inputs = bind.get("build_inputs") or {}
             bind_agent = str(inputs.get("app_py_sha256") or "")
             bind_executor = str(inputs.get("executor_sha256") or "")
+        binding = bind.get("_binding") or {}
         build_fingerprints = {
             "lane": lane,
             "bind_path": bind.get("_bind_path"),
@@ -1509,13 +1614,17 @@ def run_acceptance(
             "dockerfile_sha256": inputs.get("dockerfile_sha256"),
             "requirements_sha256": inputs.get("requirements_sha256"),
             "release_content_sha256": inputs.get("release_content_sha256"),
-            "upgrade_script_sha256": (inputs.get("provenance") or {}).get("upgrade_script_sha256"),
+            "upgrade_script_sha256": inputs.get("upgrade_script_sha256") or (inputs.get("provenance") or {}).get("upgrade_script_sha256"),
             "bind_tip_sha": bind.get("tip_sha") or bind.get("source_sha"),
             "checkout_sha": tip,
+            "source_tree_sha256": inputs.get("source_tree_sha256"),
+            "candidate_binding": binding,
             "exact_image_frozen": EXPECTED_IMAGE_ID,
             "overwrites_f98a2ed9": False,
         }
         stages.ok(note=expected_id)
+        if binding and not _git_worktree_clean():
+            return _fail("load_digest_bind", "candidate_source_worktree_not_clean")
 
         stages.begin("generate_release_agent")
         sys.path.insert(0, str(ROOT / "scripts"))
@@ -1548,6 +1657,16 @@ def run_acceptance(
         stages.ok()
 
         stages.begin("verify_agent_executor_shas")
+        if binding:
+            current_inputs = _candidate_build_inputs(release)
+            input_error = _candidate_build_input_error(inputs, current_inputs)
+            if input_error:
+                return _fail("verify_agent_executor_shas", input_error)
+            binding["effective_build_inputs"] = dict(inputs)
+            binding["effective_build_inputs_sha256"] = hashlib.sha256(
+                json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+            build_fingerprints["candidate_binding"] = binding
         if bind_agent and actual_agent != bind_agent:
             return _fail(
                 "verify_agent_executor_shas",
@@ -1570,6 +1689,19 @@ def run_acceptance(
             image_id, tag = _build_managed_image(work / "build", tip_short, release["agent"])
             build_fingerprints["rebuilt_image_id"] = image_id
             build_fingerprints["image_tag"] = tag
+            if binding:
+                build_context = work / "build" / "context"
+                try:
+                    actual_context = b"".join(
+                        name.encode("ascii") + bytes([0]) + (build_context / name).read_bytes() + bytes([0])
+                        for name in ("Dockerfile", "app.py", "requirements.txt")
+                    )
+                except OSError as exc:
+                    return _fail("build_managed_image", f"candidate_build_context_unavailable:{type(exc).__name__}")
+                context_digest = hashlib.sha256(actual_context).hexdigest()
+                build_fingerprints["actual_docker_build_context_sha256"] = context_digest
+                if context_digest != inputs.get("docker_build_context_sha256"):
+                    return _fail("build_managed_image", "candidate_docker_build_context_drift")
             stages.ok(note=image_id)
 
             stages.begin("verify_image_id")
@@ -1816,6 +1948,9 @@ def run_acceptance(
                 "overwrites_f98a2ed9": False,
                 "exact_image_frozen": EXPECTED_IMAGE_ID,
                 "production_go": False,
+                "candidate_acceptance_only": True,
+                "trusted_release_authorization": False,
+                "candidate_binding": binding,
                 "build_fingerprints": build_fingerprints,
                 "stages": stages.as_dict(),
                 "executed_count": stages.counts()["executed"],

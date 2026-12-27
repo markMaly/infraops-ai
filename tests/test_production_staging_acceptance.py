@@ -298,6 +298,7 @@ class ProductionStagingAcceptanceTests(unittest.TestCase):
             "release_content_sha256": hashlib.sha256(
                 generated_agent_bytes + b"\0" + generated_executor_bytes
             ).hexdigest(),
+            "provenance": {"upgrade_script": "upgrades/upgrade-infraops-v2381.py"},
         }
         with mock.patch.object(accept, "_generate_candidate_for_bind", return_value=generated_artifact):
             default_bind = accept._load_v2381_bind()
@@ -306,7 +307,19 @@ class ProductionStagingAcceptanceTests(unittest.TestCase):
         self.assertNotEqual(default_agent, current_agent)
         self.assertNotEqual(default_agent, auth_agent)
         self.assertTrue(default_bind.get("tip_local_only") is True)
+        binding = default_bind.get("_binding") or {}
+        self.assertEqual(binding.get("mode"), "dynamic_isolated_candidate")
+        self.assertTrue(binding.get("candidate_acceptance_only"))
+        self.assertFalse(binding.get("trusted_release_authority"))
+        self.assertTrue(binding.get("dynamically_generated"))
+        self.assertNotEqual(
+            binding.get("template_build_inputs"), binding.get("effective_build_inputs")
+        )
         self.assertIn("-tip-local", default_bind.get("_bind_path", ""))
+        drift = accept._candidate_build_input_error(
+            {"dockerfile_sha256": "0" * 64}, {"dockerfile_sha256": "1" * 64}
+        )
+        self.assertEqual(drift, "candidate_build_input_drift:dockerfile_sha256")
         auth_on_disk = json.loads(auth_path.read_text(encoding="utf-8"))
         self.assertTrue(
             str((auth_on_disk.get("build_inputs") or {}).get("app_py_sha256") or "").startswith(
@@ -323,6 +336,11 @@ class ProductionStagingAcceptanceTests(unittest.TestCase):
         self.assertEqual(
             (overridden.get("build_inputs") or {}).get("app_py_sha256"), tip_agent
         )
+        self.assertEqual(
+            (overridden.get("_binding") or {}).get("mode"),
+            "explicit_immutable_candidate",
+        )
+        self.assertFalse((overridden.get("_binding") or {}).get("dynamically_generated"))
         self.assertIn("phase3-tip-local", overridden.get("_bind_path", ""))
         with mock.patch.dict(
             "os.environ",
