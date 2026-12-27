@@ -58,6 +58,10 @@ directory is for isolated exercises, not production authorization.
 - Test behavior, failure cases and generated-runtime parity. Extend existing
   architecture checks rather than creating a parallel enforcement system;
   document narrowly scoped exceptions and their removal conditions.
+- Unix peer authorization depends on Linux `SO_PEERCRED`; simulated UID policy
+  tests are cross-platform, but the real socket credential test requires Linux.
+  The Ubuntu Resolver tests job discovers it alongside the full test suite. A
+  Windows result does not establish Linux peer-credential enforcement.
 
 Existing violations and exceptions are migration debt, not precedents for new
 code. In particular, `scripts/architecture_boundaries.py` enforces only the

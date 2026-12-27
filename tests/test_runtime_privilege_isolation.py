@@ -1,7 +1,9 @@
-"""AUD-R3-02: production privilege isolation contracts (no Docker required)."""
+"""Production privilege isolation and Unix peer authorization contracts."""
 from __future__ import annotations
 
 import os
+import socket
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -39,7 +41,8 @@ class AudR302PeercredTests(unittest.TestCase):
     def test_peer_uids_from_agent_database_uid(self):
         from resolver import executor_guard as guard
 
-        with mock.patch.dict(os.environ, {"INFRAOPS_AGENT_DATABASE_UID": "10001"}, clear=False):
+        with mock.patch.dict(os.environ, {"INFRAOPS_AGENT_DATABASE_UID": "10001"}, clear=True), \
+                mock.patch.object(os, "geteuid", return_value=20001, create=True):
             self.assertEqual(guard.executor_rpc_peer_uids(), frozenset({10001}))
 
     def test_peer_authorized_allowlist(self):
@@ -54,9 +57,25 @@ class AudR302PeercredTests(unittest.TestCase):
 
                 return struct.pack("3i", 1, self.uid, 10001)
 
-        with mock.patch.dict(os.environ, {"INFRAOPS_AGENT_DATABASE_UID": "10001"}, clear=False):
+        with mock.patch.dict(os.environ, {"INFRAOPS_AGENT_DATABASE_UID": "10001"}, clear=True), \
+                mock.patch.object(os, "geteuid", return_value=20001, create=True):
             self.assertTrue(guard.executor_rpc_peer_authorized(FakeConn(10001)))
             self.assertFalse(guard.executor_rpc_peer_authorized(FakeConn(0)))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux SO_PEERCRED required")
+    def test_unix_peer_credentials_require_authorized_uid(self):
+        from resolver import executor_guard as guard
+
+        self.assertTrue(hasattr(socket, "SO_PEERCRED"), "Linux peer credentials unavailable")
+        self.assertTrue(hasattr(os, "geteuid"), "Linux effective UID unavailable")
+        uid = os.geteuid()
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+        with mock.patch.dict(os.environ, {"INFRAOPS_AGENT_DATABASE_UID": str(uid)}, clear=True):
+            self.assertTrue(guard.executor_rpc_peer_authorized(left))
+        with mock.patch.dict(os.environ, {"INFRAOPS_AGENT_DATABASE_UID": str(uid + 1)}, clear=True):
+            self.assertFalse(guard.executor_rpc_peer_authorized(left))
 
     def test_v237_executor_embeds_peercred(self):
         import importlib.util
