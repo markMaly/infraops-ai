@@ -58,6 +58,20 @@ class StagingTests(unittest.TestCase):
 		with self.assertRaises(ValueError):
 			UPGRADE.patch_agent(agent.replace('"version":"2.31"', '"version":"2.29"'))
 
+	def test_embedded_dependencies_reject_unsupported_relative_imports(self):
+		with tempfile.TemporaryDirectory() as folder:
+			root = Path(folder)
+			resolver = root / 'resolver'
+			resolver.mkdir()
+			dependency = resolver / 'dependency.py'
+			(resolver / 'runtime.py').write_text('pass\n', encoding='utf-8')
+			with mock.patch.object(UPGRADE, 'ROOT', root), mock.patch.object(UPGRADE, 'RUNTIME_DEPENDENCIES', (('dependency.py',),)):
+				for source in ('from .module import (\n    value,\n)\n', 'def f():\n    from .module import value\n'):
+					with self.subTest(source=source):
+						dependency.write_text(source, encoding='utf-8')
+						with self.assertRaisesRegex(ValueError, 'Unsupported embedded import'):
+							UPGRADE.embedded_runtime()
+
 
 class ResolverTests(unittest.TestCase):
 	def setUp(self):

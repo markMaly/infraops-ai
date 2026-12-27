@@ -70,6 +70,12 @@ contents or behavior are equivalent.
 | `resolver/application/orchestration/composition.py` | `load_seam` expects to import the legacy runtime, whose standalone import currently fails on missing host globals | Connect a supported package host through existing composition boundaries after its dependencies are explicit | Architecture seam tests; no production call site for `load_seam` identified in the inspected Python sources |
 | `resolver/runtime_slices/` | V2.39 design metadata stubs, not extracted runtime implementations | Retain as documented design contracts until their consumers are migrated or the contract is retired | `runtime_decomposition.py` and V2.39 decomposition tests |
 
+The V2.32 upgrade embeds its provider configuration, transports, registry and
+cloud privacy dependencies inside the resolver block in a fixed order. The V2.35
+upgrade replaces that block with its own flattened bundle; generated runtime
+continues to derive from the shared source modules. Embedding these components
+does not establish trusted registry provenance or release authorization.
+
 Additional declared dependency exceptions, including legacy cycle and application
 to transport edges, live in `resolver/architecture/layers.py`. They need
 consumer-aware migration; the current gate deliberately does not establish that

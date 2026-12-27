@@ -37,6 +37,34 @@ class RuntimeTransportTests(unittest.TestCase):
         return io.BytesIO(json.dumps(data).encode())
     def local_choice(self,text):
         return {"choices":[{"finish_reason":"stop","message":{"content":text}}]}
+
+    def test_v232_embedded_host_has_provider_registry_and_privacy_dependencies(self):
+        import builtins
+
+        agent, _ = legacy.v230.sources_v230()
+        agent = legacy.UPGRADE.patch_agent(legacy.v231.UPGRADE.patch_agent(agent))
+        begin = '# BEGIN RESOLVER V232\n'
+        end = '# END RESOLVER V232\n'
+        block = agent.split(begin, 1)[1].split(end, 1)[0]
+        real_import = builtins.__import__
+        def isolated_import(name, globals=None, locals=None, fromlist=(), level=0):
+            if level or name == 'resolver' or name.startswith('resolver.'):
+                raise AssertionError('embedded runtime imported a package dependency')
+            return real_import(name, globals, locals, fromlist, level)
+        with patch('builtins.__import__', side_effect=isolated_import):
+            exec(compile(block, '<generated-v232>', 'exec'), self.env)
+            self.settings['ai_mode'] = 'local_only'
+            self.env['resolver_settings'] = lambda: dict(self.settings)
+            with self.assertRaises(RuntimeError):
+                self.env['resolver_ai'](self.case, 'analysis', 'private', 'session')
+            self.opener.open.assert_not_called()
+            self.env['eligible_replacement_for_inference'] = Mock(side_effect=lambda _db, _capability, backend, **kwargs: kwargs['configured'] if backend == 'local' else '')
+            self.env['eligible_model_for_inference'] = Mock(side_effect=lambda _db, model, _capability, _backend, **kwargs: model)
+            self.opener.open.return_value = self.response(self.local_choice('Generated runtime diagnostic advice.'))
+            self.assertIn('Generated runtime', self.env['resolver_ai'](self.case, 'analysis', 'private', 'session'))
+            self.assertEqual(json.loads(self.opener.open.call_args.args[0].data)['model'], 'test-model')
+            self.assertTrue(callable(self.env['cloud_diagnostic_prompt']))
+
     def test_accepted_registry_model_reaches_actual_local_request(self):
         registry = Mock(side_effect=lambda _db, _capability, backend, **kwargs: 'replacement' if backend == 'local' else kwargs['configured'])
         with patch.dict(self.env, {"eligible_replacement_for_inference": registry}):

@@ -6,6 +6,30 @@ import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+RUNTIME_DEPENDENCIES = (
+	('architecture', 'ai_providers.py'),
+	('architecture', 'provider_transports.py'),
+	('local_ai_benchmark.py',),
+	('continuous_learning.py',),
+	('model_registry.py',),
+	('cloud_prompt_privacy.py',),
+)
+
+
+def embedded_runtime():
+	blocks = []
+	for parts in RUNTIME_DEPENDENCIES:
+		path = ROOT.joinpath('resolver', *parts)
+		source = path.read_text(encoding='utf-8')
+		tree = ast.parse(source)
+		removed = {node.lineno for node in tree.body if isinstance(node, ast.ImportFrom)
+				   and (node.level or node.module == '__future__') and node.lineno == node.end_lineno}
+		if any(isinstance(node, ast.ImportFrom) and (node.level or node.module == '__future__')
+			   and node.lineno not in removed for node in ast.walk(tree)):
+			raise ValueError('Unsupported embedded import: ' + str(path))
+		blocks.append('\n'.join(line for number, line in enumerate(source.splitlines(), 1) if number not in removed))
+	blocks.append((ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8'))
+	return '\n'.join(blocks).expandtabs(4)
 
 
 def replace(source, old, new):
@@ -18,7 +42,7 @@ def patch_agent(source):
 	if source.count('"version":"2.32"') == 1:
 		start = source.index('# BEGIN RESOLVER V232\n')
 		end = source.index('# END RESOLVER V232\n', start) + len('# END RESOLVER V232\n')
-		runtime = (ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8').expandtabs(4)
+		runtime = embedded_runtime()
 		source = source[:start] + '# BEGIN RESOLVER V232\n' + runtime + '\n# END RESOLVER V232\n' + source[end:]
 		return embed_html(source)
 	source = replace(source, '"version":"2.31"', '"version":"2.32"')
@@ -29,7 +53,7 @@ def patch_agent(source):
 	source = replace(source, 'if mode==1 and step>=3 and selected_model==MODEL:',
 					 'if resolver_stage is None and mode==1 and step>=3 and selected_model==MODEL:')
 	marker = 'class Handler('
-	runtime = (ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8').expandtabs(4)
+	runtime = embedded_runtime()
 	source = replace(source, marker, '# BEGIN RESOLVER V232\n' + runtime + '\n# END RESOLVER V232\n\n' + marker)
 	source = replace(source, "        if self.path=='/budget': return self.respond(200,json.dumps(cost_overview()))",
 					 "        if self.path=='/resolver': return self.respond(200,json.dumps(resolver_config()))\n        if self.path=='/budget': return self.respond(200,json.dumps(cost_overview()))")
