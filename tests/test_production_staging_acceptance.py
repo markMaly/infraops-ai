@@ -262,6 +262,28 @@ class ProductionStagingAcceptanceTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "invalid_tip_local_bind:.*expected_object"):
                     accept._discover_tip_local_v2381_bind()
 
+    def test_candidate_build_inputs_imports_from_direct_script_execution_context(self):
+        code = (
+            "import json,sys; "
+            "sys.path=["
+            + repr(str(ROOT / "scripts"))
+            + "]+[entry for entry in sys.path if entry not in ('', "
+            + repr(str(ROOT))
+            + ")]; "
+            "import aud_r4_08_prod_staging_accept as accept; "
+            "release={'agent':b'agent','executor':b'executor',"
+            "'provenance':{'upgrade_script':'upgrades/upgrade-infraops-v2381.py'}}; "
+            "print(json.dumps(accept._candidate_build_inputs(release)))"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=ROOT / "scripts",
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('"source_tree_sha256"', result.stdout)
+
     def test_tip_local_bind_override_does_not_rewrite_authoritative(self):
         from scripts import aud_r4_08_prod_staging_accept as accept
 

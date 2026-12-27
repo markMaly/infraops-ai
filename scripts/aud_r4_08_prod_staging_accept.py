@@ -595,6 +595,9 @@ def _git_checkout_tree_sha() -> str:
 
 def _candidate_build_inputs(release: dict) -> dict[str, str]:
     """Fingerprint the exact source and inputs used by isolated candidate builds."""
+    root_string = str(ROOT)
+    if root_string not in sys.path:
+        sys.path.insert(0, root_string)
     from scripts.runtime_dependencies import MANAGED_DOCKERFILE
 
     checkout_sha = _git_checkout_sha()
