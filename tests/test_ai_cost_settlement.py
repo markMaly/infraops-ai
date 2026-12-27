@@ -35,11 +35,11 @@ def test_tariff_policy(model, rates=(1, 0.1, 2), version='openai-test-v1'):
 class AiCostSettlementTests(unittest.TestCase):
 	@classmethod
 	def setUpClass(cls):
-		from scripts.release_agent_artifact import generate_release_agent_v238
+		from scripts.release_agent_artifact import generate_release_agent_v2381
 
 		sources = {
 			'source': (ROOT / 'source' / 'app.py').read_text(encoding='utf-8'),
-			'generated': generate_release_agent_v238()['agent'],
+			'generated': generate_release_agent_v2381()['agent'],
 		}
 		cls.nodes = {}
 		for name, source in sources.items():
