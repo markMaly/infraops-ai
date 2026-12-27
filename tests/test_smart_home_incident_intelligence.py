@@ -1,4 +1,4 @@
-"""JARVIS 3.0 Phase 9 — Smart Home + Incident READY slices (hermetic).
+"""Smart home and incident intelligence tests (hermetic).
 
 Honesty: IMPLEMENTED BUT NOT VERIFIED (no live/NUC/device acceptance).
 Physical writes and smart-home actuation must remain blocked.

@@ -1,4 +1,4 @@
-"""JARVIS 3.0 Phase 10 — Premium UX honesty + hermetic ACCEPTED harness.
+"""Premium UX honesty and hermetic acceptance harness tests.
 
 Hermetic ACCEPTED ≠ Final Acceptance / production GO. Exact/physical NO-GO.
 """
@@ -726,7 +726,7 @@ class UiHonestySurfaceTests(unittest.TestCase):
     def test_flattened_runtime_repo_root_does_not_indexerror(self):
         shallow = Path("/app/runtime/app.py")
         root = resolve_premium_ux_repo_root(shallow)
-        self.assertEqual(root, Path("/app/runtime"))
+        self.assertEqual(root, shallow.resolve().parent)
         # Package layout still finds the real repo.
         packaged = resolve_premium_ux_repo_root(
             ROOT / "resolver" / "application" / "use_cases" / "premium_ux_acceptance.py"

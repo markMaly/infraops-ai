@@ -1,4 +1,4 @@
-"""JARVIS 3.0 Phase 5 — Network Intelligence hermetic tests (fail-closed)."""
+"""Network intelligence hermetic tests (fail-closed)."""
 from __future__ import annotations
 
 import os
@@ -999,6 +999,7 @@ class Phase5AuditRemediaTests(unittest.TestCase):
         ]
         self.assertEqual(len(topology_events), 1)
 
+    @unittest.skipIf(os.name == "nt", "WAN helper requires POSIX fcntl; mandatory on Linux")
     def test_independent_mutate_intercept(self):
         census = (
             "resolver.wan_controller_helper.apply",

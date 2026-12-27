@@ -62,7 +62,9 @@ directory is for isolated exercises, not production authorization.
 - Unix peer authorization depends on Linux `SO_PEERCRED`; simulated UID policy
   tests are cross-platform, but the real socket credential test requires Linux.
   The Ubuntu Resolver tests job discovers it alongside the full test suite. A
-  Windows result does not establish Linux peer-credential enforcement.
+  Windows result does not establish Linux peer-credential enforcement. The
+  network mutation-interception test also requires the POSIX `fcntl` WAN helper;
+  it is skipped on Windows and executed by the Ubuntu Resolver discovery job.
 
 Existing violations and exceptions are migration debt, not precedents for new
 code. In particular, `scripts/architecture_boundaries.py` enforces only the
