@@ -45,7 +45,7 @@ class Response:
 class ProviderUsageAccountingTests(unittest.TestCase):
 	def test_absent_and_invalid_usage_across_providers(self):
 		cases = (
-			('openai', {'output_text': 'ok'}, 'usage', 'input_tokens', 'output_tokens'),
+			('openai', {'status': 'completed', 'output_text': 'ok'}, 'usage', 'input_tokens', 'output_tokens'),
 			('anthropic', {'content': [{'type': 'text', 'text': 'ok'}]}, 'usage', 'input_tokens', 'output_tokens'),
 			('gemini', {'candidates': [{'content': {'parts': [{'text': 'ok'}]}}]}, 'usageMetadata', 'promptTokenCount', 'candidatesTokenCount'),
 			('openai_compatible', {'choices': [{'finish_reason': 'stop', 'message': {'content': 'ok'}}]}, 'usage', 'prompt_tokens', 'completion_tokens'),

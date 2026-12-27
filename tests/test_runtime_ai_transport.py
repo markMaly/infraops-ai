@@ -19,12 +19,13 @@ class RuntimeTransportTests(unittest.TestCase):
         for fn in legacy._RESERVATION_GLOBALS:
             self.env[fn.__name__]=fn
         self.env.update(cloud_diagnostic_prompt=cloud_diagnostic_prompt,adaptive_route=adaptive_route,adaptive_report_valid=adaptive_report_valid,runbook_performance=runbook_performance,KEY="fake-key",reserve_cost=Mock(return_value="reservation"),settle_cost=Mock())
+        self.env['eligible_replacement_for_inference']=Mock(side_effect=lambda _db, _capability, _backend, **kwargs: kwargs['configured'])
         self.fixture.event()
         self.case={"id":"alert-1","fingerprint":"fp-1","event":json.dumps({"labels":{"alertname":"private-label"}})}
         self.ai=self.env["resolver_ai"]
         self.settings=dict(self.env["RESOLVER_DEFAULTS"])
         self.env["resolver_settings"]=lambda:dict(self.settings)
-        env=patch.dict(os.environ,{"INFRAOPS_LOCAL_AI_URL":"http://localhost:11434/v1","INFRAOPS_LOCAL_AI_MODEL":"test-model"})
+        env=patch.dict(os.environ,{"INFRAOPS_LOCAL_AI_URL":"http://localhost:11434/v1","INFRAOPS_LOCAL_AI_MODEL":"test-model","INFRAOPS_AI_LOCAL_PROVIDER":"openai_compat","INFRAOPS_AI_CLOUD_PROVIDER":"openai","INFRAOPS_AI_CLOUD_SECRET_FILE":"","OPENAI_API_KEY":"test-openai-key"})
         env.start()
         self.addCleanup(env.stop)
         p=patch("urllib.request.build_opener")
@@ -35,16 +36,15 @@ class RuntimeTransportTests(unittest.TestCase):
     def local_choice(self,text):
         return {"choices":[{"finish_reason":"stop","message":{"content":text}}]}
     def test_accepted_registry_model_reaches_actual_local_request(self):
-        digest="a" * 64
-        with patch.dict(self.env, {
-            "select_model_for_capability": lambda _db, _capability: {"model": "replacement"},
-            "model_registry_selection_allowed": lambda _db, model: model == "replacement",
-        }):
+        registry = Mock(side_effect=lambda _db, _capability, backend, **kwargs: 'replacement' if backend == 'local' else kwargs['configured'])
+        with patch.dict(self.env, {"eligible_replacement_for_inference": registry}):
             self.settings["ai_mode"]="local_only"
             self.opener.open.return_value=self.response(self.local_choice("Registry-selected local evidence."))
             self.ai(self.case,"analysis","private","session")
             payload=json.loads(self.opener.open.call_args.args[0].data)
             self.assertEqual(payload["model"],"replacement")
+            self.assertEqual(registry.call_args_list[0].kwargs['provider'], 'openai_compat')
+            self.assertEqual(registry.call_args_list[0].kwargs['endpoint'], 'http://localhost:11434/v1')
 
     def test_local_only_no_cloud_or_budget(self):
         self.settings["ai_mode"]="local_only"
@@ -75,7 +75,7 @@ class RuntimeTransportTests(unittest.TestCase):
 
     def test_cloud_payload_excludes_private_data(self):
         self.settings["ai_mode"]="cloud_first"
-        self.opener.open.return_value=self.response({"status":"completed","output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"Cloud advice requires local verification."}]}]})
+        self.opener.open.return_value=self.response({"status":"completed","usage":{"input_tokens":2,"output_tokens":3},"output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"Cloud advice requires local verification."}]}]})
         self.ai(self.case,"analysis","private topology","session",[{"description":"private jira"}])
         req=self.opener.open.call_args.args[0]
         payload=json.loads(req.data)
@@ -185,7 +185,7 @@ class RuntimeTransportTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self.ai(self.case,"verification","private","session")
         self.assertEqual(self.env["reserve_cost"].call_count,2)
-        self.assertEqual(self.env["settle_cost"].call_count,2)
+        self.env["settle_cost"].assert_not_called()
 
 
     def test_truncated_local_response_falls_back(self):
@@ -211,7 +211,8 @@ class RuntimeTransportTests(unittest.TestCase):
                 self.opener.open.return_value=self.response(response)
                 with self.assertRaises(RuntimeError):
                     self.ai(self.case,"verification","private","session")
-        self.assertEqual(self.env["settle_cost"].call_count,3)
+        self.assertEqual(self.env["reserve_cost"].call_count,3)
+        self.env["settle_cost"].assert_not_called()
 
 
     def test_failed_local_model_does_not_block_replacement_model(self):

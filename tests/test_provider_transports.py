@@ -36,7 +36,7 @@ class ProviderTransportTests(unittest.TestCase):
 		return getattr(self.transport, method)(config, "diagnose")
 
 	def test_openai_and_openai_compatible(self):
-		result = self.call({"id": "r1", "model": "model-x", "output_text": "ok", "usage": {"input_tokens": 2, "output_tokens": 3}}, "openai")
+		result = self.call({"id": "r1", "model": "model-x", "status": "completed", "output_text": "ok", "usage": {"input_tokens": 2, "output_tokens": 3}}, "openai")
 		self.assertEqual((result.text, result.input_tokens, result.output_tokens), ("ok", 2, 3))
 		result = self.call({"id": "c1", "model": "model-x", "choices": [{"finish_reason": "stop", "message": {"content": "ok"}}], "usage": {"prompt_tokens": 2, "completion_tokens": 3}}, "openai_compatible")
 		self.assertEqual(result.text, "ok")
@@ -64,6 +64,22 @@ class ProviderTransportTests(unittest.TestCase):
 					self.opener.open.return_value = Response({'choices': choice})
 					with self.assertRaises(ProviderTransportError):
 						self.transport.openai_compatible(provider, ProviderTransportConfig('model-x'), 'diagnose')
+
+	def test_openai_rejects_incomplete_refused_and_malformed_output(self):
+		message = {'type': 'message', 'status': 'completed', 'content': [{'type': 'output_text', 'text': 'advice'}]}
+		responses = [
+			{'status': 'incomplete', 'output': [message]},
+			{'status': 'completed', 'output': [{**message, 'status': 'incomplete'}]},
+			{'status': 'completed', 'output': [{**message, 'content': message['content'] + [{'type': 'refusal', 'refusal': 'no'}]}]},
+			{'status': 'completed', 'output_text': 'advice', 'output': [{'type': 'function_call'}]},
+			{'status': 'completed', 'output': [{**message, 'content': [{'type': 'output_text', 'text': 42}]}]},
+			{'status': 'completed', 'output': []},
+		]
+		for response in responses:
+			with self.subTest(response=response), self.assertRaises(ProviderTransportError):
+				self.call(response, 'openai')
+		result = self.call({'status': 'completed', 'output': [{'type': 'reasoning'}, message]}, 'openai')
+		self.assertEqual(result.text, 'advice')
 
 	def test_anthropic_gemini_and_ollama(self):
 		result = self.call({"id": "m1", "model": "model-x", "content": [{"type": "text", "text": "ok"}], "usage": {"input_tokens": 2, "output_tokens": 3}}, "anthropic")

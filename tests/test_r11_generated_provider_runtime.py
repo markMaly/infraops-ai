@@ -72,6 +72,14 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 			transport.openai_compatible('openai_compat', provider_transports.ProviderTransportConfig('local-model'), 'untrusted')
 		response.read.return_value = b'{"choices":[{"finish_reason":"stop","message":{"content":"ok"}}]}'
 		self.assertEqual(transport.openai_compatible('openai_compat', provider_transports.ProviderTransportConfig('local-model'), 'untrusted').text, 'ok')
+		parsers = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_parse_openai']
+		self.assertTrue(parsers)
+		exec(compile(ast.Module(body=[parsers[-1]], type_ignores=[]), '<generated-openai-parser>', 'exec'), transport_globals)
+		response.read.return_value = b'{"status":"incomplete","output_text":"partial"}'
+		with self.assertRaises(provider_transports.ProviderTransportError):
+			transport.openai(provider_transports.ProviderTransportConfig('cloud-model', api_key='test'), 'prompt')
+		response.read.return_value = b'{"status":"completed","output_text":"ok"}'
+		self.assertEqual(transport.openai(provider_transports.ProviderTransportConfig('cloud-model', api_key='test'), 'prompt').text, 'ok')
 		from resolver.architecture import ai_providers
 		resolvers = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'resolve_provider_config']
 		self.assertTrue(resolvers)

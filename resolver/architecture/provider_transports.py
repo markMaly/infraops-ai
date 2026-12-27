@@ -176,11 +176,27 @@ def _parse_chat_completion(data: dict[str, Any], provider: str) -> ProviderRespo
 
 
 def _parse_openai(data: dict[str, Any]) -> ProviderResponse:
+	if data.get("status") != "completed":
+		raise ProviderTransportError("openai", {"kind": "incomplete_provider_response", "retryable": False})
 	text = data.get("output_text")
-	if not isinstance(text, str):
-		output = data.get("output") if isinstance(data.get("output"), list) else []
-		text = "".join(str(part.get("text", "")) for item in output if isinstance(item, dict) for part in (item.get("content") or []) if isinstance(part, dict))
-	if not text:
+	if "output" in data:
+		output = data["output"]
+		if not isinstance(output, list):
+			raise ProviderTransportError("openai", {"kind": "invalid_provider_response", "retryable": False})
+		parts = []
+		for item in output:
+			if not isinstance(item, dict):
+				raise ProviderTransportError("openai", {"kind": "invalid_provider_response", "retryable": False})
+			if item.get("type") == "reasoning":
+				continue
+			if item.get("type") != "message" or item.get("status") != "completed" or not isinstance(item.get("content"), list):
+				raise ProviderTransportError("openai", {"kind": "incomplete_provider_response", "retryable": False})
+			for part in item["content"]:
+				if not isinstance(part, dict) or part.get("type") != "output_text" or not isinstance(part.get("text"), str):
+					raise ProviderTransportError("openai", {"kind": "invalid_provider_response", "retryable": False})
+				parts.append(part["text"])
+		text = "".join(parts)
+	if not isinstance(text, str) or not text.strip():
 		raise ProviderTransportError("openai", {"kind": "response_text_unavailable", "retryable": False})
 	input_tokens, output_tokens = _transport_usage("openai", data.get("usage"), "input_tokens", "output_tokens", provided="usage" in data)
 	return ProviderResponse(text, input_tokens, output_tokens, str(data.get("model") or ""), str(data.get("id") or ""))
