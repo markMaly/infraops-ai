@@ -26,6 +26,10 @@ class RuntimePorts:
     event_bus_factory: Callable[[str | Path], Any] | None = None
     disaster_recovery_store_factory: Callable[[str | Path], Any] | None = None
     allow_physical_writes: bool = False
+    provider_config: Callable[..., Any] | None = None
+    provider_transport: Callable[..., Any] | None = None
+    provider_transport_config: Callable[..., Any] | None = None
+    provider_transport_error: type[Exception] | None = None
 
 
 def build_runtime_ports(
@@ -34,6 +38,10 @@ def build_runtime_ports(
     event_store_factory: Callable[[str | Path], Any] | None = None,
     event_bus_factory: Callable[[str | Path], Any] | None = None,
     disaster_recovery_store_factory: Callable[[str | Path], Any] | None = None,
+    provider_config: Callable[..., Any] | None = None,
+    provider_transport: Callable[..., Any] | None = None,
+    provider_transport_config: Callable[..., Any] | None = None,
+    provider_transport_error: type[Exception] | None = None,
 ) -> RuntimePorts:
     """Composition root. Physical writes stay denied unless explicitly staged."""
     if allow_physical_writes:
@@ -45,6 +53,10 @@ def build_runtime_ports(
         event_bus_factory=event_bus_factory,
         disaster_recovery_store_factory=disaster_recovery_store_factory,
         allow_physical_writes=False,
+        provider_config=provider_config,
+        provider_transport=provider_transport,
+        provider_transport_config=provider_transport_config,
+        provider_transport_error=provider_transport_error,
     )
 
 

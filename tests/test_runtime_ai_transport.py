@@ -106,6 +106,21 @@ class RuntimeTransportTests(unittest.TestCase):
             self.assertNotIn(secret,str(payload))
         self.env["reserve_cost"].assert_called_once()
         self.env["settle_cost"].assert_called_once()
+
+    def test_bootstrap_provider_ports_drive_cloud_transport(self):
+        from resolver.bootstrap.phase2_wiring import wire_phase2_runtime_ports
+
+        ports = wire_phase2_runtime_ports()
+        for name in ('resolve_provider_config', 'HttpProviderTransport', 'ProviderTransportConfig', 'ProviderTransportError'):
+            self.env.pop(name)
+        self.settings['ai_mode'] = 'cloud_only'
+        self.opener.open.return_value = self.response({"status":"completed","usage":{"input_tokens":2,"output_tokens":3},"output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"Cloud advice requires local verification."}]}]})
+        report = self.ai(self.case, 'analysis', 'private topology', 'session', runtime_ports=ports)
+        self.assertIn('Cloud advice', report)
+        self.opener.open.assert_called_once()
+        self.env['reserve_cost'].assert_called_once()
+        self.env['settle_cost'].assert_called_once()
+
     def test_local_failure_fallback_and_circuit(self):
         self.settings["ai_mode"]="local_first"
         self.opener.open.side_effect=[TimeoutError(),self.response({"status":"completed","output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"Cloud advice after fallback."}]}]})]

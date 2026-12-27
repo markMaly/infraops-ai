@@ -76,6 +76,10 @@ class ResolverTests(unittest.TestCase):
 					'INBOX': self.inbox, 'uuid': uuid, 'hashlib': hashlib,
 					'device_rpc': self.rpc, 'chat': self.ai, 'alloy_prom_sample': self.sample,
 					'incidents_list': lambda: []}
+		from resolver.architecture.ai_providers import resolve_provider_config
+		from resolver.architecture.provider_transports import HttpProviderTransport, ProviderTransportConfig, ProviderTransportError
+		self.env.update(resolve_provider_config=resolve_provider_config, HttpProviderTransport=HttpProviderTransport,
+					ProviderTransportConfig=ProviderTransportConfig, ProviderTransportError=ProviderTransportError)
 		exec(compile((ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8'), str(ROOT / 'resolver' / 'runtime.py'), 'exec'), self.env)
 		# Fail-closed reservation requires orchestration doubles in fixtures that
 		# exec runtime.py without the flattened agent module bundle.
@@ -219,6 +223,15 @@ class ResolverTests(unittest.TestCase):
 		self.assertEqual(self.case()['phase'], 'resolving')
 		self.assertEqual(self.ai.call_args.kwargs['resolver_stage'], 'resolution')
 		self.assertTrue(all(call.kwargs['incident'] for call in self.ai.call_args_list))
+
+	def test_tick_passes_bootstrap_ports_to_inference(self):
+		from resolver.bootstrap.phase2_wiring import wire_phase2_runtime_ports
+
+		ports = wire_phase2_runtime_ports()
+		self.event()
+		self.env['resolver_tick'](runtime_ports=ports)
+		self.assertEqual(self.case()['phase'], 'planning')
+		self.assertIs(self.env['resolver_ai'].call_args.kwargs['runtime_ports'], ports)
 
 	def test_dedup_and_fingerprint_resolved_alias(self):
 		self.event(received=time.time() - 3)

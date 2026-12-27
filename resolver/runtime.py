@@ -552,7 +552,7 @@ import threading as resolver_threading
 RESOLVER_BACKEND_FAILURES = {}
 RESOLVER_BACKEND_LOCK = resolver_threading.Lock()
 
-def resolver_ai(case, stage, prompt, session, jira_references=None):
+def resolver_ai(case, stage, prompt, session, jira_references=None, *, runtime_ports=None):
 	# Model output is advice only. It never selects an executable command or authorizes closure.
 	import os
 	import urllib.request
@@ -563,10 +563,18 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 	configured_model = settings.get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL', '')
 	configured_cloud_model = settings[stage+'_model']
 	capability = {'analysis': 'diagnosis', 'resolution': 'planning', 'verification': 'verification'}.get(stage, 'diagnosis')
-	_resolve_provider = globals().get('resolve_provider_config')
-	if not callable(_resolve_provider):
-		import importlib
-		_resolve_provider = importlib.import_module('resolver.architecture.ai_providers').resolve_provider_config
+	if runtime_ports is None:
+		_resolve_provider = globals().get('resolve_provider_config')
+		HttpProviderTransport = globals().get('HttpProviderTransport')
+		ProviderTransportConfig = globals().get('ProviderTransportConfig')
+		ProviderTransportError = globals().get('ProviderTransportError')
+	else:
+		_resolve_provider = runtime_ports.provider_config
+		HttpProviderTransport = runtime_ports.provider_transport
+		ProviderTransportConfig = runtime_ports.provider_transport_config
+		ProviderTransportError = runtime_ports.provider_transport_error
+	if not all(callable(value) for value in (_resolve_provider, HttpProviderTransport, ProviderTransportConfig)) or not isinstance(ProviderTransportError, type) or not issubclass(ProviderTransportError, Exception):
+		raise RuntimeError('AI provider runtime ports unavailable')
 	local_config = _resolve_provider('local', kind=os.environ.get('INFRAOPS_AI_LOCAL_PROVIDER'), model=configured_model, endpoint=endpoint)
 	cloud_config = _resolve_provider('cloud', kind=os.environ.get('INFRAOPS_AI_CLOUD_PROVIDER'), model=configured_cloud_model, endpoint=os.environ.get('INFRAOPS_AI_CLOUD_URL'))
 	local_kind = local_config.provider
@@ -575,15 +583,6 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 	cloud_model = ''
 	cloud_attempt_lock = resolver_threading.Lock()
 	cloud_attempted = False
-	HttpProviderTransport=globals().get('HttpProviderTransport')
-	ProviderTransportConfig=globals().get('ProviderTransportConfig')
-	ProviderTransportError=globals().get('ProviderTransportError')
-	if not all((HttpProviderTransport, ProviderTransportConfig, ProviderTransportError)):
-		import importlib
-		transport_module=importlib.import_module('resolver.architecture.provider_transports')
-		HttpProviderTransport=transport_module.HttpProviderTransport
-		ProviderTransportConfig=transport_module.ProviderTransportConfig
-		ProviderTransportError=transport_module.ProviderTransportError
 	eligibility_fn = None
 	try:
 		replacement_fn = globals().get('eligible_replacement_for_inference')
@@ -3223,7 +3222,7 @@ def resolver_forward_reconciliation_tick():
 		print('Forward reconciliation unavailable; quarantine retained',flush=True)
 
 
-def resolver_tick():
+def resolver_tick(*, runtime_ports=None):
 	resolver_forward_reconciliation_tick()
 	resolver_executor_ack_tick()
 	resolver_multi_audit_tick()
@@ -3532,7 +3531,10 @@ def resolver_tick():
 			# An unavailable knowledge store does not authorize or block existing checks.
 			pass
 		try:
-			report = resolver_ai(c, stage, prompt, c['session'], jira_references=jira_references)
+			if runtime_ports is None:
+				report = resolver_ai(c, stage, prompt, c['session'], jira_references=jira_references)
+			else:
+				report = resolver_ai(c, stage, prompt, c['session'], jira_references=jira_references, runtime_ports=runtime_ports)
 			if report.startswith('Diagnostika nedokončená:'):
 				raise RuntimeError('AI stage incomplete; inspect conversation evidence')
 			with resolver_database.connect(DB) as db:

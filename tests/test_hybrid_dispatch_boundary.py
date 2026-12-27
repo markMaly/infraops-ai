@@ -31,7 +31,7 @@ class HybridDispatchBoundaryTests(unittest.TestCase):
 			tree = ast.parse(source)
 			cls.functions[name] = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'resolver_ai'][-1]
 
-	def runtime(self, name, hybrid, response=None, eligibility=None):
+	def runtime(self, name, hybrid, response=None, eligibility=None, use_ports=False):
 		transport = SimpleNamespace(openai=Mock(return_value=response or ProviderResponse('valid diagnostic report', 2, 3)))
 		reserve = Mock(return_value='reservation')
 		settle = Mock()
@@ -62,11 +62,42 @@ class HybridDispatchBoundaryTests(unittest.TestCase):
 			'hybrid_advisory_execute': hybrid,
 		}
 		exec(compile(ast.Module(body=[self.functions[name]], type_ignores=[]), '<resolver-ai>', 'exec'), env)
+		ports = None
+		if use_ports:
+			from resolver.application.orchestration.composition import build_runtime_ports
+			ports = build_runtime_ports(provider_config=env.pop('resolve_provider_config'),
+				provider_transport=env.pop('HttpProviderTransport'),
+				provider_transport_config=env.pop('ProviderTransportConfig'),
+				provider_transport_error=env.pop('ProviderTransportError'))
+			if use_ports == 'partial':
+				ports.provider_transport = None
+			elif use_ports == 'missing':
+				ports = build_runtime_ports()
 		case = {'id': 'case', 'fingerprint': 'fingerprint', 'event': '{}'}
 		def invoke():
 			with patch.dict('os.environ', {}, clear=True):
-				return env['resolver_ai'](case, 'analysis', 'private evidence', 'session')
+				return env['resolver_ai'](case, 'analysis', 'private evidence', 'session', runtime_ports=ports)
 		return invoke, transport, reserve, settle
+
+	def test_explicit_provider_ports_work_for_package_and_flattened_runtime(self):
+		for name in self.functions:
+			with self.subTest(runtime=name):
+				hybrid = lambda **_: SimpleNamespace(ok=False, reason='hybrid_engine_unavailable', error_type='EngineUnavailable')
+				invoke, transport, reserve, settle = self.runtime(name, hybrid, use_ports=True)
+				self.assertEqual(invoke(), 'valid diagnostic report')
+				transport.openai.assert_called_once()
+				reserve.assert_called_once()
+				settle.assert_called_once()
+
+	def test_incomplete_provider_ports_fail_before_dispatch(self):
+		for name in self.functions:
+			for ports in ('missing', 'partial'):
+				with self.subTest(runtime=name, ports=ports):
+					invoke, transport, reserve, _ = self.runtime(name, Mock(), use_ports=ports)
+					with self.assertRaisesRegex(RuntimeError, 'AI provider runtime ports unavailable'):
+						invoke()
+					transport.openai.assert_not_called()
+					reserve.assert_not_called()
 
 	def test_hybrid_rejection_and_exceptions_cannot_bypass_policy(self):
 		def fail(**_):

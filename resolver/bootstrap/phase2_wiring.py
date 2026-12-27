@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from resolver.application.orchestration.composition import RuntimePorts, build_runtime_ports
+from resolver.architecture.ai_providers import resolve_provider_config
+from resolver.architecture.provider_transports import HttpProviderTransport, ProviderTransportConfig, ProviderTransportError
 from resolver.application.orchestration.event_bus_runtime import run_event_bus_tick
 from resolver.application.use_cases.event_bus_domain_consumers import (
     make_execution_projection_consumer,
@@ -176,6 +178,10 @@ def wire_phase2_runtime_ports() -> RuntimePorts:
         event_store_factory=event_store_factory,
         event_bus_factory=event_bus_factory,
         disaster_recovery_store_factory=disaster_recovery_store_factory,
+        provider_config=resolve_provider_config,
+        provider_transport=HttpProviderTransport,
+        provider_transport_config=ProviderTransportConfig,
+        provider_transport_error=ProviderTransportError,
     )
 
 
