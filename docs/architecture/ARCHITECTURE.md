@@ -132,9 +132,11 @@ Enforced by `architecture/production_freeze.py` and CI `scripts/architecture_bou
 Provider discovery reports a complete model snapshot for each provider it
 returns. Refresh replaces that provider's earlier model observations atomically;
 a duplicate provider or an observation no newer than the stored one fails.
-A provider omitted from the result is not automatically removed. Discovery is
-not independent proof of an artifact digest or provider deployment identity;
-trusted verification and provider-bound acceptance remain release blockers.
+A provider omitted from the result is not automatically removed. Both model
+selection checks require a fresh provider observation and matching fresh model
+observation, including when provider filters are omitted. Discovery is not
+independent proof of an artifact digest or provider deployment identity; trusted
+verification and provider-bound acceptance remain release blockers.
 Operator model promotion and rollback requests require a server-side Ollama
 identity lookup against `INFRAOPS_OLLAMA_IDENTITY_ORIGIN`, regardless of managed
 mode. The configured local provider must be Ollama and its explicitly configured

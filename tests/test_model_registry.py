@@ -370,8 +370,10 @@ class ModelRegistryTests(unittest.TestCase):
         tree=ast.parse(generate_release_agent_v238()["agent"])
         functions=[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=="eligible_model_for_inference"]
         self.assertTrue(functions)
-        namespace={"sqlite3":sqlite3,"closing":closing,"time":time,"MODEL_CAPABILITIES":model_registry.MODEL_CAPABILITIES,"model_registry_schema":model_registry.model_registry_schema}
-        exec(compile(ast.Module(body=[functions[-1]],type_ignores=[]),"<generated-registry>","exec"),namespace)
+        helper=[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=="_model_registry_eligible"][-1]
+        selection=[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=="model_registry_selection_allowed"][-1]
+        namespace=dict(vars(model_registry))
+        exec(compile(ast.Module(body=[helper,functions[-1],selection],type_ignores=[]),"<generated-registry>","exec"),namespace)
         generated_check=namespace["eligible_model_for_inference"]
 
         register_local_model(self.db,"candidate",self.digest,capabilities=["diagnosis"])
@@ -383,8 +385,18 @@ class ModelRegistryTests(unittest.TestCase):
             db.execute("INSERT INTO ai_model_acceptance VALUES (?,?,?,?)",("candidate",self.digest,"b"*64,now))
         def check(fn):
             return fn(self.db,"candidate","diagnosis","local",provider="ollama",endpoint="https://ai.example",now=now)
+        def selection_allowed(fn, **kwargs):
+            with closing(sqlite3.connect(self.db)) as db:
+                return fn(db,"candidate",now=now,**kwargs)
+        selectors=(model_registry.model_registry_selection_allowed,namespace["model_registry_selection_allowed"])
         for fn in (eligible_model_for_inference,generated_check):
             self.assertEqual(check(fn),"candidate")
+        for fn in selectors:
+            self.assertTrue(selection_allowed(fn,capability="diagnosis",backend="local",provider="ollama",endpoint="https://ai.example"))
+            self.assertTrue(selection_allowed(fn))
+            self.assertFalse(selection_allowed(fn,backend="cloud"))
+            self.assertFalse(selection_allowed(fn,provider="vllm"))
+            self.assertFalse(selection_allowed(fn,endpoint="https://other.example"))
         for field,value in (("discovered",now-8*86400),("discovered",now+1),("observed",now-8*86400),("observed",now+1)):
             with self.subTest(field=field,value=value):
                 table="ai_model_provider_evidence" if field=="discovered" else "ai_provider_registry"
@@ -392,9 +404,17 @@ class ModelRegistryTests(unittest.TestCase):
                     db.execute(f"UPDATE {table} SET {field}=?",(value,))
                 for fn in (eligible_model_for_inference,generated_check):
                     self.assertIsNone(check(fn))
+                for fn in selectors:
+                    self.assertFalse(selection_allowed(fn))
+                    self.assertFalse(selection_allowed(fn,backend="local"))
                 self.assertIsNone(eligible_replacement_for_inference(self.db,"diagnosis","local",provider="ollama",endpoint="https://ai.example",now=now))
                 with closing(sqlite3.connect(self.db)) as db, db:
                     db.execute(f"UPDATE {table} SET {field}=?",(now,))
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("DELETE FROM ai_model_provider_evidence")
+        for fn in selectors:
+            self.assertFalse(selection_allowed(fn))
+            self.assertFalse(selection_allowed(fn,backend="local"))
 
     def test_inference_eligibility_rejects_retired_stale_missing_acceptance_and_invalid_digest(self):
         from resolver.architecture.ai_providers import CallableProviderDiscoveryAdapter

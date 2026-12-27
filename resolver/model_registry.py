@@ -147,32 +147,38 @@ def select_model_for_capability(database, capability, *, backend=None, provider=
     return {"model": None,"capability": capability,"fallback": "deterministic","authority":"none"}
 
 
+def _model_registry_eligible(db, model, *, capability, backend, provider, endpoint, observed, max_age):
+    if not valid_model_name(model) or (capability is not None and capability not in MODEL_CAPABILITIES) or (backend is not None and backend not in ("local", "cloud")):
+        return False
+    model_registry_schema(db)
+    query = """SELECT 1
+        FROM ai_model_registry AS r
+        JOIN ai_model_acceptance AS a ON a.model=r.model AND a.artifact_sha256=r.artifact_sha256
+        JOIN ai_model_capabilities AS c ON c.model=r.model
+        JOIN ai_provider_registry AS p
+        JOIN ai_model_provider_evidence AS e ON e.model=r.model AND e.artifact_sha256=r.artifact_sha256 AND e.provider=p.provider AND e.provider_kind=p.kind AND e.endpoint=p.endpoint
+        WHERE r.model=? AND r.state IN ('validated','active') AND p.state='active'
+          AND a.accepted BETWEEN r.registered AND ? AND a.accepted>=?
+          AND p.observed BETWEEN ? AND ? AND e.discovered BETWEEN ? AND ?"""
+    oldest = observed - max_age
+    args = [model, observed, oldest, oldest, observed, oldest, observed]
+    for value, clause in ((capability, " AND c.capability=?"), (backend, " AND p.backend=?"),
+                          (provider, " AND p.kind=?"), (endpoint, " AND p.endpoint=?")):
+        if value is not None:
+            query += clause
+            args.append(value)
+    return db.execute(query, args).fetchone() is not None
+
+
 def eligible_model_for_inference(database, model, capability, backend, *, provider=None, endpoint=None, now=None):
     """Return a model only when acceptance and exact provider evidence are fresh."""
     if capability not in MODEL_CAPABILITIES or backend not in ("local", "cloud"):
         return None
     observed = time.time() if now is None else float(now)
     with closing(sqlite3.connect(database)) as db:
-        model_registry_schema(db)
-        query = """SELECT r.model
-            FROM ai_model_registry AS r
-            JOIN ai_model_acceptance AS a ON a.model=r.model AND a.artifact_sha256=r.artifact_sha256
-            JOIN ai_model_capabilities AS c ON c.model=r.model AND c.capability=?
-            JOIN ai_provider_registry AS p ON p.backend=?
-            JOIN ai_model_provider_evidence AS e ON e.model=r.model AND e.artifact_sha256=r.artifact_sha256 AND e.provider=p.provider AND e.provider_kind=p.kind AND e.endpoint=p.endpoint
-            WHERE r.model=? AND r.state IN ('validated','active') AND p.state='active'
-              AND a.accepted BETWEEN r.registered AND ? AND a.accepted>=?
-              AND p.observed BETWEEN ? AND ? AND e.discovered BETWEEN ? AND ?"""
-        oldest = observed - 7 * 86400
-        args = [capability, backend, model, observed, oldest, oldest, observed, oldest, observed]
-        if provider is not None:
-            query += " AND p.kind=?"
-            args.append(provider)
-        if endpoint is not None:
-            query += " AND p.endpoint=?"
-            args.append(endpoint)
-        row = db.execute(query, args).fetchone()
-    return model if row else None
+        eligible = _model_registry_eligible(db, model, capability=capability, backend=backend,
+                                            provider=provider, endpoint=endpoint, observed=observed, max_age=7*86400)
+    return model if eligible else None
 
 
 def eligible_replacement_for_inference(database, capability, backend, *, configured=None, provider=None, endpoint=None, now=None):
@@ -328,35 +334,9 @@ def model_registry_request(database,body):
 
 def model_registry_selection_allowed(db,model,*,capability=None,backend=None,provider=None,endpoint=None,now=None,max_age=7*86400):
     """Allow inference only for fresh evidence bound to one provider authority."""
-    model_registry_schema(db)
-    if not valid_model_name(model):
-        return False
     observed=time.time() if now is None else float(now)
-    query="""SELECT r.artifact_sha256,r.registered,r.state,a.accepted,p.backend,p.state,p.observed
-        FROM ai_model_registry AS r
-        JOIN ai_model_acceptance AS a ON a.model=r.model AND a.artifact_sha256=r.artifact_sha256
-        LEFT JOIN ai_model_capabilities AS c ON c.model=r.model
-        LEFT JOIN ai_provider_registry AS p ON p.backend=? AND p.state='active'
-        LEFT JOIN ai_model_provider_evidence AS e ON e.model=r.model AND e.artifact_sha256=r.artifact_sha256 AND e.provider=p.provider AND e.provider_kind=p.kind AND e.endpoint=p.endpoint
-        WHERE r.model=? AND r.state IN ('validated','active')
-          AND a.accepted BETWEEN r.registered AND ?
-          AND a.accepted >= ?"""
-    args=[backend,model,observed,observed-max_age]
-    if capability:
-        query += " AND c.capability=?"
-        args.append(capability)
-    if provider is not None:
-        query += " AND p.kind=?"
-        args.append(provider)
-    if endpoint is not None:
-        query += " AND p.endpoint=? AND e.model IS NOT NULL"
-        args.append(endpoint)
-    row=db.execute(query,args).fetchone()
-    if not row:
-        return False
-    if backend:
-        return row[4]==backend and row[5]=='active' and row[6] is not None and float(row[6]) >= observed-max_age
-    return True
+    return _model_registry_eligible(db,model,capability=capability,backend=backend,provider=provider,
+                                    endpoint=endpoint,observed=observed,max_age=max_age)
 
 
 def local_model_artifact_digest(endpoint,model,opener=None):
