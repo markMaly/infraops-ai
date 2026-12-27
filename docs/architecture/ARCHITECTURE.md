@@ -171,45 +171,44 @@ Enforced by `architecture/production_freeze.py` and CI `scripts/architecture_bou
 `architecture/ai_providers.py` defines local/cloud/null providers. Recommendations always require deterministic safety validation. Synthetic evidence cannot be treated as production.
 
 Provider discovery reports a complete model snapshot for each provider it
-returns. Refresh replaces that provider's earlier model observations atomically;
-a duplicate provider, non-finite or negative observation time, or an observation
-no newer than the stored one fails. A transactional append-only history records
-provider-scoped model-name claims from new observations; it does not backfill old
-snapshots or verify artifact identity.
-Discovery no longer writes or deletes the legacy model provider evidence table;
-existing rows and model-wide acceptance remain available for audit but are not
-trusted for inference. Each subsequent promotion or rollback records its acceptance
-and preserves any overwritten legacy acceptance transactionally in an audit history;
-only the last surviving pre-migration snapshot can be preserved, not earlier lost
-versions. A provider omitted from the result is not automatically removed. All
-registry-based AI inference selection currently fails closed, for
-both local and cloud models, including previously accepted models. Operator model
-promotion reports `inference_eligible: false` and does not authorize inference.
-Re-enabling requires a trusted immutable
-deployment identity, verified artifact or cloud identity evidence, and benchmark
-acceptance bound to that deployment; name, kind and endpoint alone are insufficient.
-New synthetic benchmarks record a SHA-256 claim of the exact requested endpoint and
-explicitly mark endpoint identity as unverified. This claim is not proof of the
-network peer, deployment, model artifact, or benchmark execution by an injected
-reader, and must not be used to authorize inference. Historical benchmark rows
-lack this claim; no verified identity is inferred for them.
-Package and generated readiness report `deployment_bound_model_acceptance_unavailable`
-and do not claim cloud-only AI is ready merely because a credential exists.
-Production profile verification fails on this blocker; observing a container's
-secret can satisfy only the secret-presence check, not inference acceptance.
-Transport responses preserve a provider-reported model or Gemini `modelVersion`
-as an untrusted claim; an omitted claim remains unknown rather than being copied
-from the request. Registry selectors distinguish the stable `provider_id` from
-`provider_kind`, endpoint identity and model identity. Inference remains fail-closed
-until verified acceptance binds the model artifact to the exact deployment.
-Operator model promotion and rollback requests require a server-side Ollama
-identity lookup against `INFRAOPS_OLLAMA_IDENTITY_ORIGIN`, regardless of managed
-mode. The configured local provider must be Ollama and its explicitly configured
-`INFRAOPS_LOCAL_AI_URL` must match the HTTPS identity origin (apart from a trailing
-slash); missing or mismatched configuration fails closed. The inventory lookup
-requires a successful HTTP response and rejects duplicate JSON keys; an injected
-opener must not follow redirects. Matching an origin does not prove an immutable
-deployment identity or bind acceptance to that deployment.
+returns. Refresh replaces that provider's earlier observation atomically; a
+duplicate provider, invalid observation time, or observation no newer than the
+stored one fails. Its append-only history records provider-scoped model-name
+claims and explicit deployment IDs. Discovery metadata and legacy model-provider
+evidence are claims only: they are preserved for audit and never establish model
+artifact identity or inference authority. Legacy model-wide acceptance is likewise
+not migrated into trusted deployment acceptance.
+
+Verified inference acceptance is currently supported only for configured local
+Ollama deployments. Promotion and rollback require separate non-empty stable
+`provider_id` and `deployment_id` values, an exact active local provider-registry
+observation, an exact configured endpoint matching the HTTPS identity origin, and
+a successful server-side Ollama manifest lookup whose digest matches the immutable
+registered artifact digest. A fresh benchmark is also required. Settings, legacy
+acceptance audit records, deployment-bound acceptance and append-only acceptance
+history are committed in one transaction after the network verification completes;
+no database transaction is held across HTTP. Eligibility rechecks model state,
+artifact digest, provider ID and kind, backend, endpoint, deployment ID, and fresh
+acceptance/observation timestamps. Changing any identity dimension prevents reuse.
+The generated release runtime is flattened from the same resolver module and has
+package/generated regression coverage for migration and acceptance.
+
+Other local provider kinds and all cloud providers remain fail-closed for registry
+inference. Cloud identity evidence is not assigned a fabricated artifact digest;
+cloud paid inference remains blocked until provider response identity and verified
+provider-specific tariffs are available. An OpenAI credential or a model-name
+claim does not make cloud-only AI ready. Production readiness must report these
+provider limitations rather than infer deployment acceptance from a tag.
+
+New synthetic benchmarks explicitly mark endpoint identity as unverified; they
+cannot prove the network peer, deployment, artifact, or benchmark execution by an
+injected reader. Historical benchmark rows do not gain verified identity through
+migration. Transport responses preserve a provider-reported model or Gemini
+`modelVersion` as an untrusted claim; an omitted claim remains unknown rather than
+being copied from the request. Registry identity keeps `provider_id`,
+`provider_kind`, endpoint, deployment ID, model identity, and artifact identity
+separate. The Ollama manifest request is performed before the acceptance
+transaction, and duplicate JSON keys or failed responses are rejected.
 
 Local inference defaults to loopback destinations only. Non-loopback private
 inference servers require `INFRAOPS_AI_LOCAL_TRUSTED_ENDPOINTS` as a JSON object

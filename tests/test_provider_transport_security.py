@@ -118,6 +118,59 @@ class ProviderTransportSecurityTests(unittest.TestCase):
 				self.assertEqual(result.text, 'ok')
 				self.opener.open.assert_called_once()
 
+	def test_verified_artifact_lookup_requires_authorized_pinned_endpoint(self):
+		endpoint = 'https://ollama.internal:11434'
+		digest = 'a' * 64
+		address = '10.20.0.8'
+		resolver = lambda host, port, type: [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', (address, port))]
+		self.opener.open.return_value = Response({'models':[{'name':'model','model':'model','digest':digest}]})
+		transport = HttpProviderTransport(opener=self.opener, local_resolver=resolver)
+		with patch.dict('os.environ', {'INFRAOPS_AI_LOCAL_TRUSTED_ENDPOINTS':json.dumps({endpoint:[address]})}):
+			self.assertEqual(transport.verify_artifact_digest(endpoint, 'model'), digest)
+		request = self.request()
+		self.assertEqual(request.full_url, endpoint + '/api/tags')
+		self.assertEqual(request.get_method(), 'GET')
+		self.assertEqual(request.headers['Accept'], 'application/json')
+
+		self.opener.open.reset_mock()
+		with patch.dict('os.environ', {}, clear=True), self.assertRaisesRegex(ValueError, 'provider_endpoint_not_authorized'):
+			transport.verify_artifact_digest(endpoint, 'model')
+		self.opener.open.assert_not_called()
+
+		changed = lambda host, port, type: [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('10.20.0.9', port))]
+		transport = HttpProviderTransport(opener=self.opener, local_resolver=changed)
+		with patch.dict('os.environ', {'INFRAOPS_AI_LOCAL_TRUSTED_ENDPOINTS':json.dumps({endpoint:[address]})}):
+			with self.assertRaisesRegex(ValueError, 'provider_endpoint_dns_identity_changed'):
+				transport.verify_artifact_digest(endpoint, 'model')
+		self.opener.open.assert_not_called()
+
+		response = Response({'models':[{'name':'model','digest':digest}]})
+		response.geturl = lambda: endpoint + '/redirected'
+		self.opener.open.return_value = response
+		transport = HttpProviderTransport(opener=self.opener, local_resolver=resolver)
+		with patch.dict('os.environ', {'INFRAOPS_AI_LOCAL_TRUSTED_ENDPOINTS':json.dumps({endpoint:[address]})}):
+			with self.assertRaisesRegex(ProviderTransportError, 'redirect_rejected'):
+				transport.verify_artifact_digest(endpoint, 'model')
+
+	def test_verified_artifact_lookup_rejects_ambiguous_and_conflicting_inventory(self):
+		endpoint = 'https://ollama.internal:11434'
+		address = '10.20.0.8'
+		resolver = lambda host, port, type: [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', (address, port))]
+		transport = HttpProviderTransport(opener=self.opener, local_resolver=resolver)
+		with patch.dict('os.environ', {'INFRAOPS_AI_LOCAL_TRUSTED_ENDPOINTS':json.dumps({endpoint:[address]})}):
+			for payload in (
+				b'{"models":[{"name":"model","digest":"' + b'a'*64 + b'"},{"name":"model","digest":"' + b'a'*64 + b'"}]}',
+				b'{"models":[{"name":"model","digest":"' + b'a'*64 + b'","digest":"' + b'b'*64 + b'"}]}',
+			):
+				response = Mock()
+				response.status = 200
+				response.read.return_value = payload
+				response.__enter__ = Mock(return_value=response)
+				response.__exit__ = Mock(return_value=False)
+				self.opener.open.return_value = response
+				with self.assertRaises(ValueError):
+					transport.verify_artifact_digest(endpoint, 'model')
+
 	def test_default_transport_pins_an_approved_hostname_and_preserves_authority(self):
 		requests = []
 		class Handler(BaseHTTPRequestHandler):

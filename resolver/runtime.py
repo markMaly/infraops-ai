@@ -592,8 +592,8 @@ def resolver_ai(case, stage, prompt, session, jira_references=None, *, runtime_p
 		eligibility_fn = globals().get('eligible_model_for_inference')
 		if not callable(eligibility_fn):
 			from .model_registry import eligible_model_for_inference as eligibility_fn
-		model = replacement_fn(DB, capability, 'local', configured=configured_model, provider_id=getattr(local_config, 'provider_id', '') or None, provider_kind=local_kind, endpoint=local_config.endpoint) or ''
-		cloud_model = replacement_fn(DB, capability, 'cloud', configured=configured_cloud_model, provider_id=getattr(cloud_config, 'provider_id', '') or None, provider_kind=cloud_kind, endpoint=cloud_config.endpoint) or ''
+		model = replacement_fn(DB, capability, 'local', configured=configured_model, provider_id=getattr(local_config, 'provider_id', '') or None, provider_kind=local_kind, endpoint=local_config.endpoint, deployment_id=getattr(local_config, 'deployment_id', '') or None) or ''
+		cloud_model = replacement_fn(DB, capability, 'cloud', configured=configured_cloud_model, provider_id=getattr(cloud_config, 'provider_id', '') or None, provider_kind=cloud_kind, endpoint=cloud_config.endpoint, deployment_id=getattr(cloud_config, 'deployment_id', '') or None) or ''
 		local_config = _resolve_provider('local', kind=local_kind, model=model, endpoint=local_config.endpoint)
 		cloud_config = _resolve_provider('cloud', kind=cloud_kind, model=cloud_model, endpoint=cloud_endpoint)
 	except Exception:
@@ -612,7 +612,7 @@ def resolver_ai(case, stage, prompt, session, jira_references=None, *, runtime_p
 				selected_model=model if backend=='local' else cloud_model
 				record_ai_attempt(db,case,backend,selected_model,stage,outcome if outcome in ('success','circuit_open') else 'failed',latency_ms)
 	def check_model_eligibility(backend, config):
-		if not callable(eligibility_fn) or eligibility_fn(DB, config.model, capability, backend, provider_id=getattr(config, 'provider_id', '') or None, provider_kind=config.provider, endpoint=config.endpoint) != config.model:
+		if not callable(eligibility_fn) or eligibility_fn(DB, config.model, capability, backend, provider_id=getattr(config, 'provider_id', '') or None, provider_kind=config.provider, endpoint=config.endpoint, deployment_id=getattr(config, 'deployment_id', '') or None) != config.model:
 			raise RuntimeError('Selected model is no longer eligible for inference')
 	def local(model_prompt=None):
 		# BUG-FR-021: accept sanitized prompt from Hybrid Engine; legacy callers omit it.

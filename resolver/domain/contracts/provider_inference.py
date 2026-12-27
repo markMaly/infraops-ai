@@ -1,8 +1,15 @@
 """Provider inference response and failure contracts."""
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
+
+
+class ModelArtifactVerifierPort(ABC):
+    @abstractmethod
+    def verify_artifact_digest(self, endpoint: str, model: str) -> str:
+        raise NotImplementedError
 
 
 @dataclass(frozen=True)

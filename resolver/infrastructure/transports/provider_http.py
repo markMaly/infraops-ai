@@ -19,7 +19,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from ...domain.contracts.provider_inference import ProviderResponse, classify_provider_error, normalize_provider_usage
+from ...domain.contracts.provider_inference import ModelArtifactVerifierPort, ProviderResponse, classify_provider_error, normalize_provider_usage
 
 
 @dataclass(frozen=True)
@@ -133,7 +133,7 @@ def _resolve_local_endpoint(endpoint: str, resolver: Callable[..., Any]) -> tupl
 	return tuple(sorted({str(address) for address in discovered}))
 
 
-class HttpProviderTransport:
+class HttpProviderTransport(ModelArtifactVerifierPort):
 	"""Provider HTTP transport with pinned local destinations and bounded, injectable I/O."""
 
 	def __init__(self, *, opener: Any = None, clock: Callable[[], float] = time.monotonic,
@@ -325,6 +325,42 @@ class HttpProviderTransport:
 			raise ProviderTransportError("gemini", {"kind": "response_text_unavailable", "retryable": False})
 		input_tokens, output_tokens = _transport_usage("gemini", data.get("usageMetadata"), "promptTokenCount", "candidatesTokenCount", provided="usageMetadata" in data)
 		return ProviderResponse(text, input_tokens, output_tokens, _transport_model_claim(data, "gemini", "modelVersion"), "")
+
+	def verify_artifact_digest(self, endpoint: str, model: str) -> str:
+		if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", model):
+			raise ValueError("invalid_model_identity")
+		parts = urllib.parse.urlsplit(endpoint)
+		if (parts.scheme != "https" or not parts.hostname or parts.username is not None or parts.password is not None
+				or parts.query or parts.fragment or parts.path not in ("", "/")):
+			raise ValueError("trusted_https_ollama_origin_required")
+		url = endpoint.rstrip("/") + "/api/tags"
+		self._validate_endpoint(url, local=True)
+		_status, raw = self._open_local(url, endpoint, "GET", None, {"Accept": "application/json"}, 5.0, 1_048_576)
+		if len(raw) > 1_048_576:
+			raise ValueError("model_inventory_too_large")
+
+		def unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+			result = {}
+			for key, value in pairs:
+				if key in result:
+					raise ValueError("duplicate_model_inventory_key")
+				result[key] = value
+			return result
+
+		try:
+			inventory = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys)
+		except (UnicodeDecodeError, json.JSONDecodeError):
+			raise ValueError("invalid_model_inventory") from None
+		if not isinstance(inventory, dict) or not isinstance(inventory.get("models"), list):
+			raise ValueError("invalid_model_inventory")
+		matches = [row for row in inventory["models"] if isinstance(row, dict) and row.get("name") == model]
+		if len(matches) != 1:
+			raise ValueError("model_identity_unavailable_or_ambiguous")
+		row = matches[0]
+		digest = row.get("digest")
+		if row.get("model", model) != model or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+			raise ValueError("invalid_manifest_digest")
+		return digest
 
 	def discover_ollama(self, endpoint: str = "http://127.0.0.1:11434", timeout: float = 5.0) -> list[dict[str, Any]]:
 		if type(timeout) not in (int, float) or not 0 < timeout <= 120:

@@ -251,6 +251,7 @@ class ResolvedProviderConfig:
     model: str
     credential: str = field(default="", repr=False)
     provider_id: str = ""
+    deployment_id: str = ""
 
     @property
     def transport_enabled(self) -> bool:
@@ -286,7 +287,10 @@ def resolve_provider_config(backend: str, *, kind: str | None = None, model: str
     provider_id = os.environ.get(f"{env_prefix}_PROVIDER_ID", "").strip()
     if provider_id and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", provider_id):
         raise ValueError("invalid_provider_identity")
-    return ResolvedProviderConfig(backend, provider, resolved_endpoint, model, credential, provider_id)
+    deployment_id = os.environ.get(f"{env_prefix}_DEPLOYMENT_ID", "").strip()
+    if deployment_id and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", deployment_id):
+        raise ValueError("invalid_provider_deployment_identity")
+    return ResolvedProviderConfig(backend, provider, resolved_endpoint, model, credential, provider_id, deployment_id)
 
 
 def build_local_provider(kind: str | None = None) -> AiInferenceProvider:

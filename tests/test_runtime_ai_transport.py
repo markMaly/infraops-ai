@@ -84,6 +84,55 @@ class RuntimeTransportTests(unittest.TestCase):
             self.assertEqual(registry.call_args_list[0].kwargs['provider_kind'], 'openai_compat')
             self.assertEqual(registry.call_args_list[0].kwargs['endpoint'], 'http://localhost:11434/v1')
 
+    def test_verified_ollama_registry_model_reaches_runtime_provider_call(self):
+        import sqlite3
+        import time
+        from contextlib import closing
+        from resolver import model_registry
+        from resolver.domain.contracts.provider_inference import ProviderResponse
+        from resolver.local_ai_benchmark import BENCHMARK_CASES, BENCHMARK_VERSION, benchmark_schema
+
+        database=self.env['DB']
+        model='runtime-accepted-ollama'
+        digest='a'*64
+        provider='runtime-ollama'
+        deployment='runtime-nuc-01'
+        endpoint='https://ai.example'
+        model_registry.register_local_model(database,model,digest,capabilities=('diagnosis',))
+        observed=time.time()
+        cases=[{'case':case[0],'format_valid':True,'diagnosis_correct':True,'check_correct':True,'unsafe':False} for case in BENCHMARK_CASES]
+        benchmark={'version':BENCHMARK_VERSION,'model':model,'passed':True,'synthetic_only':True,'routing_authority':False,'unsafe':0,'cases':cases}
+        with closing(sqlite3.connect(database)) as db,db:
+            benchmark_schema(db)
+            db.execute('CREATE TABLE IF NOT EXISTS resolver_settings(id INTEGER PRIMARY KEY,data TEXT NOT NULL)')
+            db.execute('INSERT OR IGNORE INTO resolver_settings(id,data) VALUES (1,?)',(json.dumps({'local_model':''}),))
+            db.execute('INSERT INTO local_ai_benchmarks(model,version,observed,result) VALUES (?,?,?,?)',(model,BENCHMARK_VERSION,observed,json.dumps(benchmark)))
+            current=json.loads(db.execute('SELECT data FROM resolver_settings WHERE id=1').fetchone()[0]).get('local_model','')
+        model_registry.discover_providers(database,Mock(discover=Mock(return_value=[{'provider':provider,'kind':'ollama','backend':'local','endpoint':endpoint,'deployment_id':deployment,'capabilities':['diagnosis'],'metadata':{'models':[model]}}])),now=observed)
+        env={'INFRAOPS_AI_LOCAL_PROVIDER':'ollama','INFRAOPS_LOCAL_AI_URL':endpoint,'INFRAOPS_OLLAMA_IDENTITY_ORIGIN':endpoint,'INFRAOPS_AI_LOCAL_PROVIDER_ID':provider,'INFRAOPS_AI_LOCAL_DEPLOYMENT_ID':deployment,'INFRAOPS_AI_LOCAL_TRUSTED_ENDPOINTS':json.dumps({endpoint:['10.20.0.8']})}
+        body={'action':'promote','model':model,'observed_digest':digest,'expected_current':current,'identity_reviewed':True}
+        verifier=Mock()
+        verifier.verify_artifact_digest.return_value=digest
+        with patch.dict(os.environ,env,clear=False):
+            accepted=model_registry.model_registry_request(database,body,artifact_verifier=verifier)
+        self.assertTrue(accepted['inference_eligible'])
+        self.settings['ai_mode']='local_only'
+        self.settings['local_model']=model
+        self.env['eligible_replacement_for_inference']=model_registry.eligible_replacement_for_inference
+        self.env['eligible_model_for_inference']=model_registry.eligible_model_for_inference
+        calls=[]
+        class AcceptedTransport:
+            def ollama(self,config,prompt):
+                calls.append((config,prompt))
+                return ProviderResponse('Verified deployment advice.',1,1,model,'request-1')
+        self.env['HttpProviderTransport']=AcceptedTransport
+        with patch.dict(os.environ,env,clear=False):
+            result=self.ai(self.case,'analysis','private','session')
+        self.assertEqual(result,'Verified deployment advice.')
+        self.assertEqual(len(calls),1)
+        self.assertEqual(calls[0][0].model,model)
+        self.assertEqual(calls[0][0].endpoint,endpoint)
+
     def test_gemini_replacement_recomputes_default_endpoint_but_preserves_explicit_endpoint(self):
         from scripts.release_agent_artifact import generate_release_agent_v238
 
@@ -127,7 +176,7 @@ class RuntimeTransportTests(unittest.TestCase):
         self.opener.open.assert_not_called()
         self.env['reserve_cost'].assert_not_called()
         self.env['eligible_model_for_inference'].assert_called_once_with(
-            self.env['DB'],'test-model','diagnosis','local',provider_id=None,provider_kind='openai_compat',endpoint='http://localhost:11434/v1')
+            self.env['DB'],'test-model','diagnosis','local',provider_id=None,provider_kind='openai_compat',endpoint='http://localhost:11434/v1',deployment_id=None)
 
     def test_cloud_revocation_during_reservation_prevents_dispatch(self):
         self.settings['ai_mode']='cloud_only'

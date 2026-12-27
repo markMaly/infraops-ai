@@ -25,8 +25,16 @@ def model_registry_schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS ai_model_switches (id INTEGER PRIMARY KEY, previous TEXT NOT NULL, selected TEXT NOT NULL, action TEXT NOT NULL, observed REAL NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS ai_model_acceptance (model TEXT PRIMARY KEY, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS ai_model_acceptance_history (id INTEGER PRIMARY KEY, model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL, source TEXT NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS ai_provider_registry (provider TEXT PRIMARY KEY, kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, state TEXT NOT NULL, capabilities_json TEXT NOT NULL, observed REAL NOT NULL, metadata_json TEXT NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS ai_provider_observation_history (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, observed REAL NOT NULL, claimed_models_json TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS ai_provider_registry (provider TEXT PRIMARY KEY, kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, state TEXT NOT NULL, capabilities_json TEXT NOT NULL, observed REAL NOT NULL, metadata_json TEXT NOT NULL, deployment_id TEXT NOT NULL DEFAULT '')")
+    provider_columns = {row[1] for row in db.execute("PRAGMA table_info(ai_provider_registry)")}
+    if provider_columns and "deployment_id" not in provider_columns:
+        db.execute("ALTER TABLE ai_provider_registry ADD COLUMN deployment_id TEXT NOT NULL DEFAULT ''")
+    db.execute("CREATE TABLE IF NOT EXISTS ai_provider_observation_history (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, observed REAL NOT NULL, claimed_models_json TEXT NOT NULL, deployment_id TEXT NOT NULL DEFAULT '')")
+    observation_columns = {row[1] for row in db.execute("PRAGMA table_info(ai_provider_observation_history)")}
+    if observation_columns and "deployment_id" not in observation_columns:
+        db.execute("ALTER TABLE ai_provider_observation_history ADD COLUMN deployment_id TEXT NOT NULL DEFAULT ''")
+    db.execute("CREATE TABLE IF NOT EXISTS ai_model_deployment_acceptance (provider TEXT NOT NULL, provider_kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, deployment_id TEXT NOT NULL, model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL, source TEXT NOT NULL, PRIMARY KEY(provider, deployment_id, endpoint, model))")
+    db.execute("CREATE TABLE IF NOT EXISTS ai_model_deployment_acceptance_history (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, provider_kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, deployment_id TEXT NOT NULL, model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL, source TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS ai_model_capabilities (model TEXT NOT NULL, capability TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(model, capability), FOREIGN KEY(model) REFERENCES ai_model_registry(model))")
     db.execute("CREATE TABLE IF NOT EXISTS ai_model_lifecycle (id INTEGER PRIMARY KEY, model TEXT NOT NULL, previous TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL, observed REAL NOT NULL)")
 
@@ -76,6 +84,7 @@ def discover_providers(database, discovery: ProviderDiscoveryPort, *, now=None):
         kind = row.get("kind")
         backend = row.get("backend")
         endpoint = row.get("endpoint", "")
+        deployment_id = row.get("deployment_id", "")
         capabilities = _validate_capabilities(row.get("capabilities", ()))
         if not isinstance(provider, str) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", provider):
             raise ValueError("invalid_provider_identity")
@@ -84,18 +93,20 @@ def discover_providers(database, discovery: ProviderDiscoveryPort, *, now=None):
         providers.add(provider)
         if not isinstance(kind, str) or not kind or not isinstance(backend, str) or backend not in ("local", "cloud") or not isinstance(endpoint, str):
             raise ValueError("invalid_provider_identity")
-        normalized.append((provider,kind,backend,endpoint,capabilities,dict(row.get("metadata") or {})))
+        if not isinstance(deployment_id, str) or (deployment_id and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", deployment_id)):
+            raise ValueError("invalid_provider_deployment_identity")
+        normalized.append((provider,kind,backend,endpoint,deployment_id,capabilities,dict(row.get("metadata") or {})))
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("BEGIN IMMEDIATE")
         model_registry_schema(db)
-        for provider,kind,backend,endpoint,capabilities,metadata in normalized:
+        for provider,kind,backend,endpoint,deployment_id,capabilities,metadata in normalized:
             previous = db.execute("SELECT observed FROM ai_provider_registry WHERE provider=?", (provider,)).fetchone()
             if previous is not None and observed <= previous[0]:
                 raise ValueError("provider_observation_not_newer")
-            db.execute("INSERT INTO ai_provider_registry(provider,kind,backend,endpoint,state,capabilities_json,observed,metadata_json) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(provider) DO UPDATE SET kind=excluded.kind,backend=excluded.backend,endpoint=excluded.endpoint,state='active',capabilities_json=excluded.capabilities_json,observed=excluded.observed,metadata_json=excluded.metadata_json",(provider,kind,backend,endpoint,"active",json.dumps(capabilities),observed,json.dumps(metadata,sort_keys=True)))
+            db.execute("INSERT INTO ai_provider_registry(provider,kind,backend,endpoint,state,capabilities_json,observed,metadata_json,deployment_id) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(provider) DO UPDATE SET kind=excluded.kind,backend=excluded.backend,endpoint=excluded.endpoint,state='active',capabilities_json=excluded.capabilities_json,observed=excluded.observed,metadata_json=excluded.metadata_json,deployment_id=excluded.deployment_id",(provider,kind,backend,endpoint,"active",json.dumps(capabilities),observed,json.dumps(metadata,sort_keys=True),deployment_id))
             models = metadata.get("models", ())
             claimed_models = sorted({model for model in models if valid_model_name(model)}) if isinstance(models, (list, tuple)) else []
-            db.execute("INSERT INTO ai_provider_observation_history(provider,kind,backend,endpoint,observed,claimed_models_json) VALUES (?,?,?,?,?,?)",(provider,kind,backend,endpoint,observed,json.dumps(claimed_models)))
+            db.execute("INSERT INTO ai_provider_observation_history(provider,kind,backend,endpoint,observed,claimed_models_json,deployment_id) VALUES (?,?,?,?,?,?,?)",(provider,kind,backend,endpoint,observed,json.dumps(claimed_models),deployment_id))
     return {"providers": len(normalized), "observed": observed, "authority": "none"}
 
 
@@ -120,7 +131,7 @@ def transition_model(database, model, state, *, reason="operator", now=None):
 
 
 def select_model_for_capability(
-    database, capability, *, backend=None, provider_id=None, provider_kind=None, endpoint=None
+    database, capability, *, backend=None, provider_id=None, provider_kind=None, endpoint=None, deployment_id=None
 ):
     if capability not in MODEL_CAPABILITIES:
         raise ValueError("invalid_model_capability")
@@ -128,6 +139,8 @@ def select_model_for_capability(
         raise ValueError("invalid_provider_identity")
     if provider_kind is not None and (not isinstance(provider_kind, str) or not provider_kind):
         raise ValueError("invalid_provider_kind")
+    if deployment_id is not None and (not isinstance(deployment_id, str) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", deployment_id)):
+        raise ValueError("invalid_provider_deployment_identity")
     with closing(sqlite3.connect(database)) as db:
         model_registry_schema(db)
         query = "SELECT r.model,r.artifact_sha256,c.priority FROM ai_model_registry r JOIN ai_model_capabilities c ON c.model=r.model WHERE c.capability=? AND r.state IN ('validated','active')"
@@ -150,7 +163,8 @@ def select_model_for_capability(
         eligible = (
             eligible_model_for_inference(
                 database, candidate, capability, backend,
-                provider_id=provider_id, provider_kind=provider_kind, endpoint=endpoint
+                provider_id=provider_id, provider_kind=provider_kind, endpoint=endpoint,
+                deployment_id=deployment_id
             )
             if backend
             else any(
@@ -164,47 +178,71 @@ def select_model_for_capability(
 
 
 def _model_registry_eligible(
-    db, model, *, capability, backend, provider_id, provider_kind, endpoint, observed, max_age
+    db, model, *, capability, backend, provider_id, provider_kind, endpoint, deployment_id, observed, max_age
 ):
-    # Legacy discovery and model-wide benchmarks do not prove a deployment identity.
-    return False
+    if backend != "local" or provider_kind != "ollama" or not all((provider_id, endpoint, deployment_id)):
+        return False
+    if not valid_model_name(model) or not math.isfinite(observed) or not math.isfinite(max_age) or max_age <= 0:
+        return False
+    model_registry_schema(db)
+    row = db.execute("""SELECT a.artifact_sha256,a.accepted,p.observed
+        FROM ai_model_deployment_acceptance AS a
+        JOIN ai_model_registry AS r ON r.model=a.model AND r.artifact_sha256=a.artifact_sha256
+        JOIN ai_model_capabilities AS c ON c.model=r.model AND c.capability=?
+        JOIN ai_provider_registry AS p ON p.provider=a.provider AND p.kind=a.provider_kind
+            AND p.backend=a.backend AND p.endpoint=a.endpoint AND p.deployment_id=a.deployment_id
+        WHERE a.model=? AND a.provider=? AND a.provider_kind=? AND a.backend=?
+            AND a.endpoint=? AND a.deployment_id=? AND p.state='active'
+            AND r.state IN ('validated','active')""",
+        (capability,model,provider_id,provider_kind,backend,endpoint,deployment_id)).fetchone()
+    if row is None:
+        return False
+    _digest,accepted,provider_observed=row
+    return all(math.isfinite(value) and observed-max_age <= value <= observed for value in (accepted,provider_observed))
 
 
 def eligible_model_for_inference(
-    database, model, capability, backend, *, provider_id=None, provider_kind=None, endpoint=None, now=None
+    database, model, capability, backend, *, provider_id=None, provider_kind=None, endpoint=None, deployment_id=None, now=None
 ):
-    """Fail closed until verified acceptance binds model to provider ID, kind and endpoint."""
+    """Require fresh, verified Ollama artifact acceptance for one deployment."""
     if capability not in MODEL_CAPABILITIES or backend not in ("local", "cloud"):
         return None
     if provider_id is not None and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", provider_id):
         raise ValueError("invalid_provider_identity")
     if provider_kind is not None and (not isinstance(provider_kind, str) or not provider_kind):
         raise ValueError("invalid_provider_kind")
+    if deployment_id is not None and (not isinstance(deployment_id, str) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", deployment_id)):
+        raise ValueError("invalid_provider_deployment_identity")
     observed = time.time() if now is None else float(now)
     with closing(sqlite3.connect(database)) as db:
         eligible = _model_registry_eligible(
             db, model, capability=capability, backend=backend, provider_id=provider_id,
-            provider_kind=provider_kind, endpoint=endpoint, observed=observed, max_age=7*86400
+            provider_kind=provider_kind, endpoint=endpoint, deployment_id=deployment_id,
+            observed=observed, max_age=7*86400
         )
     return model if eligible else None
 
 
 def eligible_replacement_for_inference(
-    database, capability, backend, *, configured=None, provider_id=None, provider_kind=None, endpoint=None, now=None
+    database, capability, backend, *, configured=None, provider_id=None, provider_kind=None, endpoint=None, deployment_id=None, now=None
 ):
-    """Choose a replacement for one explicit provider ID, kind and endpoint tuple."""
+    """Choose a replacement accepted for one explicit provider deployment."""
     if capability not in MODEL_CAPABILITIES or backend not in ("local", "cloud"):
         return None
     if provider_id is not None and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", provider_id):
         raise ValueError("invalid_provider_identity")
     if provider_kind is not None and (not isinstance(provider_kind, str) or not provider_kind):
         raise ValueError("invalid_provider_kind")
+    if deployment_id is not None and (not isinstance(deployment_id, str) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", deployment_id)):
+        raise ValueError("invalid_provider_deployment_identity")
     with closing(sqlite3.connect(database)) as db:
         model_registry_schema(db)
         query = """SELECT r.model FROM ai_model_registry AS r
             JOIN ai_model_capabilities AS c ON c.model=r.model AND c.capability=?
             JOIN ai_provider_registry AS p ON p.backend=?
-            JOIN ai_model_provider_evidence AS e ON e.model=r.model AND e.artifact_sha256=r.artifact_sha256 AND e.provider=p.provider AND e.provider_kind=p.kind AND e.endpoint=p.endpoint
+            JOIN ai_model_deployment_acceptance AS a ON a.model=r.model AND a.artifact_sha256=r.artifact_sha256
+                AND a.provider=p.provider AND a.provider_kind=p.kind AND a.backend=p.backend
+                AND a.endpoint=p.endpoint AND a.deployment_id=p.deployment_id
             WHERE p.state='active' AND r.state IN ('validated','active')"""
         args = [capability, backend]
         if provider_id is not None:
@@ -216,12 +254,15 @@ def eligible_replacement_for_inference(
         if endpoint is not None:
             query += " AND p.endpoint=?"
             args.append(endpoint)
+        if deployment_id is not None:
+            query += " AND p.deployment_id=?"
+            args.append(deployment_id)
         query += " ORDER BY c.priority DESC,r.registered ASC,r.model ASC"
         rows=db.execute(query,args).fetchall()
     for (candidate,) in rows:
         if eligible_model_for_inference(
             database, candidate, capability, backend, provider_id=provider_id,
-            provider_kind=provider_kind, endpoint=endpoint, now=now
+            provider_kind=provider_kind, endpoint=endpoint, deployment_id=deployment_id, now=now
         ):
             return candidate
     return None
@@ -231,9 +272,10 @@ def model_management_snapshot(database):
     with closing(sqlite3.connect(database)) as db:
         model_registry_schema(db)
         models=db.execute("SELECT model,artifact_sha256,registered,state FROM ai_model_registry ORDER BY registered DESC LIMIT 100").fetchall()
-        providers=db.execute("SELECT provider,kind,backend,endpoint,state,capabilities_json,observed FROM ai_provider_registry ORDER BY provider").fetchall()
+        providers=db.execute("SELECT provider,kind,backend,endpoint,state,capabilities_json,observed,deployment_id FROM ai_provider_registry ORDER BY provider").fetchall()
         lifecycle=db.execute("SELECT model,previous,state,reason,observed FROM ai_model_lifecycle ORDER BY id DESC LIMIT 100").fetchall()
-    return {"models":[dict(zip(("model","artifact_sha256","registered","state"),row)) for row in models],"providers":[{**dict(zip(("provider","kind","backend","endpoint","state","observed"),row[:5]+row[6:])),"capabilities":json.loads(row[5])} for row in providers],"lifecycle":[dict(zip(("model","previous","state","reason","observed"),row)) for row in lifecycle],"feature":"JI-12.1","authority":"none","production_go":False}
+        acceptances=db.execute("SELECT provider,provider_kind,backend,endpoint,deployment_id,model,artifact_sha256,benchmark_digest,accepted,source FROM ai_model_deployment_acceptance ORDER BY accepted DESC LIMIT 100").fetchall()
+    return {"models":[dict(zip(("model","artifact_sha256","registered","state"),row)) for row in models],"providers":[{**dict(zip(("provider","kind","backend","endpoint","state","observed","deployment_id"),row[:5]+row[6:])),"capabilities":json.loads(row[5])} for row in providers],"deployment_acceptances":[dict(zip(("provider_id","provider_kind","backend","endpoint","deployment_id","model","artifact_sha256","benchmark_digest","accepted","source"),row)) for row in acceptances],"lifecycle":[dict(zip(("model","previous","state","reason","observed"),row)) for row in lifecycle],"feature":"JI-12.1","authority":"none","production_go":False}
 
 def model_registry_metrics(database):
     snapshot=model_management_snapshot(database)
@@ -278,13 +320,26 @@ def model_benchmark_evidence(db,model,registered,now):
         raise ValueError("Benchmark below threshold")
     return hashlib.sha256(row[2].encode()).hexdigest()
 
-def select_local_model(database,model,observed_digest,expected_current,*,action="promote",now=None):
-    """Atomic settings update after explicit operator review of actual artifact identity.
-    Caller must independently inspect the running model digest; a tag is not proof.
-    """
+def select_local_model(database,model,observed_digest,expected_current,*,action="promote",provider_id=None,deployment_id=None,endpoint=None,provider_kind=None,artifact_verifier=None,now=None):
+    """Verify the configured Ollama artifact, then atomically accept its deployment."""
     now=time.time() if now is None else now
     if not valid_model_name(model) or not isinstance(expected_current,str) or action not in ("promote","rollback") or not isinstance(observed_digest,str):
         raise ValueError("Invalid model selection")
+    deployment_identity=(provider_id,provider_kind,endpoint,deployment_id)
+    if any(deployment_identity) and not all(deployment_identity):
+        raise ValueError("incomplete_model_deployment_identity")
+    if all(deployment_identity):
+        import os
+        origin=os.environ.get("INFRAOPS_OLLAMA_IDENTITY_ORIGIN","")
+        configured_endpoint=os.environ.get("INFRAOPS_LOCAL_AI_URL","")
+        config=resolve_provider_config("local",kind=os.environ.get("INFRAOPS_AI_LOCAL_PROVIDER"),model=model,endpoint=configured_endpoint)
+        if provider_kind!="ollama" or config.provider_id!=provider_id or config.deployment_id!=deployment_id or not endpoint or endpoint.rstrip("/")!=config.endpoint.rstrip("/") or origin.rstrip("/")!=endpoint.rstrip("/"):
+            raise ValueError("Model identity origin must match the configured Ollama deployment")
+        verify = getattr(artifact_verifier, "verify_artifact_digest", None)
+        if not callable(verify):
+            raise ValueError("model_artifact_verifier_required")
+        if verify(origin,model)!=observed_digest:
+            raise ValueError("Live artifact identity mismatch")
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("BEGIN IMMEDIATE")
         model_registry_schema(db)
@@ -300,6 +355,10 @@ def select_local_model(database,model,observed_digest,expected_current,*,action=
         if action=="rollback" and not db.execute("SELECT 1 FROM ai_model_switches WHERE selected=?",(model,)).fetchone():
             raise ValueError("Rollback target was never selected")
         evidence=model_benchmark_evidence(db,model,row[1],now)
+        if all(deployment_identity):
+            deployment=db.execute("SELECT 1 FROM ai_provider_registry WHERE provider=? AND kind=? AND backend='local' AND endpoint=? AND deployment_id=? AND state='active' AND observed<=? AND observed>=?",(provider_id,provider_kind,endpoint,deployment_id,now,now-7*86400)).fetchone()
+            if deployment is None:
+                raise ValueError("active_provider_deployment_observation_required")
         for stage in ("analysis","resolution","verification"):
             if feedback_model_assessment(database,"local",model,stage,now)["restriction"]!="none":
                 raise ValueError("Model feedback requires review")
@@ -312,8 +371,12 @@ def select_local_model(database,model,observed_digest,expected_current,*,action=
                 WHERE h.model=a.model AND h.artifact_sha256=a.artifact_sha256 AND h.benchmark_digest=a.benchmark_digest AND h.accepted=a.accepted)""",(model,))
         db.execute("INSERT INTO ai_model_acceptance VALUES (?,?,?,?) ON CONFLICT(model) DO UPDATE SET artifact_sha256=excluded.artifact_sha256,benchmark_digest=excluded.benchmark_digest,accepted=excluded.accepted",(model,row[0],evidence,now))
         db.execute("INSERT INTO ai_model_acceptance_history(model,artifact_sha256,benchmark_digest,accepted,source) VALUES (?,?,?,?,?)",(model,row[0],evidence,now,'operator_selection'))
+        if all(deployment_identity):
+            values=(provider_id,provider_kind,"local",endpoint,deployment_id,model,row[0],evidence,now,"verified_ollama_manifest")
+            db.execute("INSERT INTO ai_model_deployment_acceptance VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(provider,deployment_id,endpoint,model) DO UPDATE SET provider_kind=excluded.provider_kind,backend=excluded.backend,artifact_sha256=excluded.artifact_sha256,benchmark_digest=excluded.benchmark_digest,accepted=excluded.accepted,source=excluded.source",values)
+            db.execute("INSERT INTO ai_model_deployment_acceptance_history(provider,provider_kind,backend,endpoint,deployment_id,model,artifact_sha256,benchmark_digest,accepted,source) VALUES (?,?,?,?,?,?,?,?,?,?)",values)
         db.execute("INSERT INTO ai_model_switches(previous,selected,action,observed) VALUES (?,?,?,?)",(expected_current,model,action,now))
-    return {"status":"selected","model":model,"authority":"none","inference_eligible":False,"inference_blocker":"deployment_bound_model_acceptance_unavailable"}
+    return {"status":"selected","model":model,"authority":"none","inference_eligible":bool(all(deployment_identity)),"inference_blocker":None if all(deployment_identity) else "deployment_bound_model_acceptance_unavailable"}
 
 def local_model_registry_snapshot(database):
     snapshot = model_management_snapshot(database)
@@ -321,12 +384,14 @@ def local_model_registry_snapshot(database):
         model_registry_schema(db)
         history=db.execute("SELECT previous,selected,action,observed FROM ai_model_switches ORDER BY id DESC LIMIT 50").fetchall()
         acceptance_history=db.execute("SELECT model,artifact_sha256,benchmark_digest,accepted,source FROM ai_model_acceptance_history ORDER BY id DESC LIMIT 50").fetchall()
+        deployment_history=db.execute("SELECT provider,provider_kind,backend,endpoint,deployment_id,model,artifact_sha256,benchmark_digest,accepted,source FROM ai_model_deployment_acceptance_history ORDER BY id DESC LIMIT 50").fetchall()
     snapshot["history"]=[dict(zip(("previous","selected","action","observed"),r)) for r in history]
     snapshot["acceptance_history"]=[dict(zip(("model","artifact_sha256","benchmark_digest","accepted","source"),r)) for r in acceptance_history]
+    snapshot["deployment_acceptance_history"]=[dict(zip(("provider_id","provider_kind","backend","endpoint","deployment_id","model","artifact_sha256","benchmark_digest","accepted","source"),r)) for r in deployment_history]
     return snapshot
 
 
-def model_registry_request(database,body):
+def model_registry_request(database,body,*,artifact_verifier=None):
     """Operator-only actions; no model download, shell execution or training."""
     if not isinstance(body,dict):
         raise ValueError("Invalid model registry request")
@@ -340,8 +405,8 @@ def model_registry_request(database,body):
         raise ValueError("provider_discovery_requires_server_side_observation")
     if action=="lifecycle" and set(body).issuperset({"action","model","state"}) and set(body).issubset({"action","model","state","reason"}):
         return transition_model(database,body["model"],body["state"],reason=body.get("reason","operator"))
-    if action=="select" and set(body).issuperset({"action","capability"}) and set(body).issubset({"action","capability","backend","provider_id","provider_kind","endpoint"}):
-        return select_model_for_capability(database,body["capability"],backend=body.get("backend"),provider_id=body.get("provider_id"),provider_kind=body.get("provider_kind"),endpoint=body.get("endpoint"))
+    if action=="select" and set(body).issuperset({"action","capability"}) and set(body).issubset({"action","capability","backend","provider_id","provider_kind","endpoint","deployment_id"}):
+        return select_model_for_capability(database,body["capability"],backend=body.get("backend"),provider_id=body.get("provider_id"),provider_kind=body.get("provider_kind"),endpoint=body.get("endpoint"),deployment_id=body.get("deployment_id"))
     if action=="snapshot" and set(body)=={"action"}:
         return model_management_snapshot(database)
     if action in ("promote","rollback") and set(body)=={"action","model","observed_digest","expected_current","identity_reviewed"} and body["identity_reviewed"] is True:
@@ -352,8 +417,13 @@ def model_registry_request(database,body):
         if config.provider!="ollama" or not endpoint or origin.rstrip("/")!=config.endpoint.rstrip("/"):
             raise ValueError("Model identity origin must match the configured Ollama endpoint")
         digest=body["observed_digest"]
-        observed=local_model_artifact_digest(origin,body["model"])
-        if observed!=digest:
+        deployment_id=getattr(config,"deployment_id","")
+        verify = getattr(artifact_verifier, "verify_artifact_digest", None)
+        if not callable(verify):
+            raise ValueError("model_artifact_verifier_required")
+        if config.provider_id and deployment_id:
+            return select_local_model(database,body["model"],digest,body["expected_current"],action=action,provider_id=config.provider_id,provider_kind=config.provider,endpoint=config.endpoint,deployment_id=deployment_id,artifact_verifier=artifact_verifier)
+        if verify(origin,body["model"])!=digest:
             raise ValueError("Live artifact identity mismatch")
         return select_local_model(database,body["model"],digest,body["expected_current"],action=action)
     raise ValueError("Invalid model registry action")
@@ -361,7 +431,7 @@ def model_registry_request(database,body):
 
 def model_registry_selection_allowed(
     db, model, *, capability=None, backend=None, provider_id=None, provider_kind=None,
-    endpoint=None, now=None, max_age=7*86400
+    endpoint=None, deployment_id=None, now=None, max_age=7*86400
 ):
     """Fail closed until evidence and acceptance bind a verified provider deployment."""
     observed=time.time() if now is None else float(now)
@@ -369,55 +439,10 @@ def model_registry_selection_allowed(
         raise ValueError("invalid_provider_identity")
     if provider_kind is not None and (not isinstance(provider_kind, str) or not provider_kind):
         raise ValueError("invalid_provider_kind")
+    if deployment_id is not None and (not isinstance(deployment_id, str) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", deployment_id)):
+        raise ValueError("invalid_provider_deployment_identity")
     return _model_registry_eligible(
         db, model, capability=capability, backend=backend, provider_id=provider_id,
-        provider_kind=provider_kind, endpoint=endpoint, observed=observed, max_age=max_age
+        provider_kind=provider_kind, endpoint=endpoint, deployment_id=deployment_id,
+        observed=observed, max_age=max_age
     )
-
-
-def local_model_artifact_digest(endpoint,model,opener=None):
-    """Read an exact Ollama model manifest digest from a trusted configured origin.
-
-    OpenAI-compatible /models does not define an artifact digest. Unsupported
-    providers fail closed rather than treating a mutable tag as an identity.
-    Injected openers must not follow redirects.
-    """
-    import urllib.parse
-    import urllib.request
-    if not valid_model_name(model):
-        raise ValueError("Invalid model")
-    url=urllib.parse.urlsplit(endpoint)
-    if url.scheme!="https" or not url.hostname or url.username or url.password or url.query or url.fragment or url.path not in ("","/"):
-        raise ValueError("Trusted HTTPS Ollama origin required")
-    _=url.port
-    class NoModelRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self,*args,**kwargs):
-            return None
-    if opener is None:
-        opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoModelRedirect())
-    req=urllib.request.Request(endpoint.rstrip("/")+"/api/tags",headers={"Accept":"application/json"})
-    with opener.open(req,timeout=5) as response:
-        status=getattr(response,"status",None)
-        if type(status) is not int or not 200<=status<300:
-            raise ValueError("Model inventory HTTP status invalid")
-        raw=response.read(1048577)
-    if len(raw)>1048576:
-        raise ValueError("Model inventory too large")
-    def unique_keys(pairs):
-        result={}
-        for key,value in pairs:
-            if key in result:
-                raise ValueError("Duplicate model inventory key")
-            result[key]=value
-        return result
-    obj=json.loads(raw,object_pairs_hook=unique_keys)
-    if not isinstance(obj,dict) or not isinstance(obj.get("models"),list):
-        raise ValueError("Invalid model inventory")
-    matches=[row for row in obj["models"] if isinstance(row,dict) and row.get("name")==model]
-    if len(matches)!=1:
-        raise ValueError("Model identity unavailable or ambiguous")
-    row=matches[0]
-    digest=row.get("digest")
-    if row.get("model",model)!=model or not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):
-        raise ValueError("Invalid manifest digest")
-    return digest

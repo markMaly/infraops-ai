@@ -631,7 +631,7 @@ V238_INTELLIGENT_POST = '''
             try:
                 if not isinstance(body,dict):
                     return self.respond(400,json.dumps({'error':'body_required','feature':'JI-12.1','authority':'none'}))
-                result=model_registry_request(DB,body)
+                result=model_registry_request(DB,body,artifact_verifier=HttpProviderTransport())
                 return self.respond(200,json.dumps(result,default=str))
             except ValueError as exc:
                 return self.respond(400,json.dumps({'error':str(exc),'feature':'JI-12.1','authority':'none'}))

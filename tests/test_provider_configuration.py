@@ -52,12 +52,16 @@ class ProviderConfigurationTests(unittest.TestCase):
 				with self.subTest(provider=provider), self.assertRaisesRegex(ValueError, "ambiguous_cloud_secret_file_configuration"):
 					resolve_provider_config("cloud", kind=provider, model="model")
 
-	def test_provider_id_is_explicit_and_validated(self):
-		with patch.dict(os.environ, {"INFRAOPS_AI_CLOUD_PROVIDER_ID": "prod-openai-eu"}, clear=False):
+	def test_provider_and_deployment_ids_are_explicit_and_validated(self):
+		with patch.dict(os.environ, {"INFRAOPS_AI_CLOUD_PROVIDER_ID": "prod-openai-eu", "INFRAOPS_AI_CLOUD_DEPLOYMENT_ID": "openai-eastus-01"}, clear=False):
 			config = resolve_provider_config("cloud", kind="openai", model="gpt-x")
 		self.assertEqual(config.provider_id, "prod-openai-eu")
+		self.assertEqual(config.deployment_id, "openai-eastus-01")
 		with patch.dict(os.environ, {"INFRAOPS_AI_CLOUD_PROVIDER_ID": "invalid id"}, clear=False):
 			with self.assertRaisesRegex(ValueError, "invalid_provider_identity"):
+				resolve_provider_config("cloud", kind="openai", model="gpt-x")
+		with patch.dict(os.environ, {"INFRAOPS_AI_CLOUD_DEPLOYMENT_ID": "invalid id"}, clear=False):
+			with self.assertRaisesRegex(ValueError, "invalid_provider_deployment_identity"):
 				resolve_provider_config("cloud", kind="openai", model="gpt-x")
 
 	def test_unknown_provider_is_rejected(self):

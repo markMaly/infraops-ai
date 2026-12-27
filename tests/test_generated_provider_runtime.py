@@ -58,6 +58,7 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		compile(artifact["agent"], "app.py", "exec", dont_inherit=True)
 		self.assertIn(b"class HttpProviderTransport", artifact["agent"])
 		self.assertIn(b"def resolve_provider_config", artifact["agent"])
+		self.assertIn(b"model_registry_request(DB,body,artifact_verifier=HttpProviderTransport())", artifact["agent"])
 		self.assertNotIn(b"from resolver.", artifact["agent"])
 		tree = ast.parse(artifact["agent"])
 		ports = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "ProviderDiscoveryPort"]
@@ -84,6 +85,10 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		response.status = 200
 		response.headers = {}
 		transport = transport_globals['HttpProviderTransport'](opener=opener)
+		response.read.return_value = b'{"models":[{"name":"verified-model","digest":"' + b'a'*64 + b'"}]}'
+		self.assertEqual(transport.verify_artifact_digest('https://127.0.0.1:11434', 'verified-model'), 'a'*64)
+		self.assertEqual(opener.open.call_args.args[0].full_url, 'https://127.0.0.1:11434/api/tags')
+		response.read.return_value = b'{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]}'
 		config = provider_transports.ProviderTransportConfig('gemini-test', api_key='gemini-secret')
 		result = transport.gemini(config, 'prompt')
 		self.assertEqual((result.text, result.model), ('ok', ''))

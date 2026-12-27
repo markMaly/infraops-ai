@@ -1,5 +1,4 @@
 import ast
-import io
 import json
 import sqlite3
 import tempfile
@@ -11,7 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from resolver.model_registry import (
     register_local_model, select_local_model, local_model_registry_snapshot,
-    local_model_artifact_digest, model_registry_request, discover_providers,
+    model_registry_request, discover_providers,
     transition_model, select_model_for_capability, eligible_model_for_inference,
     eligible_replacement_for_inference,
 )
@@ -101,53 +100,6 @@ class ModelRegistryTests(unittest.TestCase):
             register_local_model(self.db,"model","b"*64)
         self.assertEqual(self.current()["local_model"],"")
 
-    def test_live_digest_requires_unique_exact_match(self):
-        opener=Mock()
-        def response(rows):
-            opener.open.return_value=io.BytesIO(json.dumps({"models":rows}).encode())
-            opener.open.return_value.status=200
-        row={"name":"model","model":"model","digest":self.digest}
-        response([row])
-        self.assertEqual(local_model_artifact_digest("https://ai.example","model",opener),self.digest)
-        for rows in ([row,row],[dict(row,name="other")],[dict(row,digest="bad")]):
-            response(rows)
-            with self.assertRaises(ValueError):
-                local_model_artifact_digest("https://ai.example","model",opener)
-        with self.assertRaises(ValueError):
-            local_model_artifact_digest("http://ai.example","model",opener)
-
-    def test_live_digest_rejects_bad_status_and_duplicate_keys_in_generated_runtime(self):
-        from resolver import model_registry
-        from scripts.release_agent_artifact import generate_release_agent_v238
-
-        tree = ast.parse(generate_release_agent_v238()['agent'])
-        node = [item for item in tree.body if isinstance(item, ast.FunctionDef) and item.name == 'local_model_artifact_digest'][-1]
-        namespace = dict(vars(model_registry))
-        exec(compile(ast.Module(body=[node], type_ignores=[]), '<generated-digest>', 'exec'), namespace)
-        for digest_lookup in (local_model_artifact_digest, namespace['local_model_artifact_digest']):
-            opener = Mock()
-            payload = ('{"models":[{"name":"model","digest":"' + self.digest + '"}]}').encode()
-            for status in (301, 307, 400, 503, None, '200', True):
-                response = Mock()
-                response.status = status
-                response.__enter__ = Mock(return_value=response)
-                response.__exit__ = Mock(return_value=False)
-                response.read.return_value = payload
-                opener.open.return_value = response
-                with self.subTest(runtime=digest_lookup.__globals__ is namespace, status=status), self.assertRaisesRegex(ValueError, 'HTTP status invalid'):
-                    digest_lookup('https://ai.example', 'model', opener)
-                response.read.assert_not_called()
-            for payload in (
-                b'{"models":[],"models":[]}',
-                ('{"models":[{"name":"other","name":"model","digest":"' + self.digest + '"}]}').encode(),
-                ('{"models":[{"name":"model","digest":"' + 'b'*64 + '","digest":"' + self.digest + '"}]}').encode(),
-            ):
-                response = io.BytesIO(payload)
-                response.status = 200
-                opener.open.return_value = response
-                with self.subTest(runtime=digest_lookup.__globals__ is namespace, payload=payload), self.assertRaisesRegex(ValueError, 'Duplicate model inventory key'):
-                    digest_lookup('https://ai.example', 'model', opener)
-
     def test_operator_selection_requires_live_digest_in_all_modes(self):
         from resolver import model_registry
         from scripts.release_agent_artifact import generate_release_agent_v238
@@ -163,33 +115,33 @@ class ModelRegistryTests(unittest.TestCase):
                 for action in ('promote', 'rollback'):
                     with self.subTest(runtime=name, managed=managed, action=action):
                         body = {'action':action, 'model':'model', 'observed_digest':self.digest, 'expected_current':'', 'identity_reviewed':True}
-                        verify = Mock(return_value='b'*64)
-                        target = vars(model_registry) if name == 'package' else namespace
+                        verifier = Mock()
+                        verifier.verify_artifact_digest.return_value = 'b'*64
                         env = {'INFRAOPS_MANAGED_MODEL_REGISTRY':managed, 'INFRAOPS_AI_LOCAL_PROVIDER':'ollama', 'INFRAOPS_LOCAL_AI_URL':'https://ai.example/', 'INFRAOPS_OLLAMA_IDENTITY_ORIGIN':'https://ai.example'}
-                        with patch.dict('os.environ', env, clear=True), patch.dict(target, {'local_model_artifact_digest':verify}):
+                        with patch.dict('os.environ', env, clear=True):
                             with self.assertRaisesRegex(ValueError, 'Live artifact identity mismatch'):
-                                request(self.db, body)
-                        verify.assert_called_once_with('https://ai.example', 'model')
+                                request(self.db, body, artifact_verifier=verifier)
+                        verifier.verify_artifact_digest.assert_called_once_with('https://ai.example', 'model')
                         self.assertEqual(self.current()['local_model'], '')
         body = {'action':'promote', 'model':'model', 'observed_digest':self.digest, 'expected_current':'', 'identity_reviewed':True}
         with patch.dict('os.environ', {}, clear=True):
             with self.assertRaisesRegex(ValueError, 'configured Ollama endpoint'):
                 model_registry_request(self.db, body)
         env = {'INFRAOPS_AI_LOCAL_PROVIDER':'ollama', 'INFRAOPS_LOCAL_AI_URL':'https://ai.example/', 'INFRAOPS_OLLAMA_IDENTITY_ORIGIN':'https://ai.example'}
-        with patch.dict('os.environ', env, clear=True), patch('resolver.model_registry.local_model_artifact_digest', return_value=self.digest):
-            self.assertEqual(model_registry_request(self.db, body)['status'], 'selected')
+        with patch.dict('os.environ', env, clear=True):
+            with self.assertRaisesRegex(ValueError, 'model_artifact_verifier_required'):
+                model_registry_request(self.db, body)
+            verifier = Mock()
+            verifier.verify_artifact_digest.return_value = self.digest
+            self.assertEqual(model_registry_request(self.db, body, artifact_verifier=verifier)['status'], 'selected')
         self.assertEqual(self.current()['local_model'], 'model')
         register_local_model(self.db, 'generated-model', self.digest)
         self.benchmark('generated-model')
         body.update(model='generated-model', expected_current='model')
-        with patch.dict('os.environ', env, clear=True), patch.dict(namespace, {'local_model_artifact_digest':Mock(return_value=self.digest)}):
-            self.assertEqual(namespace['model_registry_request'](self.db, body)['status'], 'selected')
-        self.assertEqual(self.current()['local_model'], 'generated-model')
-        insecure = dict(env, INFRAOPS_LOCAL_AI_URL='http://ai.example', INFRAOPS_OLLAMA_IDENTITY_ORIGIN='http://ai.example')
-        body.update(model='model', expected_current='generated-model', action='rollback')
-        for request in (model_registry_request, namespace['model_registry_request']):
-            with patch.dict('os.environ', insecure, clear=True), self.assertRaisesRegex(ValueError, 'Trusted HTTPS Ollama origin required'):
-                request(self.db, body)
+        verifier = Mock()
+        verifier.verify_artifact_digest.return_value = self.digest
+        with patch.dict('os.environ', env, clear=True):
+            self.assertEqual(namespace['model_registry_request'](self.db, body, artifact_verifier=verifier)['status'], 'selected')
         self.assertEqual(self.current()['local_model'], 'generated-model')
 
     def test_operator_selection_rejects_identity_from_another_endpoint_or_provider(self):
@@ -202,19 +154,59 @@ class ModelRegistryTests(unittest.TestCase):
         exec(compile(ast.Module(body=[node], type_ignores=[]), '<generated-request>', 'exec'), namespace)
         base = {'INFRAOPS_AI_LOCAL_PROVIDER':'ollama', 'INFRAOPS_LOCAL_AI_URL':'https://ai.example', 'INFRAOPS_OLLAMA_IDENTITY_ORIGIN':'https://ai.example'}
         for name, request in (('package', model_registry_request), ('generated', namespace['model_registry_request'])):
-            target = vars(model_registry) if name == 'package' else namespace
             for action in ('promote', 'rollback'):
                 body = {'action':action, 'model':'model', 'observed_digest':self.digest, 'expected_current':'', 'identity_reviewed':True}
                 for change in ({'INFRAOPS_LOCAL_AI_URL':'https://other.example'}, {'INFRAOPS_LOCAL_AI_URL':''},
                                {'INFRAOPS_LOCAL_AI_URL':'http://ai.example'}, {'INFRAOPS_AI_LOCAL_PROVIDER':'vllm'},
                                {'INFRAOPS_OLLAMA_IDENTITY_ORIGIN':'https://other.example'}):
                     with self.subTest(runtime=name, action=action, change=change):
-                        verify = Mock(return_value=self.digest)
-                        with patch.dict('os.environ', {**base, **change}, clear=True), patch.dict(target, {'local_model_artifact_digest':verify}):
+                        verifier = Mock()
+                        verifier.verify_artifact_digest.return_value = self.digest
+                        with patch.dict('os.environ', {**base, **change}, clear=True):
                             with self.assertRaisesRegex(ValueError, 'configured Ollama endpoint'):
-                                request(self.db, body)
-                        verify.assert_not_called()
+                                request(self.db, body, artifact_verifier=verifier)
+                        verifier.verify_artifact_digest.assert_not_called()
                         self.assertEqual(self.current()['local_model'], '')
+
+    def test_verified_deployment_acceptance_authorizes_only_exact_ollama_deployment(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree=ast.parse(generate_release_agent_v238()["agent"])
+        names=("model_registry_schema","model_registry_request","select_local_model")
+        nodes=[[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name==name][-1] for name in names]
+        namespace=dict(vars(model_registry))
+        exec(compile(ast.Module(body=nodes,type_ignores=[]),"<generated-deployment-acceptance>","exec"),namespace)
+        runtimes=(("package",model_registry_request,vars(model_registry)),("generated",namespace["model_registry_request"],namespace))
+        for runtime,request,target in runtimes:
+            with self.subTest(runtime=runtime):
+                model="accepted-"+runtime
+                provider="ollama-"+runtime
+                deployment="nuc-"+runtime
+                register_local_model(self.db,model,self.digest,capabilities=["diagnosis"])
+                self.benchmark(model)
+                discovery={"provider":provider,"kind":"ollama","backend":"local","endpoint":"https://ai.example","deployment_id":deployment,"capabilities":["diagnosis"],"metadata":{"models":[model],"artifact_sha256":"c"*64}}
+                discover_providers(self.db,Mock(discover=Mock(return_value=[discovery])),now=time.time())
+                env={"INFRAOPS_AI_LOCAL_PROVIDER":"ollama","INFRAOPS_LOCAL_AI_URL":"https://ai.example","INFRAOPS_OLLAMA_IDENTITY_ORIGIN":"https://ai.example","INFRAOPS_AI_LOCAL_PROVIDER_ID":provider,"INFRAOPS_AI_LOCAL_DEPLOYMENT_ID":deployment}
+                body={"action":"promote","model":model,"observed_digest":self.digest,"expected_current":self.current()["local_model"],"identity_reviewed":True}
+                verifier=Mock()
+                verifier.verify_artifact_digest.return_value=self.digest
+                with patch.dict("os.environ",env,clear=True):
+                    result=request(self.db,body,artifact_verifier=verifier)
+                self.assertTrue(result["inference_eligible"])
+                verifier.verify_artifact_digest.assert_called_once_with("https://ai.example",model)
+                self.assertEqual(eligible_model_for_inference(self.db,model,"diagnosis","local",provider_id=provider,provider_kind="ollama",endpoint="https://ai.example",deployment_id=deployment),model)
+                self.assertIsNone(eligible_model_for_inference(self.db,model,"diagnosis","local",provider_id=provider,provider_kind="ollama",endpoint="https://ai.example",deployment_id="other-deployment"))
+                self.assertIsNone(eligible_model_for_inference(self.db,model,"diagnosis","local",provider_id="other-provider",provider_kind="ollama",endpoint="https://ai.example",deployment_id=deployment))
+                self.assertIsNone(eligible_model_for_inference(self.db,model,"diagnosis","cloud",provider_id=provider,provider_kind="ollama",endpoint="https://ai.example",deployment_id=deployment))
+                self.assertIsNone(eligible_model_for_inference(self.db,model,"diagnosis","local",provider_id=provider,provider_kind="ollama",endpoint="https://ai.example",deployment_id=deployment,now=time.time()+8*86400))
+                with closing(sqlite3.connect(self.db)) as db:
+                    acceptance=db.execute("SELECT provider,provider_kind,backend,endpoint,deployment_id,model,artifact_sha256,source FROM ai_model_deployment_acceptance WHERE model=?",(model,)).fetchone()
+                    self.assertEqual(acceptance,(provider,"ollama","local","https://ai.example",deployment,model,self.digest,"verified_ollama_manifest"))
+                    self.assertEqual(db.execute("SELECT count(*) FROM ai_model_deployment_acceptance_history WHERE model=?",(model,)).fetchone()[0],1)
+                history=[row for row in local_model_registry_snapshot(self.db)["deployment_acceptance_history"] if row["model"]==model]
+                self.assertEqual(len(history),1)
+                self.assertEqual(history[0]["deployment_id"],deployment)
 
     def test_provider_discovery_lifecycle_capability_selection_and_fallback(self):
         class Discovery:
@@ -427,6 +419,29 @@ class ModelRegistryTests(unittest.TestCase):
                     self.assertEqual(db.execute('SELECT * FROM ai_model_provider_evidence_ambiguous').fetchall(), [('model',self.digest,1.0)])
                     self.assertEqual(db.execute('SELECT count(*) FROM ai_model_provider_evidence').fetchone()[0], 0)
                     self.assertEqual(db.execute('SELECT count(*) FROM ai_provider_observation_history').fetchone()[0], 2)
+
+    def test_provider_deployment_schema_migration_is_repeatable_and_preserves_legacy_rows(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree=ast.parse(generate_release_agent_v238()["agent"])
+        node=[item for item in tree.body if isinstance(item,ast.FunctionDef) and item.name=="model_registry_schema"][-1]
+        namespace=dict(vars(model_registry))
+        exec(compile(ast.Module(body=[node],type_ignores=[]),"<generated-registry-migration>","exec"),namespace)
+        for runtime,migrate in (("package",model_registry.model_registry_schema),("generated",namespace["model_registry_schema"])):
+            with self.subTest(runtime=runtime),tempfile.TemporaryDirectory() as folder:
+                database=Path(folder)/"legacy.sqlite"
+                with closing(sqlite3.connect(database)) as db,db:
+                    db.execute("CREATE TABLE ai_provider_registry (provider TEXT PRIMARY KEY,kind TEXT NOT NULL,backend TEXT NOT NULL,endpoint TEXT NOT NULL,state TEXT NOT NULL,capabilities_json TEXT NOT NULL,observed REAL NOT NULL,metadata_json TEXT NOT NULL)")
+                    db.execute("INSERT INTO ai_provider_registry VALUES ('legacy','ollama','local','https://old.example','active','[]',1.0,'{}')")
+                    db.execute("CREATE TABLE ai_provider_observation_history (id INTEGER PRIMARY KEY,provider TEXT NOT NULL,kind TEXT NOT NULL,backend TEXT NOT NULL,endpoint TEXT NOT NULL,observed REAL NOT NULL,claimed_models_json TEXT NOT NULL)")
+                    db.execute("INSERT INTO ai_provider_observation_history(provider,kind,backend,endpoint,observed,claimed_models_json) VALUES ('legacy','ollama','local','https://old.example',1.0,'[]')")
+                with closing(sqlite3.connect(database)) as db,db:
+                    migrate(db)
+                    migrate(db)
+                    self.assertEqual(db.execute("SELECT deployment_id FROM ai_provider_registry WHERE provider='legacy'").fetchone(),("",))
+                    self.assertEqual(db.execute("SELECT deployment_id FROM ai_provider_observation_history WHERE provider='legacy'").fetchone(),("",))
+                    self.assertEqual(db.execute("SELECT count(*) FROM ai_model_deployment_acceptance").fetchone()[0],0)
 
     def test_discovery_replaces_claims_and_rejects_stale_or_conflicting_snapshots(self):
         from resolver import model_registry
