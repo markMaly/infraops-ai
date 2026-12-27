@@ -1025,6 +1025,7 @@ jobs:
     # Post-suite CI matrix: never sign a mid-run snapshot as the final gate.
     needs:
       - tests
+      - phase3-digital-twin
       - v237-artifact-acceptance
       - v237-generated-runtime-recovery
       - grafana-webhook-generated-runtime-e2e
