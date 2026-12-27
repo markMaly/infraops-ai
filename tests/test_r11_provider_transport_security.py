@@ -1,9 +1,11 @@
 """Round 11 outbound provider URL, header, model, and redirect contracts."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import threading
 import unittest
 from unittest.mock import Mock
 
-from resolver.architecture import HttpProviderTransport, ProviderTransportConfig
+from resolver.architecture import HttpProviderTransport, ProviderTransportConfig, ProviderTransportError
 
 
 class Response:
@@ -51,6 +53,31 @@ class ProviderTransportSecurityTests(unittest.TestCase):
 		self.assertNotIn("secret", gemini_request.full_url)
 		self.assertNotIn("Authorization", gemini_request.headers)
 		self.assertEqual(json.loads(gemini_request.data)["contents"][0]["parts"][0]["text"], "prompt")
+
+	def test_default_opener_does_not_follow_redirect_or_forward_headers(self):
+		requests = []
+		class Handler(BaseHTTPRequestHandler):
+			def do_POST(self):
+				requests.append(self.path)
+				self.rfile.read(int(self.headers['Content-Length']))
+				self.send_response(307)
+				self.send_header('Location', f'http://127.0.0.1:{self.server.server_port}/sink')
+				self.end_headers()
+			def log_message(self, *_):
+				pass
+		server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+		thread = threading.Thread(target=server.serve_forever, daemon=True)
+		thread.start()
+		try:
+			transport = HttpProviderTransport()
+			url = f'http://127.0.0.1:{server.server_port}/start'
+			with self.assertRaises(ProviderTransportError):
+				transport._request('ollama', url, {'model': 'local'}, {'Authorization': 'fixture-secret'}, ProviderTransportConfig('local'))
+			self.assertEqual(requests, ['/start'])
+		finally:
+			server.shutdown()
+			server.server_close()
+			thread.join(timeout=5)
 
 	def test_gemini_rejects_mismatched_model_and_untrusted_authority_before_dispatch(self):
 		for endpoint in (

@@ -629,7 +629,7 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 		provider_kind=local_config.provider
 		if provider_kind in ('null','deterministic'):
 			raise RuntimeError('Local provider transport disabled')
-		transport=HttpProviderTransport(opener=urllib.request.build_opener(urllib.request.ProxyHandler({})))
+		transport=HttpProviderTransport()
 		config=ProviderTransportConfig(model=local_config.model, endpoint=local_config.endpoint, timeout=20.0)
 		try:
 			if provider_kind == 'ollama':
@@ -663,7 +663,7 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 			raise RuntimeError('Cloud provider transport disabled')
 		if not cloud_config.credential or not cloud_model:
 			raise RuntimeError('Cloud provider credentials or eligible model unavailable')
-		transport=HttpProviderTransport(opener=urllib.request.build_opener(urllib.request.ProxyHandler({})))
+		transport=HttpProviderTransport()
 		config=ProviderTransportConfig(model=cloud_config.model, api_key=cloud_config.credential, endpoint=cloud_config.endpoint, timeout=20.0)
 		projected=project(stage,labels,rows)
 		reservation=reserve_cost({'model': cloud_model, 'max_output_tokens': 1000},session,True)

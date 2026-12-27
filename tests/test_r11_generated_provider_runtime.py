@@ -18,6 +18,11 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		self.assertIn('"architecture/provider_transports"', generator238)
 		self.assertIn("globals().get('HttpProviderTransport')", runtime)
 		self.assertNotIn("from resolver.architecture import HttpProviderTransport", runtime)
+		tree = ast.parse(runtime)
+		resolver_ai = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'resolver_ai')
+		calls = [node for node in ast.walk(resolver_ai) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'HttpProviderTransport']
+		self.assertEqual(len(calls), 2)
+		self.assertTrue(all(not call.args and not call.keywords for call in calls))
 
 	def test_runtime_and_transport_parse(self):
 		ast.parse((ROOT / "resolver" / "runtime.py").read_text(encoding="utf-8"))
