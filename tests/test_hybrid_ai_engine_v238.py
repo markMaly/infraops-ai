@@ -1,8 +1,10 @@
 """V2.38 F1 Hybrid AI Engine — hermetic unit + integration coverage."""
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from resolver.hybrid_ai_engine import (
@@ -129,6 +131,21 @@ class HybridAiEngineV238Tests(unittest.TestCase):
         )
         self.assertFalse(result.ok)
         self.assertEqual(result.reason, "budget_exceeded")
+
+    def test_unreadable_cost_ledger_blocks_cloud_dispatch(self):
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("CREATE TABLE ai_cost (id TEXT PRIMARY KEY)")
+        calls = []
+        with self.assertRaises(sqlite3.OperationalError):
+            run_hybrid_ai(
+                prompt="Anything",
+                mode="cloud_only",
+                cloud_call=lambda prompt: calls.append(prompt),
+                cloud_configured=True,
+                local_configured=False,
+                database=self.db,
+            )
+        self.assertEqual(calls, [])
 
     def test_offline_and_null_local(self):
         selection = select_backends(mode="offline", local_configured=True, cloud_configured=True)

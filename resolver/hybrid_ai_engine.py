@@ -461,27 +461,24 @@ def reserve_cloud_budget(
             ).fetchone()[0]
             or 0.0
         )
-        try:
-            row = db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_cost'"
-            ).fetchone()
-            if row:
-                daily += float(
-                    db.execute(
-                        "SELECT COALESCE(SUM(usd),0) FROM ai_cost WHERE ts>=?",
-                        (day_start,),
-                    ).fetchone()[0]
-                    or 0.0
-                )
-                monthly += float(
-                    db.execute(
-                        "SELECT COALESCE(SUM(usd),0) FROM ai_cost WHERE ts>=?",
-                        (month_start,),
-                    ).fetchone()[0]
-                    or 0.0
-                )
-        except sqlite3.Error:
-            pass
+        row = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_cost'"
+        ).fetchone()
+        if row:
+            daily += float(
+                db.execute(
+                    "SELECT COALESCE(SUM(usd),0) FROM ai_cost WHERE ts>=?",
+                    (day_start,),
+                ).fetchone()[0]
+                or 0.0
+            )
+            monthly += float(
+                db.execute(
+                    "SELECT COALESCE(SUM(usd),0) FROM ai_cost WHERE ts>=?",
+                    (month_start,),
+                ).fetchone()[0]
+                or 0.0
+            )
         if daily + estimate_usd > daily_limit + 1e-12 or monthly + estimate_usd > monthly_limit + 1e-12:
             db.rollback()
             return None
