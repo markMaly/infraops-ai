@@ -18,6 +18,7 @@ from resolver.hybrid_ai_engine import (
     record_token_usage,
     reserve_cloud_budget,
     run_hybrid_ai,
+    settle_cloud_reservation,
     select_backends,
     validate_structured_response,
 )
@@ -111,6 +112,46 @@ class HybridAiEngineV238Tests(unittest.TestCase):
         budget = budget_dashboard(self.db, daily_limit=1.0, monthly_limit=10.0)
         self.assertGreaterEqual(budget.daily_spent, 0.0)
         self.assertFalse(budget.blocked)
+
+    def test_cloud_reservation_settlement_is_idempotent_and_conflict_safe(self):
+        reservation = reserve_cloud_budget(
+            self.db,
+            estimate_usd=0.01,
+            session="settlement-retry",
+            provider="openai",
+            daily_limit=1.0,
+            monthly_limit=10.0,
+        )
+        self.assertIsNotNone(reservation)
+        measured_cost = settle_cloud_reservation(
+            self.db,
+            reservation,
+            prompt_tokens=12,
+            completion_tokens=4,
+        )
+        self.assertEqual(
+            settle_cloud_reservation(
+                self.db,
+                reservation,
+                prompt_tokens=12,
+                completion_tokens=4,
+            ),
+            measured_cost,
+        )
+        with self.assertRaisesRegex(ValueError, "reservation_settlement_conflict"):
+            settle_cloud_reservation(
+                self.db,
+                reservation,
+                prompt_tokens=13,
+                completion_tokens=4,
+            )
+        with closing(sqlite3.connect(self.db)) as db:
+            row = db.execute(
+                "SELECT prompt_tokens, completion_tokens, estimated_usd, status "
+                "FROM hybrid_ai_token_usage WHERE id=?",
+                (reservation,),
+            ).fetchone()
+        self.assertEqual(row, (12, 4, measured_cost, "ok"))
 
     def test_budget_blocks_when_exceeded(self):
         record_token_usage(

@@ -529,8 +529,14 @@ def settle_cloud_reservation(
     billable: bool = True,
 ) -> float:
     """Convert a budget reservation into measured usage (or mark failed)."""
+    if type(prompt_tokens) is not int or not 0 <= prompt_tokens <= 2_000_000:
+        raise ValueError("invalid_prompt_tokens")
+    if type(completion_tokens) is not int or not 0 <= completion_tokens <= 2_000_000:
+        raise ValueError("invalid_completion_tokens")
     if status not in ("ok", "failed", "cancelled"):
         raise ValueError("invalid_usage_status")
+    if type(billable) is not bool:
+        raise ValueError("invalid_billable_flag")
     rate = _TOKEN_USD["cloud"] if billable else 0.0
     cost = round((prompt_tokens + completion_tokens) * rate, 8)
     db = _hybrid_ai_connect(database)
@@ -539,17 +545,32 @@ def settle_cloud_reservation(
         # Keep the reserved USD if settlement cost is lower — reservation already
         # gated the spend; never reduce ledger after concurrent callers checked it.
         row = db.execute(
-            "SELECT estimated_usd FROM hybrid_ai_token_usage WHERE id=?",
+            "SELECT estimated_usd, prompt_tokens, completion_tokens, status "
+            "FROM hybrid_ai_token_usage WHERE id=?",
             (reservation_id,),
         ).fetchone()
         if row is None:
             db.rollback()
             raise ValueError("unknown_reservation")
-        reserved = float(row[0] or 0.0)
-        final_cost = max(reserved, cost) if billable else 0.0
+        reserved, prior_prompt, prior_completion, prior_status = row
+        if str(prior_status) != "reserved":
+            if (
+                str(prior_status) == status
+                and int(prior_prompt) == prompt_tokens
+                and int(prior_completion) == completion_tokens
+            ):
+                db.commit()
+                return float(reserved or 0.0)
+            db.rollback()
+            raise ValueError("reservation_settlement_conflict")
+        reserved_cost = float(reserved or 0.0)
+        if not math.isfinite(reserved_cost) or reserved_cost < 0:
+            db.rollback()
+            raise ValueError("invalid_reservation_amount")
+        final_cost = max(reserved_cost, cost) if billable else 0.0
         db.execute(
             "UPDATE hybrid_ai_token_usage SET prompt_tokens=?, completion_tokens=?, "
-            "estimated_usd=?, estimated=?, status=? WHERE id=?",
+            "estimated_usd=?, estimated=?, status=? WHERE id=? AND status='reserved'",
             (prompt_tokens, completion_tokens, final_cost, 1, status, reservation_id),
         )
         db.commit()
