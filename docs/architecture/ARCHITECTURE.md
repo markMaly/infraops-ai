@@ -31,8 +31,10 @@ directory is for isolated exercises, not production authorization.
   Established migration, protocol, compatibility and release artifact versions
   are permitted when required by their contracts. The CI architecture gate
   checks selected remediation-style production module and package names under
-  `resolver`, including namespace package directories containing Python files;
-  its remaining `bootstrap/phase2_wiring.py` exception is legacy debt pending
+  `resolver`, including abbreviated round/finding identifiers and workaround names
+  and namespace package directories containing Python files; tests and scripts are
+  not yet covered by this naming gate. Its remaining `bootstrap/phase2_wiring.py`
+  exception is legacy debt pending
   consumer migration, not a pattern permitted for new modules. The gate is not
   a complete semantic naming validator.
 - Preserve transaction boundaries, atomic outbox publication, durable execution

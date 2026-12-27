@@ -14,7 +14,7 @@ LEGACY_PHASE_MODULES = frozenset({
     "bootstrap/phase2_wiring.py",
 })
 PROHIBITED_MODULE_NAME = re.compile(
-    r"(?:^|_)(?:(?:phase|round|wave|audit|aud)_?r?\d+|hotfix|temporary|temp|final|fix)(?:_|$)"
+    r"(?:^|_)(?:(?:phase|round|wave|audit|aud)_?r?\d+|r\d+|p\d+[a-z]?|hotfix|temporary|temp|final|fix|workaround)(?:_|$)"
     r"|(?:^|_)new$"
 )
 

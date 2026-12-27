@@ -1,4 +1,4 @@
-"""P2-E — architecture enforcement: layers, cycles, policy bypass, domain purity."""
+"""Architecture enforcement: layers, cycles, policy bypass and domain purity."""
 from __future__ import annotations
 
 import ast
@@ -32,10 +32,11 @@ class ArchitectureEnforcementTests(unittest.TestCase):
             names = ("round13_fix.py", "wave_36_remediation.py", "phase2_extra.py",
                      "audit_13_fix.py", "aud_r4_fix.py", "final_patch.py",
                      "temporary_adapter.py", "provider_hotfix.py", "provider_fix_v2.py",
-                     "runtime_new.py")
+                     "runtime_new.py", "r11_provider.py", "p0_remediation.py",
+                     "p2e_architecture.py", "provider_workaround.py")
             for name in names:
                 (root / name).touch()
-            for name in ("audit_retention.py", "preventive_remediation.py", "runtime_v233.py"):
+            for name in ("audit_retention.py", "preventive_remediation.py", "runtime_v233.py", "ntp4_protocol.py"):
                 (root / name).touch()
             legacy = root / "bootstrap" / "phase2_wiring.py"
             legacy.parent.mkdir()
