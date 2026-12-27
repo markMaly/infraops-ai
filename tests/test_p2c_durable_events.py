@@ -1,9 +1,11 @@
 """P2-C — durable event store: idempotency, projections, crash rebuild, full replay."""
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from resolver.domain.contracts.events import infrastructure_event
@@ -18,6 +20,51 @@ class DurableEventStoreTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_nullable_observation_migration_recovers_stale_temp_table(self):
+        legacy_db = Path(self.tmp.name) / "legacy-events.db"
+        with closing(sqlite3.connect(legacy_db)) as db:
+            db.execute(
+                "CREATE TABLE infra_events("
+                "sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE, "
+                "idempotency_key TEXT UNIQUE, type TEXT NOT NULL, source TEXT NOT NULL, "
+                "subject TEXT NOT NULL, observed_at REAL NOT NULL, causation_id TEXT, "
+                "correlation_id TEXT, schema_version TEXT NOT NULL, body TEXT NOT NULL)"
+            )
+            db.execute(
+                "CREATE TABLE infra_projections("
+                "name TEXT PRIMARY KEY, rebuilt_at REAL NOT NULL, "
+                "last_sequence INTEGER NOT NULL, snapshot TEXT NOT NULL)"
+            )
+            db.execute(
+                "INSERT INTO infra_events VALUES(1,?,?,?,?,?,?,?,?,?,?)",
+                ("legacy-event", "legacy-idem", "incident.firing", "grafana", "inc-1",
+                 100.0, None, "corr-1", "infra-event-v1", "{}"),
+            )
+            db.execute(
+                "CREATE TABLE infra_events_observed_nullable("
+                "sequence INTEGER PRIMARY KEY, interrupted_copy TEXT)"
+            )
+            db.commit()
+
+        store = SqliteEventStore(legacy_db)
+        store.ensure_schema()
+        with closing(sqlite3.connect(legacy_db)) as db:
+            observed = next(
+                row
+                for row in db.execute("PRAGMA table_info(infra_events)").fetchall()
+                if row[1] == "observed_at"
+            )
+            self.assertEqual(observed[3], 0)
+            self.assertIsNone(
+                db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='infra_events_observed_nullable'"
+                ).fetchone()
+            )
+            event = db.execute(
+                "SELECT event_id, idempotency_key, observed_at FROM infra_events"
+            ).fetchone()
+        self.assertEqual(event, ("legacy-event", "legacy-idem", 100.0))
 
     def test_append_identity_and_idempotency(self):
         event = infrastructure_event(

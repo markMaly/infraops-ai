@@ -40,69 +40,11 @@ class SqliteEventStore:
     def ensure_schema(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path)) as db:
-            db.execute(
-                """
-                CREATE TABLE IF NOT EXISTS infra_events (
-                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-                    event_id TEXT NOT NULL UNIQUE,
-                    idempotency_key TEXT UNIQUE,
-                    type TEXT NOT NULL,
-                    source TEXT NOT NULL,
-                    subject TEXT NOT NULL,
-                    observed_at REAL,
-                    causation_id TEXT,
-                    correlation_id TEXT,
-                    schema_version TEXT NOT NULL,
-                    body TEXT NOT NULL
-                )
-                """
-            )
-            db.execute(
-                """
-                CREATE TABLE IF NOT EXISTS infra_projections (
-                    name TEXT PRIMARY KEY,
-                    rebuilt_at REAL NOT NULL,
-                    last_sequence INTEGER NOT NULL,
-                    projection_version INTEGER NOT NULL DEFAULT 0,
-                    snapshot TEXT NOT NULL
-                )
-                """
-            )
-            db.execute(
-                """
-                CREATE TABLE IF NOT EXISTS infra_projection_items (
-                    name TEXT NOT NULL,
-                    event_id TEXT NOT NULL,
-                    sequence INTEGER NOT NULL DEFAULT 0,
-                    body TEXT NOT NULL,
-                    PRIMARY KEY (name, event_id)
-                )
-                """
-            )
-            db.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_infra_projection_items_seq
-                    ON infra_projection_items(name, sequence)
-                """
-            )
-            cols = {
-                row[1]
-                for row in db.execute("PRAGMA table_info(infra_projections)").fetchall()
-            }
-            if "projection_version" not in cols:
-                db.execute(
-                    "ALTER TABLE infra_projections "
-                    "ADD COLUMN projection_version INTEGER NOT NULL DEFAULT 0"
-                )
-            event_cols = {
-                row[1]: row[3]
-                for row in db.execute("PRAGMA table_info(infra_events)").fetchall()
-            }
-            # Allow missing observation time to persist as NULL (never fabricate now).
-            if event_cols.get("observed_at") == 1:
+            db.execute("BEGIN IMMEDIATE")
+            try:
                 db.execute(
                     """
-                    CREATE TABLE infra_events_observed_nullable (
+                    CREATE TABLE IF NOT EXISTS infra_events (
                         sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                         event_id TEXT NOT NULL UNIQUE,
                         idempotency_key TEXT UNIQUE,
@@ -119,20 +61,87 @@ class SqliteEventStore:
                 )
                 db.execute(
                     """
-                    INSERT INTO infra_events_observed_nullable(
-                        sequence, event_id, idempotency_key, type, source, subject,
-                        observed_at, causation_id, correlation_id, schema_version, body
+                    CREATE TABLE IF NOT EXISTS infra_projections (
+                        name TEXT PRIMARY KEY,
+                        rebuilt_at REAL NOT NULL,
+                        last_sequence INTEGER NOT NULL,
+                        projection_version INTEGER NOT NULL DEFAULT 0,
+                        snapshot TEXT NOT NULL
                     )
-                    SELECT sequence, event_id, idempotency_key, type, source, subject,
-                           observed_at, causation_id, correlation_id, schema_version, body
-                    FROM infra_events
                     """
                 )
-                db.execute("DROP TABLE infra_events")
                 db.execute(
-                    "ALTER TABLE infra_events_observed_nullable RENAME TO infra_events"
+                    """
+                    CREATE TABLE IF NOT EXISTS infra_projection_items (
+                        name TEXT NOT NULL,
+                        event_id TEXT NOT NULL,
+                        sequence INTEGER NOT NULL DEFAULT 0,
+                        body TEXT NOT NULL,
+                        PRIMARY KEY (name, event_id)
+                    )
+                    """
                 )
-            db.commit()
+                db.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_infra_projection_items_seq
+                        ON infra_projection_items(name, sequence)
+                    """
+                )
+                cols = {
+                    row[1]
+                    for row in db.execute(
+                        "PRAGMA table_info(infra_projections)"
+                    ).fetchall()
+                }
+                if "projection_version" not in cols:
+                    db.execute(
+                        "ALTER TABLE infra_projections "
+                        "ADD COLUMN projection_version INTEGER NOT NULL DEFAULT 0"
+                    )
+                event_cols = {
+                    row[1]: row[3]
+                    for row in db.execute("PRAGMA table_info(infra_events)").fetchall()
+                }
+                # Allow missing observation time to persist as NULL (never fabricate now).
+                if event_cols.get("observed_at") == 1:
+                    db.execute("DROP TABLE IF EXISTS infra_events_observed_nullable")
+                    db.execute(
+                        """
+                        CREATE TABLE infra_events_observed_nullable (
+                            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                            event_id TEXT NOT NULL UNIQUE,
+                            idempotency_key TEXT UNIQUE,
+                            type TEXT NOT NULL,
+                            source TEXT NOT NULL,
+                            subject TEXT NOT NULL,
+                            observed_at REAL,
+                            causation_id TEXT,
+                            correlation_id TEXT,
+                            schema_version TEXT NOT NULL,
+                            body TEXT NOT NULL
+                        )
+                        """
+                    )
+                    db.execute(
+                        """
+                        INSERT INTO infra_events_observed_nullable(
+                            sequence, event_id, idempotency_key, type, source, subject,
+                            observed_at, causation_id, correlation_id, schema_version, body
+                        )
+                        SELECT sequence, event_id, idempotency_key, type, source, subject,
+                               observed_at, causation_id, correlation_id, schema_version, body
+                        FROM infra_events
+                        """
+                    )
+                    db.execute("DROP TABLE infra_events")
+                    db.execute(
+                        "ALTER TABLE infra_events_observed_nullable RENAME TO infra_events"
+                    )
+                db.execute("COMMIT")
+            except Exception:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
 
     @staticmethod
     def normalize_event(event: Mapping[str, Any]) -> dict[str, Any]:
