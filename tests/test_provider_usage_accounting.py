@@ -8,10 +8,11 @@ import threading
 import time
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 from resolver.architecture import HttpProviderTransport, ProviderTransportConfig, ProviderTransportError
 from resolver.architecture.ai_providers import ProviderResponse, normalize_provider_response
@@ -112,7 +113,7 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 					namespace = {
 						'mode': 'cloud_only', 'resolver_settings': lambda: {'ai_mode': 'cloud_only'},
 						'resolver_database': SimpleNamespace(connect=connect), 'DB': 'fixture',
-						'case': {'fingerprint': 'fp', 'event': '{}'}, 'json': json,
+						'case': {'id': 'case', 'generation': 1, 'fingerprint': 'fp', 'event': '{}'}, 'json': json,
 						'cloud_diagnostic_prompt': lambda *_: 'safe', 'stage': 'analysis',
 						'HttpProviderTransport': lambda: transport, 'ProviderTransportConfig': ProviderTransportConfig,
 						'ProviderTransportError': ProviderTransportError, 'cloud_config': provider,
@@ -121,7 +122,8 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 					}
 					cloud_call = compile_cloud(cloud, namespace)
 					self.assertEqual(cloud_call(), 'verified advisory')
-					reserve.assert_called_once_with({'model': 'model-x', 'input': 'safe', 'max_output_tokens': 1000}, 'session', True)
+					reserve.assert_called_once_with({'model': 'model-x', 'input': 'safe', 'max_output_tokens': 1000}, 'session', True, provider='openai', operation_id=ANY)
+					self.assertRegex(reserve.call_args.kwargs['operation_id'], r'^resolver:[a-f0-9]{64}$')
 					transport.openai.assert_called_once()
 					self.assertEqual(transport.openai.call_args.args[1], 'safe')
 					if input_tokens is None:
@@ -162,7 +164,7 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 				projected = 'safe-projection-' + 'x'*15000
 				namespace = {'mode':'cloud_only', 'resolver_settings':lambda:{'ai_mode':'cloud_only'},
 					'resolver_database':SimpleNamespace(connect=connect), 'DB':database,
-					'case':{'fingerprint':'fp', 'event':'{}'}, 'json':json, 'cloud_diagnostic_prompt':lambda *_:projected,
+					'case':{'id':'case', 'generation':1, 'fingerprint':'fp', 'event':'{}'}, 'json':json, 'cloud_diagnostic_prompt':lambda *_:projected,
 					'stage':'analysis', 'HttpProviderTransport':lambda:transport, 'ProviderTransportConfig':ProviderTransportConfig,
 					'ProviderTransportError':ProviderTransportError, 'cloud_config':SimpleNamespace(provider='openai', credential='fixture', model='model-x', endpoint='https://api.openai.com/v1/responses'),
 					'cloud_model':'model-x', 'session':'session', 'reserve_cost':ledger['reserve_cost'], 'settle_cost':Mock(), 'check_model_eligibility':Mock()}
@@ -193,10 +195,10 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 					getattr(transport, provider).assert_not_called()
 				self.assertEqual(legacy_calls, [])
 				namespace['cloud_config'].provider = 'openai'
-				self.assertEqual(compile_cloud(cloud, namespace)(), 'advisory')
-				self.assertEqual(legacy_calls, [({'model':'model-x', 'input':projected, 'max_output_tokens':1000}, 'session', True)])
-				transport.openai.assert_called_once()
-				transport.openai.reset_mock()
+				with self.assertRaises(TypeError):
+					compile_cloud(cloud, namespace)()
+				self.assertEqual(legacy_calls, [])
+				transport.openai.assert_not_called()
 				namespace['reserve_cost'] = ledger['reserve_cost']
 				self.assertEqual(compile_cloud(cloud, namespace)(), 'advisory')
 				transport.openai.assert_called_once()
@@ -208,6 +210,82 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 					self.assertEqual(row[1], 'reserved')
 					self.assertNotIn(projected, repr(db.execute('SELECT * FROM ai_cost').fetchall()))
 				namespace['settle_cost'].assert_not_called()
+
+	def test_cloud_claim_prevents_concurrent_and_restarted_dispatch(self):
+		import test_upgrade_v232 as legacy
+		from scripts.release_agent_artifact import generate_release_agent_v238
+		app_source = (ROOT / 'source' / 'app.py').read_text(encoding='utf-8')
+		sources = (('package', (ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8'), app_source),
+			('v232', legacy.UPGRADE.embedded_runtime(), app_source),
+			('generated', generate_release_agent_v238()['agent'], None))
+		for name, runtime_source, host_source in sources:
+			with self.subTest(runtime=name), tempfile.TemporaryDirectory() as directory:
+				tree=ast.parse(runtime_source)
+				runtime=[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='resolver_ai'][-1]
+				cloud=next(node for node in runtime.body if isinstance(node,ast.FunctionDef) and node.name=='cloud')
+				host=ast.parse(host_source if host_source is not None else runtime_source)
+				reserve=[node for node in host.body if isinstance(node,ast.FunctionDef) and node.name=='reserve_cost'][-1]
+				database=str(Path(directory)/'ledger.sqlite')
+				with closing(sqlite3.connect(database)) as db,db:
+					db.execute('CREATE TABLE ai_cost (id TEXT PRIMARY KEY, ts REAL, session TEXT, kind TEXT, model TEXT, input INTEGER, cached INTEGER, output INTEGER, usd REAL, state TEXT)')
+					db.execute('CREATE TABLE usage (ts REAL)')
+					db.execute('CREATE TABLE incidents (session TEXT)')
+				settings={'calls':500,'daily':1,'monthly':1,'incident':1,'prior_today_usd':0,'prior_month_usd':0}
+				def cost_sum(db, where='', args=()):
+					return db.execute('SELECT COALESCE(SUM(usd),0) FROM ai_cost '+where,args).fetchone()[0]
+				ledger={'sqlite3':sqlite3,'DB':database,'RATES':{'model-x':(1,0.1,2)},'json':json,'math':math,
+					'uuid':uuid,'time':time,'periods':lambda:(None,0,0),'budget_settings':lambda db:settings,'cost_sum':cost_sum}
+				exec(compile(ast.Module(body=[reserve],type_ignores=[]),'<reservation>','exec'),ledger)
+				transport=SimpleNamespace(openai=Mock(side_effect=TimeoutError('ambiguous dispatch')))
+				@contextmanager
+				def connect(_):
+					yield SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchall=lambda: []))
+				env={'mode':'cloud_only','resolver_settings':lambda:{'ai_mode':'cloud_only'},
+					'resolver_database':SimpleNamespace(connect=connect),'DB':database,'case':{'id':'case','generation':1,'fingerprint':'fp','event':'{}'},
+					'json':json,'cloud_diagnostic_prompt':lambda *_:'safe','stage':'analysis','HttpProviderTransport':lambda:transport,
+					'ProviderTransportConfig':ProviderTransportConfig,'ProviderTransportError':ProviderTransportError,
+					'cloud_config':SimpleNamespace(provider='openai',credential='fixture',model='model-x',endpoint='https://api.openai.com/v1/responses'),
+					'cloud_model':'model-x','session':'session','reserve_cost':ledger['reserve_cost'],'settle_cost':Mock(),'check_model_eligibility':Mock()}
+				barrier=threading.Barrier(2)
+				def attempt():
+					call=compile_cloud(cloud,dict(env))
+					barrier.wait(timeout=10)
+					try:
+						call()
+					except (RuntimeError,TimeoutError) as exc:
+						return str(exc)
+					return 'unexpected success'
+				with ThreadPoolExecutor(max_workers=2) as pool:
+					outcomes=list(pool.map(lambda _:attempt(),range(2)))
+				self.assertCountEqual(outcomes,['ambiguous dispatch','AI operation already reserved; reconciliation required'])
+				with self.assertRaisesRegex(RuntimeError,'AI operation already reserved'):
+					compile_cloud(cloud,dict(env))()
+				transport.openai.assert_called_once()
+				with closing(sqlite3.connect(database)) as db:
+					self.assertEqual(db.execute('SELECT count(*),state FROM ai_cost').fetchone(),(1,'reserved'))
+					self.assertEqual(db.execute('SELECT count(*) FROM usage').fetchone()[0],1)
+
+	def test_missing_episode_identity_prevents_paid_dispatch(self):
+		tree=ast.parse((ROOT/'resolver'/'runtime.py').read_text(encoding='utf-8'))
+		runtime=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='resolver_ai')
+		cloud=next(node for node in runtime.body if isinstance(node,ast.FunctionDef) and node.name=='cloud')
+		transport=SimpleNamespace(openai=Mock())
+		@contextmanager
+		def connect(_):
+			yield SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchall=lambda: []))
+		reserve=Mock()
+		env={'mode':'cloud_only','resolver_settings':lambda:{'ai_mode':'cloud_only'},'resolver_database':SimpleNamespace(connect=connect),
+			'DB':'fixture','case':{'fingerprint':'fp','event':'{}'},'json':json,'cloud_diagnostic_prompt':lambda *_:'safe','stage':'analysis',
+			'HttpProviderTransport':lambda:transport,'ProviderTransportConfig':ProviderTransportConfig,'ProviderTransportError':ProviderTransportError,
+			'cloud_config':SimpleNamespace(provider='openai',credential='fixture',model='model-x',endpoint='https://api.openai.com/v1/responses'),
+			'cloud_model':'model-x','session':'session','reserve_cost':reserve,'settle_cost':Mock(),'check_model_eligibility':Mock()}
+		for case in ({'fingerprint':'fp','event':'{}'}, {'id':'case','generation':True,'fingerprint':'fp','event':'{}'},
+				{'id':'case','generation':0,'fingerprint':'fp','event':'{}'}):
+			env['case']=case
+			with self.assertRaisesRegex(RuntimeError,'Durable AI operation identity unavailable'):
+				compile_cloud(cloud,dict(env))()
+		reserve.assert_not_called()
+		transport.openai.assert_not_called()
 
 	def test_unknown_usage_retains_persisted_ai_cost_reservation(self):
 		tree = ast.parse((ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8'))
@@ -230,12 +308,12 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 			namespace = {
 				'mode': 'cloud_only', 'resolver_settings': lambda: {'ai_mode': 'cloud_only'},
 				'resolver_database': SimpleNamespace(connect=connect), 'DB': database,
-				'case': {'fingerprint': 'fp', 'event': '{}'}, 'json': json,
+				'case': {'id': 'case', 'generation': 1, 'fingerprint': 'fp', 'event': '{}'}, 'json': json,
 				'cloud_diagnostic_prompt': lambda *_: 'safe', 'stage': 'analysis',
 				'HttpProviderTransport': lambda: transport, 'ProviderTransportConfig': ProviderTransportConfig,
 				'ProviderTransportError': ProviderTransportError,
 				'cloud_config': SimpleNamespace(provider='openai', credential='fixture', model='model-x', endpoint='https://api.openai.com/v1/responses'),
-				'cloud_model': 'model-x', 'session': 'session', 'reserve_cost': lambda _payload, _session, _incident: 'reservation-id',
+				'cloud_model': 'model-x', 'session': 'session', 'reserve_cost': lambda _payload, _session, _incident, **kwargs: 'reservation-id',
 				'settle_cost': settle_globals['settle_cost'], 'check_model_eligibility': Mock(),
 			}
 			cloud_call = compile_cloud(cloud, namespace)

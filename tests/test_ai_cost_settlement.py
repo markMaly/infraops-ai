@@ -197,6 +197,60 @@ class AiCostReservationTests(unittest.TestCase):
 				db.execute('DELETE FROM ai_cost')
 				db.execute('DELETE FROM usage')
 
+	def test_operation_claims_are_atomic_durable_and_legacy_safe(self):
+		payload = {'model':'model', 'max_output_tokens':100}
+		for name in self.nodes:
+			with self.subTest(runtime=name):
+				reserve = self.reserve_function(name)
+				key = 'resolver:' + ('a' if name == 'source' else 'b') * 64
+				barrier = threading.Barrier(2)
+				def attempt():
+					barrier.wait(timeout=10)
+					try:
+						return reserve(payload, name, True, operation_id=key)
+					except RuntimeError as exc:
+						return str(exc)
+				with ThreadPoolExecutor(max_workers=2) as pool:
+					outcomes = list(pool.map(lambda _: attempt(), range(2)))
+				self.assertEqual(outcomes.count('AI operation already reserved; reconciliation required'), 1)
+				reservation = next(value for value in outcomes if value != 'AI operation already reserved; reconciliation required')
+				settle_env = {'sqlite3':sqlite3, 'DB':self.database, 'RATES':{'model':(1,0.1,2)}}
+				exec(compile(ast.Module(body=[self.settlements[name]],type_ignores=[]),'<settlement>','exec'),settle_env)
+				self.assertEqual(settle_env['settle_cost'](reservation, {'usage':{'input_tokens':2,'output_tokens':1}}), 'measured')
+				with self.assertRaisesRegex(RuntimeError, 'AI operation already reserved'):
+					self.reserve_function(name)(payload, 'different-session', True, operation_id=key)
+				with closing(sqlite3.connect(self.database)) as db:
+					self.assertEqual(db.execute('SELECT count(*) FROM ai_cost WHERE operation_id=?', (key,)).fetchone()[0], 1)
+					self.assertEqual(db.execute('SELECT count(*) FROM usage').fetchone()[0], 1)
+				with closing(sqlite3.connect(self.database)) as db, db:
+					db.execute('DELETE FROM ai_cost')
+					db.execute('DELETE FROM usage')
+				reserve(payload, name, True)
+				with self.assertRaisesRegex(RuntimeError, 'Legacy AI operation history is ambiguous'):
+					reserve(payload, name, True, operation_id=key)
+				for invalid in ('', 'resolver:'+'z'*64, True):
+					with self.assertRaisesRegex(ValueError, 'invalid_cost_operation_id'):
+						reserve(payload, name, True, operation_id=invalid)
+				with self.assertRaisesRegex(ValueError, 'invalid_cost_operation_context'):
+					reserve(payload, '', True, operation_id=key)
+				with closing(sqlite3.connect(self.database)) as db, db:
+					self.assertEqual(db.execute('SELECT count(*) FROM ai_cost').fetchone()[0], 1)
+					db.execute('DELETE FROM ai_cost')
+					db.execute('DELETE FROM usage')
+
+	def test_operation_migration_rolls_back_with_reservation_failure(self):
+		payload = {'model':'model', 'max_output_tokens':100}
+		with closing(sqlite3.connect(self.database)) as db, db:
+			db.execute("CREATE TRIGGER reject_operation_usage BEFORE INSERT ON usage BEGIN SELECT RAISE(ABORT, 'injected'); END")
+		for name in self.nodes:
+			with self.subTest(runtime=name):
+				reserve = self.reserve_function(name)
+				with self.assertRaisesRegex(sqlite3.IntegrityError, 'injected'):
+					reserve(payload, name, True, operation_id='resolver:'+'a'*64)
+				with closing(sqlite3.connect(self.database)) as db:
+					self.assertNotIn('operation_id', {row[1] for row in db.execute('PRAGMA table_info(ai_cost)')})
+					self.assertEqual(db.execute('SELECT count(*) FROM ai_cost').fetchone()[0], 0)
+
 	def test_concurrent_reservations_cannot_overspend(self):
 		for name in self.nodes:
 			with self.subTest(runtime=name):

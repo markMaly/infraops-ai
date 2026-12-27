@@ -183,14 +183,20 @@ and monthly budget exposure, including reservations from earlier periods. Cloud
 resolver reservations estimate the privacy-projected prompt sent to the provider;
 the prompt itself is not stored in the ledger. The existing tariffs are OpenAI-only:
 other cloud providers fail closed even if they report an OpenAI model name, until
-provider-specific verified tariffs and settlement are implemented. The legacy
-three-argument reservation contract is used only for OpenAI dispatch, preserving
-compatibility with historical embedded hosts; other providers require an explicit
-provider argument, which those hosts do not accept. This byte-based estimate is
+provider-specific verified tariffs and settlement are implemented. Resolver cloud
+calls require a reservation keyed by incident ID, generation and stage. The key is
+stored atomically in the existing ledger and remains claimed even after settlement;
+replays, concurrent calls, and subsequent attempts in the same episode stage are
+blocked. This conservative policy can prevent legitimate repeated planning within an
+episode. Legacy reservations in the same session cannot be attributed safely and
+block new keyed calls. Hosts with only the old reservation contract fail closed;
+upgrades must quiesce older processes before admitting work. The separate legacy chat
+path is not covered by this resolver operation claim. This byte-based estimate is
 not a provider-guaranteed token or cost upper bound. The budget response reports
 carried exposure and the oldest 50 unresolved reservations, with the total count
 and truncation status; historical measured usage remains attributed to its original
-period. This read-only inventory does not implement
-dispatch idempotency or reconciliation, and never retries or releases a reservation.
+period. This read-only inventory does not implement authorized reconciliation and
+never retries or releases a reservation. The ledger does not yet distinguish proven
+non-dispatch from ambiguous outcomes or provide a disaster-recovery fencing scheme.
 
 V2.38 first wave (Hybrid AI Engine, Intelligent Discovery, Command Center, Infrastructure Assistant) is documented in `docs/architecture/v238-intelligent-infrastructure.md`.

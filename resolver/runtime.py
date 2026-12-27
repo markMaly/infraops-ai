@@ -677,10 +677,14 @@ def resolver_ai(case, stage, prompt, session, jira_references=None, *, runtime_p
 				raise RuntimeError('Cloud inference already attempted for this operation')
 			cloud_attempted = True
 		cost_payload={'model': cloud_model, 'input': projected, 'max_output_tokens': 1000}
-		if provider_kind == 'openai':
-			reservation=reserve_cost(cost_payload,session,True)
-		else:
-			reservation=reserve_cost(cost_payload,session,True,provider=provider_kind)
+		ident=case.get('id')
+		generation=case.get('generation')
+		if not isinstance(ident,str) or not ident or len(ident)>512 or type(generation) is not int or generation<1 or stage not in ('analysis','resolution','verification'):
+			raise RuntimeError('Durable AI operation identity unavailable')
+		import hashlib
+		identity=json.dumps([ident,generation,stage],ensure_ascii=True,separators=(',',':')).encode('ascii')
+		operation_id='resolver:'+hashlib.sha256(identity).hexdigest()
+		reservation=reserve_cost(cost_payload,session,True,provider=provider_kind,operation_id=operation_id)
 		check_model_eligibility('cloud', cloud_config)
 		try:
 			if provider_kind == 'anthropic':

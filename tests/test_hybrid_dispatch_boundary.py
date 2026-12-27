@@ -73,7 +73,7 @@ class HybridDispatchBoundaryTests(unittest.TestCase):
 				ports.provider_transport = None
 			elif use_ports == 'missing':
 				ports = build_runtime_ports()
-		case = {'id': 'case', 'fingerprint': 'fingerprint', 'event': '{}'}
+		case = {'id': 'case', 'generation': 1, 'fingerprint': 'fingerprint', 'event': '{}'}
 		def invoke():
 			with patch.dict('os.environ', {}, clear=True):
 				return env['resolver_ai'](case, 'analysis', 'private evidence', 'session', runtime_ports=ports)

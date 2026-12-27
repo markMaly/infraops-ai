@@ -549,9 +549,12 @@ def periods():
 def cost_sum(db,where='',args=()):
     return db.execute('select coalesce(sum(usd),0) from ai_cost '+where,args).fetchone()[0]
 
-def reserve_cost(payload,session,incident,*,provider='openai'):
+def reserve_cost(payload,session,incident,*,provider='openai',operation_id=None):
     from contextlib import closing
+    import re
     if provider!='openai': raise RuntimeError('Provider has no verified local tariff; paid calls blocked')
+    if operation_id is not None and (not isinstance(operation_id,str) or not re.fullmatch(r'resolver:[a-f0-9]{64}',operation_id)): raise ValueError('invalid_cost_operation_id')
+    if operation_id is not None and (not isinstance(session,str) or not session or incident is not True): raise ValueError('invalid_cost_operation_context')
     if not isinstance(payload,dict) or not isinstance(payload.get('model'),str): raise ValueError('invalid_cost_payload')
     maximum=payload.get('max_output_tokens')
     if type(maximum) is not int or maximum<=0: raise ValueError('invalid_cost_output_limit')
@@ -565,6 +568,14 @@ def reserve_cost(payload,session,incident,*,provider='openai'):
     ident=uuid.uuid4().hex
     with closing(sqlite3.connect(DB,timeout=20)) as db,db:
         db.execute('begin immediate')
+        if operation_id is not None:
+            if 'operation_id' not in {row[1] for row in db.execute('pragma table_info(ai_cost)')}:
+                db.execute('alter table ai_cost add column operation_id text')
+            db.execute('create unique index if not exists ai_cost_operation_id on ai_cost(operation_id)')
+            if db.execute('select 1 from ai_cost where operation_id=?',(operation_id,)).fetchone():
+                raise RuntimeError('AI operation already reserved; reconciliation required')
+            if db.execute('select 1 from ai_cost where session=? and operation_id is null limit 1',(session,)).fetchone():
+                raise RuntimeError('Legacy AI operation history is ambiguous; reconciliation required')
         now,day,month=periods(); ts=time.time()
         settings=budget_settings(db)
         n=db.execute('select count(*) from usage where ts>?',(ts-86400,)).fetchone()[0]
@@ -575,7 +586,12 @@ def reserve_cost(payload,session,incident,*,provider='openai'):
         if linked: checks.append(('incident',"where session=? and kind='incident'",(session,),0))
         for k,w,args,baseline in checks:
             if cost_sum(db,w,args)+baseline+estimate>settings[k]+1e-12: raise RuntimeError('AI budget blocked: '+k)
-        db.execute('insert into ai_cost values (?,?,?,?,?,?,?,?,?,?)',(ident,ts,session,'incident' if linked else 'chat',model,0,0,0,estimate,'reserved'))
+        columns='id,ts,session,kind,model,input,cached,output,usd,state'
+        values=(ident,ts,session,'incident' if linked else 'chat',model,0,0,0,estimate,'reserved')
+        if operation_id is not None:
+            db.execute('insert into ai_cost ('+columns+',operation_id) values (?,?,?,?,?,?,?,?,?,?,?)',(*values,operation_id))
+        else:
+            db.execute('insert into ai_cost ('+columns+') values (?,?,?,?,?,?,?,?,?,?)',values)
         db.execute('insert into usage values (?)',(ts,))
     return ident
 
