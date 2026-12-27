@@ -23,6 +23,7 @@ def model_registry_schema(db):
         db.execute("CREATE TABLE ai_model_provider_evidence (model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, provider TEXT NOT NULL, provider_kind TEXT NOT NULL, endpoint TEXT NOT NULL, discovered REAL NOT NULL, PRIMARY KEY(model, provider, endpoint), FOREIGN KEY(model) REFERENCES ai_model_registry(model))")
     db.execute("CREATE TABLE IF NOT EXISTS ai_model_switches (id INTEGER PRIMARY KEY, previous TEXT NOT NULL, selected TEXT NOT NULL, action TEXT NOT NULL, observed REAL NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS ai_model_acceptance (model TEXT PRIMARY KEY, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS ai_model_acceptance_history (id INTEGER PRIMARY KEY, model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL, source TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS ai_provider_registry (provider TEXT PRIMARY KEY, kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, state TEXT NOT NULL, capabilities_json TEXT NOT NULL, observed REAL NOT NULL, metadata_json TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS ai_provider_observation_history (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, observed REAL NOT NULL, claimed_models_json TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS ai_model_capabilities (model TEXT NOT NULL, capability TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(model, capability), FOREIGN KEY(model) REFERENCES ai_model_registry(model))")
@@ -268,7 +269,12 @@ def select_local_model(database,model,observed_digest,expected_current,*,action=
         data["local_model"]=model
         db.execute("UPDATE resolver_settings SET data=? WHERE id=1",(json.dumps(data,allow_nan=False),))
         db.execute("UPDATE ai_model_registry SET state='validated' WHERE model=?",(model,))
+        db.execute("""INSERT INTO ai_model_acceptance_history(model,artifact_sha256,benchmark_digest,accepted,source)
+            SELECT a.model,a.artifact_sha256,a.benchmark_digest,a.accepted,'legacy_snapshot' FROM ai_model_acceptance a
+            WHERE a.model=? AND NOT EXISTS (SELECT 1 FROM ai_model_acceptance_history h
+                WHERE h.model=a.model AND h.artifact_sha256=a.artifact_sha256 AND h.benchmark_digest=a.benchmark_digest AND h.accepted=a.accepted)""",(model,))
         db.execute("INSERT INTO ai_model_acceptance VALUES (?,?,?,?) ON CONFLICT(model) DO UPDATE SET artifact_sha256=excluded.artifact_sha256,benchmark_digest=excluded.benchmark_digest,accepted=excluded.accepted",(model,row[0],evidence,now))
+        db.execute("INSERT INTO ai_model_acceptance_history(model,artifact_sha256,benchmark_digest,accepted,source) VALUES (?,?,?,?,?)",(model,row[0],evidence,now,'operator_selection'))
         db.execute("INSERT INTO ai_model_switches(previous,selected,action,observed) VALUES (?,?,?,?)",(expected_current,model,action,now))
     return {"status":"selected","model":model,"authority":"none"}
 
@@ -277,7 +283,9 @@ def local_model_registry_snapshot(database):
     with closing(sqlite3.connect(database)) as db,db:
         model_registry_schema(db)
         history=db.execute("SELECT previous,selected,action,observed FROM ai_model_switches ORDER BY id DESC LIMIT 50").fetchall()
+        acceptance_history=db.execute("SELECT model,artifact_sha256,benchmark_digest,accepted,source FROM ai_model_acceptance_history ORDER BY id DESC LIMIT 50").fetchall()
     snapshot["history"]=[dict(zip(("previous","selected","action","observed"),r)) for r in history]
+    snapshot["acceptance_history"]=[dict(zip(("model","artifact_sha256","benchmark_digest","accepted","source"),r)) for r in acceptance_history]
     return snapshot
 
 

@@ -48,6 +48,41 @@ class ModelRegistryTests(unittest.TestCase):
         select_local_model(self.db,"old",self.digest,"new",action="rollback")
         self.assertEqual(self.current(),{"local_model":"old","emergency_stop":True})
         self.assertEqual(len(local_model_registry_snapshot(self.db)["history"]),3)
+        self.assertEqual([row['model'] for row in local_model_registry_snapshot(self.db)['acceptance_history']], ['old','new','old'])
+
+    def test_acceptance_history_preserves_legacy_and_rolls_back_atomically(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree = ast.parse(generate_release_agent_v238()['agent'])
+        nodes = [[node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name][-1]
+                 for name in ('model_registry_schema', 'select_local_model', 'local_model_registry_snapshot')]
+        namespace = dict(vars(model_registry))
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), '<generated-registry>', 'exec'), namespace)
+        for runtime, select, snapshot in (('package', select_local_model, local_model_registry_snapshot),
+                                          ('generated', namespace['select_local_model'], namespace['local_model_registry_snapshot'])):
+            with self.subTest(runtime=runtime):
+                model = 'model-' + runtime
+                register_local_model(self.db, model, self.digest)
+                self.benchmark(model)
+                old = (model, self.digest, 'b'*64, 1.0)
+                with closing(sqlite3.connect(self.db)) as db, db:
+                    db.execute('INSERT INTO ai_model_acceptance VALUES (?,?,?,?)', old)
+                    db.execute("CREATE TRIGGER reject_acceptance_history BEFORE INSERT ON ai_model_acceptance_history WHEN NEW.source='operator_selection' BEGIN SELECT RAISE(ABORT,'history failure'); END")
+                current = self.current()['local_model']
+                with self.assertRaisesRegex(sqlite3.IntegrityError, 'history failure'):
+                    select(self.db, model, self.digest, current)
+                self.assertEqual(self.current()['local_model'], current)
+                with closing(sqlite3.connect(self.db)) as db, db:
+                    self.assertEqual(db.execute('SELECT * FROM ai_model_acceptance WHERE model=?', (model,)).fetchone(), old)
+                    self.assertEqual(db.execute('SELECT count(*) FROM ai_model_acceptance_history WHERE model=?', (model,)).fetchone()[0], 0)
+                    self.assertEqual(db.execute('SELECT state FROM ai_model_registry WHERE model=?', (model,)).fetchone()[0], 'candidate')
+                    db.execute('DROP TRIGGER reject_acceptance_history')
+                select(self.db, model, self.digest, current)
+                rows = [row for row in snapshot(self.db)['acceptance_history'] if row['model'] == model]
+                self.assertEqual([row['source'] for row in rows], ['operator_selection', 'legacy_snapshot'])
+                self.assertEqual(rows[1]['benchmark_digest'], 'b'*64)
+                self.assertIsNone(eligible_model_for_inference(self.db, model, 'diagnosis', 'local'))
 
     def test_rejects_unvalidated_and_stale_selection(self):
         register_local_model(self.db,"model",self.digest)

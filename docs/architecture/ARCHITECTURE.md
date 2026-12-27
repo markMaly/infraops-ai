@@ -143,8 +143,11 @@ transactional append-only history records provider-scoped model-name claims from
 new observations; it does not backfill old snapshots or verify artifact identity.
 Discovery no longer writes or deletes the legacy model provider evidence table;
 existing rows and model-wide acceptance remain available for audit but are not
-trusted for inference. A provider omitted from the result is not automatically
-removed. All registry-based AI inference selection currently fails closed, for
+trusted for inference. Each subsequent promotion or rollback records its acceptance
+and preserves any overwritten legacy acceptance transactionally in an audit history;
+only the last surviving pre-migration snapshot can be preserved, not earlier lost
+versions. A provider omitted from the result is not automatically removed. All
+registry-based AI inference selection currently fails closed, for
 both local and cloud models, including previously accepted models. Operator model
 promotion does not authorize inference. Re-enabling requires a trusted immutable
 deployment identity, verified artifact or cloud identity evidence, and benchmark
