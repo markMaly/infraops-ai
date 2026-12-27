@@ -267,6 +267,13 @@ class ModelRegistryTests(unittest.TestCase):
                         request(self.db,refresh,artifact_verifier=verifier)
                     verifier.verify_artifact_digest.return_value=self.digest
                     renewed=request(self.db,refresh,artifact_verifier=verifier)
+                    verifier.verify_artifact_digest.return_value="c"*64
+                    with self.assertRaisesRegex(ValueError,"Model artifact unavailable"):
+                        request(self.db,{
+                            "action":"revalidate","model":model,"expected_current":model,
+                            "identity_reviewed":True,
+                        },artifact_verifier=verifier)
+                    verifier.verify_artifact_digest.return_value=self.digest
                     verifier.reset_mock()
                     renewed_live=request(self.db,{
                         "action":"revalidate","model":model,"expected_current":model,
