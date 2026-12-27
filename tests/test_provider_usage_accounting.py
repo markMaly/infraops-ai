@@ -46,10 +46,10 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 	def test_absent_and_invalid_usage_across_providers(self):
 		cases = (
 			('openai', {'status': 'completed', 'output_text': 'ok'}, 'usage', 'input_tokens', 'output_tokens'),
-			('anthropic', {'content': [{'type': 'text', 'text': 'ok'}]}, 'usage', 'input_tokens', 'output_tokens'),
-			('gemini', {'candidates': [{'content': {'parts': [{'text': 'ok'}]}}]}, 'usageMetadata', 'promptTokenCount', 'candidatesTokenCount'),
+			('anthropic', {'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': 'ok'}]}, 'usage', 'input_tokens', 'output_tokens'),
+			('gemini', {'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': 'ok'}]}}]}, 'usageMetadata', 'promptTokenCount', 'candidatesTokenCount'),
 			('openai_compatible', {'choices': [{'finish_reason': 'stop', 'message': {'content': 'ok'}}]}, 'usage', 'prompt_tokens', 'completion_tokens'),
-			('ollama', {'message': {'content': 'ok'}}, None, 'prompt_eval_count', 'eval_count'),
+			('ollama', {'done': True, 'done_reason': 'stop', 'message': {'role': 'assistant', 'content': 'ok'}}, None, 'prompt_eval_count', 'eval_count'),
 		)
 		for method, body, usage_key, input_key, output_key in cases:
 			with self.subTest(provider=method):

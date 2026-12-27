@@ -56,7 +56,7 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		exec(compile(ast.Module(body=[classes[-1]], type_ignores=[]), '<generated-transport>', 'exec'), transport_globals)
 		opener = MagicMock()
 		response = opener.open.return_value.__enter__.return_value
-		response.read.return_value = b'{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}'
+		response.read.return_value = b'{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]}'
 		response.status = 200
 		response.headers = {}
 		transport = transport_globals['HttpProviderTransport'](opener=opener)
@@ -66,6 +66,14 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		self.assertEqual(request.full_url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent')
 		self.assertEqual(request.headers['X-goog-api-key'], 'gemini-secret')
 		self.assertNotIn('secret', request.full_url)
+		for method, payload in (
+			('gemini', b'{"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"partial"}]}}]}'),
+			('anthropic', b'{"stop_reason":"tool_use","content":[{"type":"text","text":"partial"}]}'),
+			('ollama', b'{"done":true,"done_reason":"length","message":{"role":"assistant","content":"partial"}}'),
+		):
+			response.read.return_value = payload
+			with self.subTest(method=method), self.assertRaises(provider_transports.ProviderTransportError):
+				getattr(transport, method)(config, 'prompt')
 		opener.reset_mock()
 		for provider in ('openai', 'anthropic'):
 			with self.subTest(provider=provider), self.assertRaisesRegex(ValueError, 'provider_endpoint_not_authorized'):

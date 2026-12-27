@@ -30,7 +30,7 @@ class Response:
 class ProviderTransportSecurityTests(unittest.TestCase):
 	def setUp(self):
 		self.opener = Mock()
-		self.opener.open.return_value = Response({"status": "completed", "output_text": "ok", "content": [{"type": "text", "text": "ok"}], "candidates": [{"content": {"parts": [{"text": "ok"}]}}]})
+		self.opener.open.return_value = Response({"status": "completed", "output_text": "ok", "stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}], "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "ok"}]}}]})
 		self.transport = HttpProviderTransport(opener=self.opener, clock=lambda: 1.0)
 
 	def request(self):

@@ -123,16 +123,25 @@ class HttpProviderTransport:
 	def ollama(self, config: ProviderTransportConfig, prompt: str) -> ProviderResponse:
 		payload = {"model": config.model, "messages": [{"role": "user", "content": prompt}], "stream": False, "options": {"num_predict": 1000}}
 		data, _ = self._request("ollama", (config.endpoint or "http://127.0.0.1:11434").rstrip("/") + "/api/chat", payload, {}, config)
-		message = data.get("message") if isinstance(data.get("message"), dict) else {}
+		message = data.get("message")
+		if (data.get("done") is not True or data.get("done_reason") != "stop" or not isinstance(message, dict)
+				or message.get("role") != "assistant" or message.get("tool_calls") not in (None, [])
+				or not isinstance(message.get("content"), str) or not message["content"].strip()):
+			raise ProviderTransportError("ollama", {"kind": "incomplete_provider_response", "retryable": False})
 		usage = data if "prompt_eval_count" in data or "eval_count" in data else None
 		input_tokens, output_tokens = _transport_usage("ollama", usage, "prompt_eval_count", "eval_count")
-		return ProviderResponse(str(message.get("content") or ""), input_tokens, output_tokens, str(data.get("model") or config.model), str(data.get("created_at") or ""))
+		return ProviderResponse(message["content"], input_tokens, output_tokens, str(data.get("model") or config.model), str(data.get("created_at") or ""))
 
 	def anthropic(self, config: ProviderTransportConfig, prompt: str) -> ProviderResponse:
 		payload = {"model": config.model, "max_tokens": 1000, "messages": [{"role": "user", "content": prompt}]}
 		data, _ = self._request("anthropic", config.endpoint or "https://api.anthropic.com/v1/messages", payload, {"x-api-key": config.api_key, "anthropic-version": "2023-06-01"}, config)
-		content = data.get("content") if isinstance(data.get("content"), list) else []
-		text = "".join(str(item.get("text", "")) for item in content if isinstance(item, dict) and item.get("type") == "text")
+		content = data.get("content")
+		if (data.get("stop_reason") != "end_turn" or not isinstance(content, list) or not content
+				or any(not isinstance(item, dict) or item.get("type") != "text" or not isinstance(item.get("text"), str) for item in content)):
+			raise ProviderTransportError("anthropic", {"kind": "incomplete_provider_response", "retryable": False})
+		text = "".join(item["text"] for item in content)
+		if not text.strip():
+			raise ProviderTransportError("anthropic", {"kind": "response_text_unavailable", "retryable": False})
 		input_tokens, output_tokens = _transport_usage("anthropic", data.get("usage"), "input_tokens", "output_tokens", provided="usage" in data)
 		return ProviderResponse(text, input_tokens, output_tokens, str(data.get("model") or config.model), str(data.get("id") or ""))
 
@@ -144,10 +153,18 @@ class HttpProviderTransport:
 			raise ValueError("gemini_endpoint_model_mismatch")
 		payload = {"contents": [{"role": "user", "parts": [{"text": prompt}]}], "generationConfig": {"maxOutputTokens": 1000}}
 		data, _ = self._request("gemini", url, payload, {"x-goog-api-key": config.api_key}, config)
-		candidates = data.get("candidates") if isinstance(data.get("candidates"), list) else []
-		content = candidates[0].get("content", {}) if candidates and isinstance(candidates[0], dict) else {}
-		parts = content.get("parts", []) if isinstance(content, dict) else []
-		text = "".join(str(part.get("text", "")) for part in parts if isinstance(part, dict))
+		candidates = data.get("candidates")
+		if (not isinstance(candidates, list) or len(candidates) != 1 or not isinstance(candidates[0], dict)
+				or candidates[0].get("finishReason") != "STOP"):
+			raise ProviderTransportError("gemini", {"kind": "incomplete_provider_response", "retryable": False})
+		content = candidates[0].get("content")
+		parts = content.get("parts") if isinstance(content, dict) else None
+		if (not isinstance(parts, list) or not parts or any(not isinstance(part, dict) or not isinstance(part.get("text"), str)
+				or part.get("thought") is True or any(key in part for key in ("functionCall", "functionResponse", "executableCode", "codeExecutionResult")) for part in parts)):
+			raise ProviderTransportError("gemini", {"kind": "invalid_provider_response", "retryable": False})
+		text = "".join(part["text"] for part in parts)
+		if not text.strip():
+			raise ProviderTransportError("gemini", {"kind": "response_text_unavailable", "retryable": False})
 		input_tokens, output_tokens = _transport_usage("gemini", data.get("usageMetadata"), "promptTokenCount", "candidatesTokenCount", provided="usageMetadata" in data)
 		return ProviderResponse(text, input_tokens, output_tokens, config.model, "")
 

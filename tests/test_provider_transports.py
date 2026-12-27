@@ -82,12 +82,41 @@ class ProviderTransportTests(unittest.TestCase):
 		self.assertEqual(result.text, 'advice')
 
 	def test_anthropic_gemini_and_ollama(self):
-		result = self.call({"id": "m1", "model": "model-x", "content": [{"type": "text", "text": "ok"}], "usage": {"input_tokens": 2, "output_tokens": 3}}, "anthropic")
+		result = self.call({"id": "m1", "model": "model-x", "stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}], "usage": {"input_tokens": 2, "output_tokens": 3}}, "anthropic")
 		self.assertEqual(result.output_tokens, 3)
-		result = self.call({"candidates": [{"content": {"parts": [{"text": "ok"}]}}], "usageMetadata": {"promptTokenCount": 2, "candidatesTokenCount": 3}}, "gemini", "https://generativelanguage.googleapis.com/v1beta/models/model-x:generateContent")
+		result = self.call({"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "ok"}]}}], "usageMetadata": {"promptTokenCount": 2, "candidatesTokenCount": 3}}, "gemini", "https://generativelanguage.googleapis.com/v1beta/models/model-x:generateContent")
 		self.assertEqual(result.text, "ok")
-		result = self.call({"model": "model-x", "message": {"content": "ok"}, "prompt_eval_count": 2, "eval_count": 3}, "ollama")
+		result = self.call({"model": "model-x", "done": True, "done_reason": "stop", "message": {"role": "assistant", "content": "ok"}, "prompt_eval_count": 2, "eval_count": 3}, "ollama")
 		self.assertEqual(result.input_tokens, 2)
+
+	def test_native_providers_reject_incomplete_tool_bearing_and_malformed_output(self):
+		cases = {
+			'anthropic': [
+				{'content': [{'type': 'text', 'text': 'partial'}]},
+				{'stop_reason': 'max_tokens', 'content': [{'type': 'text', 'text': 'partial'}]},
+				{'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': 'ok'}, {'type': 'tool_use'}]},
+				{'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': 42}]},
+				{'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': ' '}]},
+			],
+			'gemini': [
+				{'candidates': [{'content': {'parts': [{'text': 'partial'}]}}]},
+				{'candidates': [{'finishReason': 'MAX_TOKENS', 'content': {'parts': [{'text': 'partial'}]}}]},
+				{'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': 'ok'}, {'functionCall': {}}]}}]},
+				{'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': 42}]}}]},
+				{'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': ' ', 'thought': True}]}}]},
+			],
+			'ollama': [
+				{'message': {'role': 'assistant', 'content': 'partial'}},
+				{'done': True, 'done_reason': 'length', 'message': {'role': 'assistant', 'content': 'partial'}},
+				{'done': True, 'done_reason': 'stop', 'message': {'role': 'assistant', 'content': 'ok', 'tool_calls': [{}]}},
+				{'done': True, 'done_reason': 'stop', 'message': {'role': 'user', 'content': 'ok'}},
+				{'done': True, 'done_reason': 'stop', 'message': {'role': 'assistant', 'content': 42}},
+			],
+		}
+		for method, responses in cases.items():
+			for payload in responses:
+				with self.subTest(method=method, payload=payload), self.assertRaises(ProviderTransportError):
+					self.call(payload, method)
 
 	def test_transport_enforces_request_response_and_configuration_bounds(self):
 		for timeout in (0, -1, 121, float('nan'), float('inf'), True):
