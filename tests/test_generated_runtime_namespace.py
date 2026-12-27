@@ -7,9 +7,11 @@ The generator rewrites self-shadowing imports instead of relying on host aliases
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib.util
 import json
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -82,6 +84,48 @@ class FlattenNamespaceCollisionTests(unittest.TestCase):
         self.assertIn("import datetime", flat)
         self.assertIn("from datetime import timedelta", flat)
         self.assertNotIn("datetime.datetime", flat)
+
+    def test_rewrite_preserves_original_fstring_quotes(self):
+        sample = (
+            "from datetime import datetime, timedelta\n"
+            "def build(question, window):\n"
+            "    lines = [f'Briefing: {question}', f\"Window ({window['timezone']})\"]\n"
+            "    return datetime.fromtimestamp(0) + timedelta(hours=1), lines\n"
+        )
+        flat = self.v238.flatten_module(sample)
+        self.assertIn("import datetime\n", flat)
+        self.assertIn("from datetime import timedelta\n", flat)
+        self.assertIn("f'Briefing: {question}'", flat)
+        self.assertIn('f"Window ({window[\'timezone\']})"', flat)
+        self.assertIn("datetime.datetime.fromtimestamp", flat)
+        compile(flat, "flatten-fstring", "exec")
+
+    def test_rewrite_function_has_no_unparse_call(self):
+        src = Path(self.v238.__file__).read_text(encoding="utf-8")
+        start = src.index("def _rewrite_stdlib_self_shadow_imports")
+        end = src.index("\ndef flatten_module")
+        body = src[start:end]
+        self.assertIn("AUD-R5-01", body)
+        self.assertIsNone(re.search(r"(?<!`)ast\.unparse\s*\(", body))
+
+    def test_hermetic_micro_documented(self):
+        from scripts.release_agent_artifact import HERMETIC_CPYTHON_MICRO
+
+        self.assertEqual(HERMETIC_CPYTHON_MICRO, "3.12.3")
+        wf = (ROOT / ".github" / "workflows" / "staging-acceptance.yml").read_text(encoding="utf-8")
+        self.assertGreaterEqual(wf.count('python-version: "3.12.3"'), 2)
+        m610 = (ROOT / ".github" / "workflows" / "m610-security.yml").read_text(encoding="utf-8")
+        self.assertIn("python-version: '3.12.3'", m610)
+
+    def test_double_flatten_identical(self):
+        raw = (ROOT / "resolver" / "application" / "use_cases" / "daily_briefing.py").read_text(encoding="utf-8")
+        a = self.v238.flatten_module(raw)
+        b = self.v238.flatten_module(raw)
+        self.assertEqual(a, b)
+        self.assertEqual(hashlib.sha256(a.encode()).hexdigest(), hashlib.sha256(b.encode()).hexdigest())
+        self.assertNotIn("from datetime import datetime", a)
+        tree = ast.parse(a)
+        self.assertNotIn("datetime", self.v238._self_shadowing_stdlib_imports(tree))
 
     def test_generated_agent_has_no_datetime_class_shadow(self):
         self.assertNotIn("from datetime import datetime", self.agent)
