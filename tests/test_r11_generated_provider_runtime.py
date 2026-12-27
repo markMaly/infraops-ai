@@ -4,7 +4,7 @@ import ast
 import builtins
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -41,6 +41,23 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		exec(compile(ast.Module(body=[registry_requests[-1]], type_ignores=[]), '<registry>', 'exec'), namespace)
 		with self.assertRaisesRegex(ValueError, 'provider_discovery_requires_server_side_observation'):
 			namespace['model_registry_request']('unused', {'action': 'discover', 'providers': []})
+		from resolver.architecture import provider_transports
+		classes = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'HttpProviderTransport']
+		self.assertTrue(classes)
+		transport_globals = dict(vars(provider_transports))
+		exec(compile(ast.Module(body=[classes[-1]], type_ignores=[]), '<generated-transport>', 'exec'), transport_globals)
+		opener = MagicMock()
+		response = opener.open.return_value.__enter__.return_value
+		response.read.return_value = b'{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}'
+		response.status = 200
+		response.headers = {}
+		transport = transport_globals['HttpProviderTransport'](opener=opener)
+		config = provider_transports.ProviderTransportConfig('gemini-test', api_key='gemini-secret')
+		self.assertEqual(transport.gemini(config, 'prompt').text, 'ok')
+		request = opener.open.call_args.args[0]
+		self.assertEqual(request.full_url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent')
+		self.assertEqual(request.headers['X-goog-api-key'], 'gemini-secret')
+		self.assertNotIn('secret', request.full_url)
 
 	def test_package_and_generated_runtime_resolve_registry_without_package_dependency(self):
 		from scripts.release_agent_artifact import generate_release_agent_v238

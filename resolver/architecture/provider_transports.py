@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import json
 import ipaddress
+import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .ai_providers import ProviderResponse, classify_provider_error
@@ -32,7 +33,7 @@ class ProviderTransportConfig:
 	model: str
 	timeout: float = 20.0
 	max_response_bytes: int = 1_048_576
-	api_key: str = ""
+	api_key: str = field(default="", repr=False)
 	endpoint: str = ""
 
 
@@ -62,7 +63,7 @@ class HttpProviderTransport:
 		except ValueError as exc:
 			if str(exc).startswith("provider_endpoint_"):
 				raise
-		if parts.query and "key=" in parts.query and "generativelanguage.googleapis.com" not in (parts.hostname or ""):
+		if parts.query:
 			raise ValueError("provider_endpoint_query_not_allowed")
 
 	def _request(self, provider: str, url: str, payload: dict[str, Any], headers: dict[str, str], config: ProviderTransportConfig) -> tuple[dict[str, Any], float]:
@@ -121,10 +122,13 @@ class HttpProviderTransport:
 		return ProviderResponse(text, int(usage.get("input_tokens", 0)), int(usage.get("output_tokens", 0)), str(data.get("model") or config.model), str(data.get("id") or ""))
 
 	def gemini(self, config: ProviderTransportConfig, prompt: str) -> ProviderResponse:
+		if not isinstance(config.model, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", config.model):
+			raise ValueError("invalid_gemini_model")
+		url = f"https://generativelanguage.googleapis.com/v1beta/models/{config.model}:generateContent"
+		if config.endpoint and config.endpoint != url:
+			raise ValueError("gemini_endpoint_model_mismatch")
 		payload = {"contents": [{"role": "user", "parts": [{"text": prompt}]}], "generationConfig": {"maxOutputTokens": 1000}}
-		url = (config.endpoint or f"https://generativelanguage.googleapis.com/v1beta/models/{config.model}:generateContent")
-		separator = "&" if "?" in url else "?"
-		data, _ = self._request("gemini", url + separator + "key=" + urllib.parse.quote(config.api_key, safe=""), payload, {}, config)
+		data, _ = self._request("gemini", url, payload, {"x-goog-api-key": config.api_key}, config)
 		candidates = data.get("candidates") if isinstance(data.get("candidates"), list) else []
 		content = candidates[0].get("content", {}) if candidates and isinstance(candidates[0], dict) else {}
 		parts = content.get("parts", []) if isinstance(content, dict) else []

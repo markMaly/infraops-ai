@@ -21,6 +21,8 @@ class ProviderConfigurationTests(unittest.TestCase):
 		self.assertEqual(openai.credential, "openai-secret")
 		self.assertEqual(anthropic.credential, "anthropic-secret")
 		self.assertEqual(gemini.credential, "gemini-secret")
+		for config in (openai, anthropic, gemini):
+			self.assertNotIn(config.credential, repr(config))
 		self.assertEqual(openai.model, "gpt-x")
 		self.assertEqual(openai.endpoint, "https://api.openai.com/v1/responses")
 		self.assertEqual(anthropic.endpoint, "https://api.anthropic.com/v1/messages")

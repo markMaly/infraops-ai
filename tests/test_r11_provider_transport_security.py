@@ -46,8 +46,25 @@ class ProviderTransportSecurityTests(unittest.TestCase):
 		self.assertEqual(json.loads(anthropic_request.data)["model"], "claude-test")
 		self.transport.gemini(ProviderTransportConfig("gemini-test", api_key="gemini-secret", endpoint="https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent"), "prompt")
 		gemini_request = self.request()
-		self.assertIn("key=gemini-secret", gemini_request.full_url)
-		self.assertNotIn("anthropic-secret", gemini_request.full_url)
+		self.assertEqual(gemini_request.full_url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent")
+		self.assertEqual(gemini_request.headers["X-goog-api-key"], "gemini-secret")
+		self.assertNotIn("secret", gemini_request.full_url)
+		self.assertNotIn("Authorization", gemini_request.headers)
+		self.assertEqual(json.loads(gemini_request.data)["contents"][0]["parts"][0]["text"], "prompt")
+
+	def test_gemini_rejects_mismatched_model_and_untrusted_authority_before_dispatch(self):
+		for endpoint in (
+			"https://generativelanguage.googleapis.com/v1beta/models/other:generateContent",
+			"https://generativelanguage.googleapis.com.evil.test/v1beta/models/gemini-test:generateContent",
+			"https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent?key=secret",
+		):
+			with self.subTest(endpoint=endpoint), self.assertRaises(ValueError):
+				self.transport.gemini(ProviderTransportConfig("gemini-test", api_key="gemini-secret", endpoint=endpoint), "prompt")
+		self.opener.open.assert_not_called()
+		with self.assertRaises(ValueError):
+			self.transport.gemini(ProviderTransportConfig("../other", api_key="gemini-secret"), "prompt")
+		self.opener.open.assert_not_called()
+		self.assertNotIn("gemini-secret", repr(ProviderTransportConfig("gemini-test", api_key="gemini-secret")))
 
 	def test_redirect_and_cloud_authority_are_rejected(self):
 		with self.assertRaises(ValueError):

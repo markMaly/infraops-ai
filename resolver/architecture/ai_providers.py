@@ -270,7 +270,7 @@ class ResolvedProviderConfig:
     provider: str
     endpoint: str
     model: str
-    credential: str = ""
+    credential: str = field(default="", repr=False)
 
     @property
     def transport_enabled(self) -> bool:
