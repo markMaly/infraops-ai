@@ -604,7 +604,7 @@ def reserve_cost(payload,session,incident,*,provider='openai',operation_id=None)
 
 def transition_cost_dispatch(ident,target):
     from contextlib import closing
-    if target not in ('started','not_dispatched'):
+    if target not in ('started','not_dispatched','completed_unknown'):
         raise ValueError('invalid_cost_dispatch_transition')
     with closing(sqlite3.connect(DB,timeout=20)) as db,db:
         db.execute('begin immediate')
@@ -613,7 +613,8 @@ def transition_cost_dispatch(ident,target):
             columns={column[1] for column in db.execute('pragma table_info(ai_cost)')}
             if 'tariff_snapshot' not in columns: raise RuntimeError('AI dispatch tariff snapshot unavailable')
             condition=' and tariff_snapshot is not null'
-        changed=db.execute("update ai_cost set dispatch_state=? where id=? and operation_id is not null and state='reserved' and dispatch_state='reserved'"+condition,(target,ident)).rowcount
+        previous='started' if target=='completed_unknown' else 'reserved'
+        changed=db.execute("update ai_cost set dispatch_state=? where id=? and operation_id is not null and state='reserved' and dispatch_state=?"+condition,(target,ident,previous)).rowcount
         if changed!=1:
             raise RuntimeError('AI dispatch reservation is not available')
     return target
@@ -676,7 +677,7 @@ def settle_cost(ident,response):
         if not row: raise ValueError('cost_reservation_not_found')
         model,previous_input,previous_cached,previous_output,state,operation_id,dispatch_state,tariff_snapshot=row
         if state not in ('reserved','measured'): raise ValueError('invalid_cost_reservation_state')
-        if operation_id is not None and dispatch_state!='started': raise ValueError('cost_dispatch_not_started')
+        if operation_id is not None and dispatch_state not in ('started','completed_unknown'): raise ValueError('cost_dispatch_not_started')
         if 'usage' not in response:
             if state=='measured': raise ValueError('cost_settlement_already_measured')
             return 'reconciliation_required'

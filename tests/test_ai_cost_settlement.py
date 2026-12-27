@@ -302,6 +302,63 @@ class AiCostReservationTests(unittest.TestCase):
 					db.execute('DELETE FROM ai_cost')
 					db.execute('DELETE FROM usage')
 
+	def test_completed_unknown_retains_exposure_and_allows_later_usage(self):
+		for name in self.nodes:
+			with self.subTest(runtime=name):
+				reserve=self.reserve_function(name)
+				key='resolver:'+'a'*64
+				ident=reserve({'model':'model','max_output_tokens':100},name,True,operation_id=key)
+				env={'sqlite3':sqlite3,'DB':self.database,'RATES':{'model':(1,0.1,2)},'time':time,'math':math}
+				exec(compile(ast.Module(body=[self.transitions[name],self.settlements[name],self.reconciliations[name]],type_ignores=[]),'<ledger>','exec'),env)
+				transition=env['transition_cost_dispatch']
+				with self.assertRaisesRegex(RuntimeError,'reservation is not available'):
+					transition(ident,'completed_unknown')
+				transition(ident,'started')
+				self.assertEqual(transition(ident,'completed_unknown'),'completed_unknown')
+				with closing(sqlite3.connect(self.database)) as db:
+					state,dispatch,amount=db.execute('SELECT state,dispatch_state,usd FROM ai_cost WHERE id=?',(ident,)).fetchone()
+				self.assertEqual((state,dispatch),('reserved','completed_unknown'))
+				self.assertGreater(amount,0)
+				with self.assertRaisesRegex(ValueError,'cost_non_dispatch_not_proven'):
+					env['reconcile_undispatched_cost'](ident,'reviewed')
+				with self.assertRaisesRegex(RuntimeError,'AI operation already reserved'):
+					reserve({'model':'model','max_output_tokens':100},name,True,operation_id=key)
+				self.assertEqual(env['settle_cost'](ident,{}),'reconciliation_required')
+				usage={'usage':{'input_tokens':4,'output_tokens':2}}
+				self.assertEqual(env['settle_cost'](ident,usage),'measured')
+				self.assertEqual(env['settle_cost'](ident,usage),'measured')
+				with self.assertRaisesRegex(ValueError,'cost_settlement_conflict'):
+					env['settle_cost'](ident,{'usage':{'input_tokens':5,'output_tokens':2}})
+				with closing(sqlite3.connect(self.database)) as db,db:
+					self.assertEqual(db.execute('SELECT state,dispatch_state FROM ai_cost WHERE id=?',(ident,)).fetchone(),('measured','completed_unknown'))
+					db.execute('DELETE FROM ai_cost')
+					db.execute('DELETE FROM usage')
+
+	def test_completed_unknown_and_settlement_are_serialized(self):
+		for name in self.nodes:
+			with self.subTest(runtime=name):
+				ident=self.reserve_function(name)({'model':'model','max_output_tokens':100},name,True,operation_id='resolver:'+'a'*64)
+				env={'sqlite3':sqlite3,'DB':self.database,'RATES':{'model':(1,0.1,2)}}
+				exec(compile(ast.Module(body=[self.transitions[name],self.settlements[name]],type_ignores=[]),'<ledger>','exec'),env)
+				env['transition_cost_dispatch'](ident,'started')
+				barrier=threading.Barrier(2)
+				def run(action):
+					barrier.wait(timeout=10)
+					try:
+						return env['transition_cost_dispatch'](ident,'completed_unknown') if action=='unknown' else env['settle_cost'](ident,{'usage':{'input_tokens':4,'output_tokens':2}})
+					except RuntimeError as exc:
+						return str(exc)
+				with ThreadPoolExecutor(max_workers=2) as pool:
+					unknown,measured=list(pool.map(run,('unknown','settle')))
+				self.assertIn(unknown,('completed_unknown','AI dispatch reservation is not available'))
+				self.assertEqual(measured,'measured')
+				with closing(sqlite3.connect(self.database)) as db,db:
+					state,dispatch=db.execute('SELECT state,dispatch_state FROM ai_cost WHERE id=?',(ident,)).fetchone()
+					self.assertEqual(state,'measured')
+					self.assertIn(dispatch,('started','completed_unknown'))
+					db.execute('DELETE FROM ai_cost')
+					db.execute('DELETE FROM usage')
+
 	def test_keyed_tariff_snapshot_survives_rate_changes_and_invalid_history(self):
 		usage={'usage':{'input_tokens':10,'input_tokens_details':{'cached_tokens':2},'output_tokens':3}}
 		for name in self.nodes:

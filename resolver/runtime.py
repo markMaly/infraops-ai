@@ -707,6 +707,8 @@ def resolver_ai(case, stage, prompt, session, jira_references=None, *, runtime_p
 			raise RuntimeError(str(exc)) from exc
 		if result.input_tokens is not None and result.output_tokens is not None:
 			settle_cost(reservation, {'usage': {'input_tokens': result.input_tokens, 'output_tokens': result.output_tokens}})
+		else:
+			transition(reservation,'completed_unknown')
 		if not result.text.strip():
 			raise RuntimeError('Cloud analysis incomplete')
 		return result.text

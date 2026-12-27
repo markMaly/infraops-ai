@@ -92,9 +92,11 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 			normalize_provider_response({'output_text': 'ok', 'usage': {'input_tokens': True, 'output_tokens': 2}}, provider='openai')
 
 	def test_runtime_keeps_reservation_when_usage_is_unknown(self):
+		import test_upgrade_v232 as legacy
 		from scripts.release_agent_artifact import generate_release_agent_v238
 
 		sources = (('package', (ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8')),
+				   ('v232', legacy.UPGRADE.embedded_runtime()),
 				   ('generated', generate_release_agent_v238()['agent']))
 		for name, source in sources:
 			tree = ast.parse(source)
@@ -129,8 +131,10 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 					self.assertEqual(transport.openai.call_args.args[1], 'safe')
 					if input_tokens is None:
 						settle.assert_not_called()
+						namespace['transition_cost_dispatch'].assert_has_calls([unittest.mock.call('reservation-id','started'), unittest.mock.call('reservation-id','completed_unknown')])
 					else:
 						settle.assert_called_once_with('reservation-id', {'usage': {'input_tokens': 3, 'output_tokens': 5}})
+						namespace['transition_cost_dispatch'].assert_called_once_with('reservation-id','started')
 
 	def test_projected_prompt_is_budgeted_before_cloud_dispatch(self):
 		import test_upgrade_v232 as legacy
@@ -268,9 +272,39 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 				with self.assertRaisesRegex(RuntimeError,'AI operation already reserved'):
 					compile_cloud(cloud,dict(env))()
 				transport.openai.assert_called_once()
-				with closing(sqlite3.connect(database)) as db:
+				with closing(sqlite3.connect(database)) as db,db:
 					self.assertEqual(db.execute('SELECT count(*),state,dispatch_state FROM ai_cost').fetchone(),(1,'reserved','started'))
 					self.assertEqual(db.execute('SELECT count(*) FROM usage').fetchone()[0],1)
+					db.execute('DELETE FROM ai_cost')
+					db.execute('DELETE FROM usage')
+				transport.openai.reset_mock(side_effect=True,return_value=True)
+				transport.openai.return_value=ProviderResponse('advisory')
+				self.assertEqual(compile_cloud(cloud,dict(env))(),'advisory')
+				with closing(sqlite3.connect(database)) as db,db:
+					state,dispatch,amount=db.execute('SELECT state,dispatch_state,usd FROM ai_cost').fetchone()
+					self.assertEqual((state,dispatch),('reserved','completed_unknown'))
+					self.assertGreater(amount,0)
+				with self.assertRaisesRegex(RuntimeError,'AI operation already reserved'):
+					compile_cloud(cloud,dict(env))()
+				transport.openai.assert_called_once()
+				with closing(sqlite3.connect(database)) as db,db:
+					db.execute('DELETE FROM ai_cost')
+					db.execute('DELETE FROM usage')
+				transport.openai.reset_mock()
+				def interrupted_transition(ident,target):
+					if target=='completed_unknown':
+						raise RuntimeError('completion persistence interrupted')
+					return ledger['transition_cost_dispatch'](ident,target)
+				env['transition_cost_dispatch']=interrupted_transition
+				with self.assertRaisesRegex(RuntimeError,'completion persistence interrupted'):
+					compile_cloud(cloud,dict(env))()
+				with closing(sqlite3.connect(database)) as db:
+					state,dispatch,amount=db.execute('SELECT state,dispatch_state,usd FROM ai_cost').fetchone()
+					self.assertEqual((state,dispatch),('reserved','started'))
+					self.assertGreater(amount,0)
+				with self.assertRaisesRegex(RuntimeError,'AI operation already reserved'):
+					compile_cloud(cloud,dict(env))()
+				transport.openai.assert_called_once()
 
 	def test_reported_unverified_tier_keeps_dispatched_reservation(self):
 		from scripts.release_agent_artifact import generate_release_agent_v238
