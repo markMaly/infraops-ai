@@ -1,6 +1,7 @@
-"""JARVIS 3.0 Phase 4 — AI Memory hermetic tests (fail-closed, no physical writes)."""
+"""Memory intelligence hermetic tests (fail-closed, no physical writes)."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -323,7 +324,7 @@ class Phase4AiMemoryStoreTests(unittest.TestCase):
             evidence_ids=("ev_1",),
             now=10.0,
         )
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 "UPDATE jarvis_incident_memory SET payload=? WHERE incident_id=?",
                 (json.dumps({"authority": "admission", "schema_version": MEMORY_SCHEMA_VERSION}), "inc_x"),
