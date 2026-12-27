@@ -240,11 +240,11 @@ jobs:
           )
           PY
           exit "${ACCEPT_RC}"
-      - name: AUD-R4-08 contract unit tests
+      - name: Staging acceptance contract unit tests
         if: always()
         run: |
           set -euo pipefail
-          PYTHONPATH=tests:. python3 -B -m unittest tests.test_aud_r4_08_prod_staging -v
+          PYTHONPATH=tests:. python3 -B -m unittest tests.test_production_staging_acceptance -v
       - name: Ensure accept diagnostics present
         if: always()
         run: |

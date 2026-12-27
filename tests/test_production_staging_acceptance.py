@@ -1,4 +1,4 @@
-"""AUD-R4-08 / AUD-R5-03: Debian staging kept; prod-equivalent accept + fail diagnostics."""
+"""Production-equivalent staging acceptance and failure diagnostics."""
 from __future__ import annotations
 
 import hashlib
@@ -35,7 +35,7 @@ FIXTURE_AGENT = "a" * 64
 FIXTURE_EXECUTOR = "b" * 64
 
 
-class AudR408ProdStagingTests(unittest.TestCase):
+class ProductionStagingAcceptanceTests(unittest.TestCase):
     def test_debian_staging_dockerfile_preserved(self):
         text = (ROOT / "staging" / "Dockerfile.agent").read_text(encoding="utf-8")
         self.assertIn("python:3.12-slim@", text)
