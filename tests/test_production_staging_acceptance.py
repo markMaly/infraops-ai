@@ -306,12 +306,18 @@ class ProductionStagingAcceptanceTests(unittest.TestCase):
         with mock.patch.dict(
             "os.environ",
             {accept.V2381_BIND_ENV: str(tip_path.relative_to(ROOT))},
-        ):
+        ), mock.patch.object(accept, "_generate_candidate_for_bind", return_value={"agent_sha256": tip_agent}):
             overridden = accept._load_v2381_bind()
         self.assertEqual(
             (overridden.get("build_inputs") or {}).get("app_py_sha256"), tip_agent
         )
         self.assertIn("phase3-tip-local", overridden.get("_bind_path", ""))
+        with mock.patch.dict(
+            "os.environ",
+            {accept.V2381_BIND_ENV: str(tip_path.relative_to(ROOT))},
+        ), mock.patch.object(accept, "_generate_candidate_for_bind", return_value={"agent_sha256": "c" * 64}):
+            with self.assertRaisesRegex(SystemExit, "tip_local_bind_agent_sha256_mismatch"):
+                accept._load_v2381_bind()
 
     def test_digest_bind_matches_expected_payload(self):
         exact_id, exact_agent, exact_executor = _exact_from_bind()
@@ -350,10 +356,8 @@ class ProductionStagingAcceptanceTests(unittest.TestCase):
         self.assertIn("Ensure accept diagnostics present", text)
         self.assertIn("--lane exact-freeze", text)
         self.assertIn("--lane v2381-hotfix", text)
-        self.assertIn("INFRAOPS_V2381_CANDIDATE_BIND_PATH", text)
-        # Stacked tips: glob tip-locals; defer multi-tip selection to harness.
-        self.assertIn("*-tip-local/aud-r4-08-v2381-candidate-bind.json", text)
-        self.assertIn("deferring selection to aud_r4_08 harness", text)
+        self.assertIn("Never force-select an available tip-local bind", text)
+        self.assertNotIn("export INFRAOPS_V2381_CANDIDATE_BIND_PATH", text)
         self.assertIn("install_trivy_pinned.py", text)
         self.assertNotIn("evidence_json_missing_after_accept_ci_fallback", text)
         # Debian staging compose job remains (separate from prod-equivalent).

@@ -612,6 +612,7 @@ def _resolve_v2381_bind_path(*, match_generated: bool = True) -> Path:
 
 
 def _load_v2381_bind(*, match_generated: bool = True) -> dict:
+    override = bool((os.environ.get(V2381_BIND_ENV) or "").strip())
     path = _resolve_v2381_bind_path(match_generated=match_generated)
     if not path.is_file():
         raise SystemExit(f"missing_v2381_candidate_bind:{path}")
@@ -627,6 +628,14 @@ def _load_v2381_bind(*, match_generated: bool = True) -> dict:
             raise SystemExit("v2381_override_bind_missing_tip_local_only")
         if not str(data.get("authoritative_release_bind") or "").strip():
             raise SystemExit("v2381_override_bind_missing_authoritative_release_bind")
+        if override and match_generated:
+            generated = _generate_candidate_for_bind()
+            expected = str(generated.get("agent_sha256") or "")
+            actual = str((data.get("build_inputs") or {}).get("app_py_sha256") or "")
+            if not re.fullmatch(r"[0-9a-f]{64}", expected):
+                raise SystemExit("generated_tip_local_agent_sha256_unavailable")
+            if actual != expected:
+                raise SystemExit(f"tip_local_bind_agent_sha256_mismatch:generated={expected} bind={actual}")
     data = dict(data)
     data["_bind_path"] = str(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path)
     return data
