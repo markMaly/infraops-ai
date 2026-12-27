@@ -1191,6 +1191,23 @@ class Phase7Int005TransactionalOutboxTests(unittest.TestCase):
         stored = self.store.get_backup("art_identity_bound")
         self.assertEqual(stored.status, "tampered")
 
+    def test_isolated_rehearsal_rejects_substituted_expected_digest(self):
+        content = b"durable-backup-bytes"
+        self.svc.record_hashed_backup(
+            artifact_id="art_expected_digest",
+            source_label="agent.sqlite",
+            content=content,
+            manifest=b"{}",
+        )
+        with self.assertRaisesRegex(ValueError, "backup_checksum_mismatch"):
+            self.svc.run_isolated_restore_rehearsal(
+                artifact_id="art_expected_digest",
+                content=content,
+                expected_content_sha256=sha256_hex(b"caller-selected-bytes"),
+            )
+        stored = self.store.get_backup("art_expected_digest")
+        self.assertEqual(stored.status, "verified")
+
     def test_isolated_rehearsal_rejects_tampered_content(self):
         content = b"good"
         digest = sha256_hex(content)
