@@ -550,13 +550,19 @@ def cost_sum(db,where='',args=()):
     return db.execute('select coalesce(sum(usd),0) from ai_cost '+where,args).fetchone()[0]
 
 def reserve_cost(payload,session,incident):
+    from contextlib import closing
+    if not isinstance(payload,dict) or not isinstance(payload.get('model'),str): raise ValueError('invalid_cost_payload')
+    maximum=payload.get('max_output_tokens')
+    if type(maximum) is not int or maximum<=0: raise ValueError('invalid_cost_output_limit')
     model=payload['model']
     if model not in RATES: raise RuntimeError('Model has no verified local tariff; paid calls blocked')
-    a,b,c=RATES[model]; raw=json.dumps(payload,ensure_ascii=True).encode()
+    a,b,c=RATES[model]; raw=json.dumps(payload,ensure_ascii=True,allow_nan=False).encode()
     # Conservative local estimate, not a provider-guaranteed token upper bound.
-    estimate=((len(raw)+4096)*a+payload['max_output_tokens']*c)/1000000
+    try: estimate=((len(raw)+4096)*a+maximum*c)/1000000
+    except OverflowError: raise ValueError('invalid_cost_estimate') from None
+    if not math.isfinite(estimate) or estimate<=0: raise ValueError('invalid_cost_estimate')
     now,day,month=periods(); ident=uuid.uuid4().hex; ts=time.time()
-    with sqlite3.connect(DB,timeout=20) as db:
+    with closing(sqlite3.connect(DB,timeout=20)) as db,db:
         db.execute('begin immediate')
         settings=budget_settings(db)
         n=db.execute('select count(*) from usage where ts>?',(ts-86400,)).fetchone()[0]
