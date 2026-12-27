@@ -314,10 +314,9 @@ def model_registry_request(database,body):
     if action in ("promote","rollback") and set(body)=={"action","model","observed_digest","expected_current","identity_reviewed"} and body["identity_reviewed"] is True:
         import os
         digest=body["observed_digest"]
-        if os.environ.get("INFRAOPS_MANAGED_MODEL_REGISTRY")=="1":
-            observed=local_model_artifact_digest(os.environ.get("INFRAOPS_OLLAMA_IDENTITY_ORIGIN",""),body["model"])
-            if observed!=digest:
-                raise ValueError("Live artifact identity mismatch")
+        observed=local_model_artifact_digest(os.environ.get("INFRAOPS_OLLAMA_IDENTITY_ORIGIN",""),body["model"])
+        if observed!=digest:
+            raise ValueError("Live artifact identity mismatch")
         return select_local_model(database,body["model"],digest,body["expected_current"],action=action)
     raise ValueError("Invalid model registry action")
 

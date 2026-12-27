@@ -135,5 +135,9 @@ a duplicate provider or an observation no newer than the stored one fails.
 A provider omitted from the result is not automatically removed. Discovery is
 not independent proof of an artifact digest or provider deployment identity;
 trusted verification and provider-bound acceptance remain release blockers.
+Operator model promotion and rollback requests require a server-side Ollama
+identity lookup against `INFRAOPS_OLLAMA_IDENTITY_ORIGIN`, regardless of managed
+mode; absent or mismatched identity fails closed. This lookup alone does not
+bind acceptance to the active inference deployment.
 
 V2.38 first wave (Hybrid AI Engine, Intelligent Discovery, Command Center, Infrastructure Assistant) is documented in `docs/architecture/v238-intelligent-infrastructure.md`.

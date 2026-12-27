@@ -77,12 +77,35 @@ class ModelRegistryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             local_model_artifact_digest("http://ai.example","model",opener)
 
-    def test_managed_request_rejects_live_digest_mismatch(self):
-        body={"action":"promote","model":"model","observed_digest":self.digest,"expected_current":"","identity_reviewed":True}
-        with patch.dict("os.environ",{"INFRAOPS_MANAGED_MODEL_REGISTRY":"1"}),patch("resolver.model_registry.local_model_artifact_digest",return_value="b"*64):
-            with self.assertRaises(ValueError):
-                model_registry_request(self.db,body)
-        self.assertEqual(self.current()["local_model"],"")
+    def test_operator_selection_requires_live_digest_in_all_modes(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree = ast.parse(generate_release_agent_v238()['agent'])
+        node = [item for item in tree.body if isinstance(item, ast.FunctionDef) and item.name == 'model_registry_request'][-1]
+        namespace = dict(vars(model_registry))
+        exec(compile(ast.Module(body=[node], type_ignores=[]), '<generated-request>', 'exec'), namespace)
+        register_local_model(self.db, 'model', self.digest)
+        self.benchmark('model')
+        for name, request in (('package', model_registry_request), ('generated', namespace['model_registry_request'])):
+            for managed in ('0', '1'):
+                for action in ('promote', 'rollback'):
+                    with self.subTest(runtime=name, managed=managed, action=action):
+                        body = {'action':action, 'model':'model', 'observed_digest':self.digest, 'expected_current':'', 'identity_reviewed':True}
+                        verify = Mock(return_value='b'*64)
+                        target = vars(model_registry) if name == 'package' else namespace
+                        with patch.dict('os.environ', {'INFRAOPS_MANAGED_MODEL_REGISTRY':managed, 'INFRAOPS_OLLAMA_IDENTITY_ORIGIN':'https://ai.example'}, clear=True), patch.dict(target, {'local_model_artifact_digest':verify}):
+                            with self.assertRaisesRegex(ValueError, 'Live artifact identity mismatch'):
+                                request(self.db, body)
+                        verify.assert_called_once_with('https://ai.example', 'model')
+                        self.assertEqual(self.current()['local_model'], '')
+        body = {'action':'promote', 'model':'model', 'observed_digest':self.digest, 'expected_current':'', 'identity_reviewed':True}
+        with patch.dict('os.environ', {}, clear=True):
+            with self.assertRaisesRegex(ValueError, 'Trusted HTTPS Ollama origin required'):
+                model_registry_request(self.db, body)
+        with patch.dict('os.environ', {'INFRAOPS_OLLAMA_IDENTITY_ORIGIN':'https://ai.example'}, clear=True), patch('resolver.model_registry.local_model_artifact_digest', return_value=self.digest):
+            self.assertEqual(model_registry_request(self.db, body)['status'], 'selected')
+        self.assertEqual(self.current()['local_model'], 'model')
 
     def test_provider_discovery_lifecycle_capability_selection_and_fallback(self):
         class Discovery:
