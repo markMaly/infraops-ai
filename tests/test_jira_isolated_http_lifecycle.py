@@ -1,6 +1,7 @@
-"""Phase XXI: Jira lifecycle against an isolated Jira-compatible HTTP service."""
+"""Jira lifecycle against an isolated Jira-compatible HTTP service."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import os
 import sys
@@ -179,7 +180,7 @@ class IsolatedJiraService:
         return client
 
 
-class Phase21JiraIsolatedLifecycleTests(unittest.TestCase):
+class JiraIsolatedHttpLifecycleTests(unittest.TestCase):
     def setUp(self):
         self.service = IsolatedJiraService().start()
         self.addCleanup(self.service.stop)
@@ -228,7 +229,7 @@ class Phase21JiraIsolatedLifecycleTests(unittest.TestCase):
 
         # Resolved (not escalated) so closure eligibility is not blocked by escalated outcomes.
         fixture.phase("resolved")
-        with sqlite3.connect(fixture.db) as db:
+        with closing(sqlite3.connect(fixture.db)) as db, db:
             db.execute(
                 "INSERT OR IGNORE INTO resolver_outcomes VALUES ('alert-1',1,'fp-1','verified_repair',1,'operation','verified',?)",
                 (time.time(),),
