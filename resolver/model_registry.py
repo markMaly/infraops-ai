@@ -144,14 +144,17 @@ def eligible_model_for_inference(database, model, capability, backend, *, provid
     observed = time.time() if now is None else float(now)
     with closing(sqlite3.connect(database)) as db:
         model_registry_schema(db)
-        query = """SELECT r.registered,r.state,a.accepted,p.state,p.observed,p.provider,p.endpoint,p.kind
+        query = """SELECT r.model
             FROM ai_model_registry AS r
             JOIN ai_model_acceptance AS a ON a.model=r.model AND a.artifact_sha256=r.artifact_sha256
             JOIN ai_model_capabilities AS c ON c.model=r.model AND c.capability=?
             JOIN ai_provider_registry AS p ON p.backend=?
             JOIN ai_model_provider_evidence AS e ON e.model=r.model AND e.artifact_sha256=r.artifact_sha256 AND e.provider=p.provider AND e.provider_kind=p.kind AND e.endpoint=p.endpoint
-            WHERE r.model=? AND p.state='active'"""
-        args = [capability, backend, model]
+            WHERE r.model=? AND r.state IN ('validated','active') AND p.state='active'
+              AND a.accepted BETWEEN r.registered AND ? AND a.accepted>=?
+              AND p.observed BETWEEN ? AND ? AND e.discovered BETWEEN ? AND ?"""
+        oldest = observed - 7 * 86400
+        args = [capability, backend, model, observed, oldest, oldest, observed, oldest, observed]
         if provider is not None:
             query += " AND p.kind=?"
             args.append(provider)
@@ -159,11 +162,7 @@ def eligible_model_for_inference(database, model, capability, backend, *, provid
             query += " AND p.endpoint=?"
             args.append(endpoint)
         row = db.execute(query, args).fetchone()
-    if not row or row[1] not in ("validated", "active") or row[3] != "active":
-        return None
-    if not (row[0] <= row[2] <= observed and row[2] >= observed - 7 * 86400 and row[4] >= observed - 7 * 86400):
-        return None
-    return model
+    return model if row else None
 
 
 def eligible_replacement_for_inference(database, capability, backend, *, configured=None, provider=None, endpoint=None, now=None):

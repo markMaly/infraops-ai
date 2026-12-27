@@ -1,3 +1,4 @@
+import ast
 import io
 import json
 import sqlite3
@@ -133,6 +134,40 @@ class ModelRegistryTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT endpoint FROM ai_provider_registry WHERE provider='local'").fetchone()[0],"https://ai.example")
             self.assertEqual(db.execute("SELECT endpoint FROM ai_model_provider_evidence").fetchone()[0],"https://ai.example")
+
+    def test_model_discovery_evidence_must_be_fresh_and_not_future_dated(self):
+        from resolver import model_registry
+        from resolver.architecture.ai_providers import CallableProviderDiscoveryAdapter
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree=ast.parse(generate_release_agent_v238()["agent"])
+        functions=[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=="eligible_model_for_inference"]
+        self.assertTrue(functions)
+        namespace={"sqlite3":sqlite3,"closing":closing,"time":time,"MODEL_CAPABILITIES":model_registry.MODEL_CAPABILITIES,"model_registry_schema":model_registry.model_registry_schema}
+        exec(compile(ast.Module(body=[functions[-1]],type_ignores=[]),"<generated-registry>","exec"),namespace)
+        generated_check=namespace["eligible_model_for_inference"]
+
+        register_local_model(self.db,"candidate",self.digest,capabilities=["diagnosis"])
+        now=time.time()
+        discovery=CallableProviderDiscoveryAdapter(lambda: [{"provider":"local","kind":"ollama","backend":"local","endpoint":"https://ai.example","capabilities":["diagnosis"],"metadata":{"models":["candidate"]}}])
+        discover_providers(self.db,discovery,now=now)
+        transition_model(self.db,"candidate","validated",now=now)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("INSERT INTO ai_model_acceptance VALUES (?,?,?,?)",("candidate",self.digest,"b"*64,now))
+        def check(fn):
+            return fn(self.db,"candidate","diagnosis","local",provider="ollama",endpoint="https://ai.example",now=now)
+        for fn in (eligible_model_for_inference,generated_check):
+            self.assertEqual(check(fn),"candidate")
+        for field,value in (("discovered",now-8*86400),("discovered",now+1),("observed",now-8*86400),("observed",now+1)):
+            with self.subTest(field=field,value=value):
+                table="ai_model_provider_evidence" if field=="discovered" else "ai_provider_registry"
+                with closing(sqlite3.connect(self.db)) as db, db:
+                    db.execute(f"UPDATE {table} SET {field}=?",(value,))
+                for fn in (eligible_model_for_inference,generated_check):
+                    self.assertIsNone(check(fn))
+                self.assertIsNone(eligible_replacement_for_inference(self.db,"diagnosis","local",provider="ollama",endpoint="https://ai.example",now=now))
+                with closing(sqlite3.connect(self.db)) as db, db:
+                    db.execute(f"UPDATE {table} SET {field}=?",(now,))
 
     def test_inference_eligibility_rejects_retired_stale_missing_acceptance_and_invalid_digest(self):
         from resolver.architecture.ai_providers import CallableProviderDiscoveryAdapter
