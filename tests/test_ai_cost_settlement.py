@@ -302,6 +302,72 @@ class AiCostReservationTests(unittest.TestCase):
 					db.execute('DELETE FROM ai_cost')
 					db.execute('DELETE FROM usage')
 
+	def test_keyed_tariff_snapshot_survives_rate_changes_and_invalid_history(self):
+		usage={'usage':{'input_tokens':10,'input_tokens_details':{'cached_tokens':2},'output_tokens':3}}
+		for name in self.nodes:
+			with self.subTest(runtime=name):
+				reserve=self.reserve_function(name)
+				ident=reserve({'model':'model','max_output_tokens':100},name,True,operation_id='resolver:'+'a'*64)
+				env={'sqlite3':sqlite3,'DB':self.database,'RATES':{'model':(99,99,99)}}
+				exec(compile(ast.Module(body=[self.settlements[name],self.transitions[name]],type_ignores=[]),'<settlement>','exec'),env)
+				env['transition_cost_dispatch'](ident,'started')
+				with closing(sqlite3.connect(self.database)) as db:
+					snapshot,amount=db.execute('SELECT tariff_snapshot,usd FROM ai_cost WHERE id=?',(ident,)).fetchone()
+				self.assertEqual(json.loads(snapshot),['legacy-openai-standard-unversioned','model',1,0.1,2])
+				for invalid in (None,'not json','[]',json.dumps(['legacy-openai-standard-unversioned','other',1,0.1,2]),
+								json.dumps(['unknown','model',1,0.1,2]),json.dumps(['legacy-openai-standard-unversioned','model',-1,0.1,2]),
+								json.dumps(['legacy-openai-standard-unversioned','model',True,0.1,2]),
+								json.dumps(['legacy-openai-standard-unversioned','model',float('nan'),0.1,2])):
+					with closing(sqlite3.connect(self.database)) as db,db:
+						db.execute('UPDATE ai_cost SET tariff_snapshot=? WHERE id=?',(invalid,ident))
+					with self.assertRaisesRegex(ValueError,'cost_tariff_snapshot_unavailable'):
+						env['settle_cost'](ident,usage)
+					with closing(sqlite3.connect(self.database)) as db:
+						self.assertEqual(db.execute('SELECT state,usd FROM ai_cost WHERE id=?',(ident,)).fetchone(),('reserved',amount))
+				with closing(sqlite3.connect(self.database)) as db,db:
+					db.execute('UPDATE ai_cost SET tariff_snapshot=? WHERE id=?',(snapshot,ident))
+				env['RATES'].clear()
+				self.assertEqual(env['settle_cost'](ident,usage),'measured')
+				self.assertEqual(env['settle_cost'](ident,usage),'measured')
+				with closing(sqlite3.connect(self.database)) as db,db:
+					self.assertAlmostEqual(db.execute('SELECT usd FROM ai_cost WHERE id=?',(ident,)).fetchone()[0],14.2/1000000)
+					db.execute('DELETE FROM ai_cost')
+					db.execute('DELETE FROM usage')
+
+	def test_missing_snapshot_prevents_dispatch_but_allows_non_dispatch(self):
+		for name in self.nodes:
+			with self.subTest(runtime=name):
+				ident=self.reserve_function(name)({'model':'model','max_output_tokens':100},name,True,operation_id='resolver:'+'a'*64)
+				env={'sqlite3':sqlite3,'DB':self.database}
+				exec(compile(ast.Module(body=[self.transitions[name]],type_ignores=[]),'<transition>','exec'),env)
+				with closing(sqlite3.connect(self.database)) as db,db:
+					db.execute('UPDATE ai_cost SET tariff_snapshot=NULL WHERE id=?',(ident,))
+				with self.assertRaisesRegex(RuntimeError,'AI dispatch reservation is not available'):
+					env['transition_cost_dispatch'](ident,'started')
+				self.assertEqual(env['transition_cost_dispatch'](ident,'not_dispatched'),'not_dispatched')
+				with closing(sqlite3.connect(self.database)) as db,db:
+					self.assertEqual(db.execute('SELECT state,dispatch_state FROM ai_cost WHERE id=?',(ident,)).fetchone(),('reserved','not_dispatched'))
+					db.execute('DELETE FROM ai_cost')
+					db.execute('DELETE FROM usage')
+
+	def test_pre_snapshot_database_remains_conservative(self):
+		for name in self.nodes:
+			with self.subTest(runtime=name), tempfile.TemporaryDirectory() as folder:
+				database=str(Path(folder)/'old.sqlite')
+				with closing(sqlite3.connect(database)) as db,db:
+					db.execute('CREATE TABLE ai_cost (id TEXT PRIMARY KEY, model TEXT, input INTEGER, cached INTEGER, output INTEGER, usd REAL, state TEXT, operation_id TEXT, dispatch_state TEXT)')
+					db.execute('INSERT INTO ai_cost VALUES (?,?,0,0,0,?,?,?,?)',('old','model',0.5,'reserved','resolver:'+'a'*64,'reserved'))
+				env={'sqlite3':sqlite3,'DB':database,'RATES':{'model':(1,0.1,2)}}
+				exec(compile(ast.Module(body=[self.transitions[name],self.settlements[name]],type_ignores=[]),'<old-ledger>','exec'),env)
+				with self.assertRaisesRegex(RuntimeError,'AI dispatch tariff snapshot unavailable'):
+					env['transition_cost_dispatch']('old','started')
+				with closing(sqlite3.connect(database)) as db,db:
+					db.execute("UPDATE ai_cost SET dispatch_state='started' WHERE id='old'")
+				with self.assertRaisesRegex(ValueError,'cost_tariff_snapshot_unavailable'):
+					env['settle_cost']('old',{'usage':{'input_tokens':2,'output_tokens':1}})
+				with closing(sqlite3.connect(database)) as db:
+					self.assertEqual(db.execute('SELECT state,usd FROM ai_cost').fetchone(),('reserved',0.5))
+
 	def test_competing_dispatch_transitions_are_fenced_and_retain_exposure(self):
 		for name in self.nodes:
 			with self.subTest(runtime=name):
@@ -486,6 +552,7 @@ class AiCostReservationTests(unittest.TestCase):
 					columns={row[1] for row in db.execute('PRAGMA table_info(ai_cost)')}
 					self.assertNotIn('operation_id', columns)
 					self.assertNotIn('dispatch_state', columns)
+					self.assertNotIn('tariff_snapshot', columns)
 					self.assertEqual(db.execute('SELECT count(*) FROM ai_cost').fetchone()[0], 0)
 
 	def test_concurrent_reservations_cannot_overspend(self):

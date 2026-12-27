@@ -561,6 +561,8 @@ def reserve_cost(payload,session,incident,*,provider='openai',operation_id=None)
     model=payload['model']
     if model not in RATES: raise RuntimeError('Model has no verified local tariff; paid calls blocked')
     a,b,c=RATES[model]; raw=json.dumps(payload,ensure_ascii=True,allow_nan=False).encode()
+    if any(type(rate) not in (int,float) or not math.isfinite(rate) or rate<0 for rate in (a,b,c)): raise ValueError('invalid_cost_tariff')
+    tariff=json.dumps(['legacy-openai-standard-unversioned',model,a,b,c],allow_nan=False,separators=(',',':'))
     # Conservative local estimate, not a provider-guaranteed token upper bound.
     try: estimate=((len(raw)+4096)*a+maximum*c)/1000000
     except OverflowError: raise ValueError('invalid_cost_estimate') from None
@@ -574,6 +576,8 @@ def reserve_cost(payload,session,incident,*,provider='openai',operation_id=None)
                 db.execute('alter table ai_cost add column operation_id text')
             if 'dispatch_state' not in columns_present:
                 db.execute('alter table ai_cost add column dispatch_state text')
+            if 'tariff_snapshot' not in columns_present:
+                db.execute('alter table ai_cost add column tariff_snapshot text')
             db.execute('create unique index if not exists ai_cost_operation_id on ai_cost(operation_id)')
             if db.execute('select 1 from ai_cost where operation_id=?',(operation_id,)).fetchone():
                 raise RuntimeError('AI operation already reserved; reconciliation required')
@@ -592,7 +596,7 @@ def reserve_cost(payload,session,incident,*,provider='openai',operation_id=None)
         columns='id,ts,session,kind,model,input,cached,output,usd,state'
         values=(ident,ts,session,'incident' if linked else 'chat',model,0,0,0,estimate,'reserved')
         if operation_id is not None:
-            db.execute('insert into ai_cost ('+columns+',operation_id,dispatch_state) values (?,?,?,?,?,?,?,?,?,?,?,?)',(*values,operation_id,'reserved'))
+            db.execute('insert into ai_cost ('+columns+',operation_id,dispatch_state,tariff_snapshot) values (?,?,?,?,?,?,?,?,?,?,?,?,?)',(*values,operation_id,'reserved',tariff))
         else:
             db.execute('insert into ai_cost ('+columns+') values (?,?,?,?,?,?,?,?,?,?)',values)
         db.execute('insert into usage values (?)',(ts,))
@@ -604,7 +608,12 @@ def transition_cost_dispatch(ident,target):
         raise ValueError('invalid_cost_dispatch_transition')
     with closing(sqlite3.connect(DB,timeout=20)) as db,db:
         db.execute('begin immediate')
-        changed=db.execute("update ai_cost set dispatch_state=? where id=? and operation_id is not null and state='reserved' and dispatch_state='reserved'",(target,ident)).rowcount
+        condition=''
+        if target=='started':
+            columns={column[1] for column in db.execute('pragma table_info(ai_cost)')}
+            if 'tariff_snapshot' not in columns: raise RuntimeError('AI dispatch tariff snapshot unavailable')
+            condition=' and tariff_snapshot is not null'
+        changed=db.execute("update ai_cost set dispatch_state=? where id=? and operation_id is not null and state='reserved' and dispatch_state='reserved'"+condition,(target,ident)).rowcount
         if changed!=1:
             raise RuntimeError('AI dispatch reservation is not available')
     return target
@@ -654,6 +663,7 @@ def cost_reconciliation_history():
 
 def settle_cost(ident,response):
     from contextlib import closing
+    import json, math
     if not isinstance(response,dict): raise ValueError('invalid_cost_response')
     if 'service_tier' in response and response['service_tier']!='default': raise ValueError('cost_service_tier_unverified')
     with closing(sqlite3.connect(DB,timeout=20)) as db,db:
@@ -661,9 +671,10 @@ def settle_cost(ident,response):
         columns={column[1] for column in db.execute('pragma table_info(ai_cost)')}
         operation='operation_id' if 'operation_id' in columns else 'NULL'
         dispatch='dispatch_state' if 'dispatch_state' in columns else 'NULL'
-        row=db.execute('select model,input,cached,output,state,'+operation+','+dispatch+' from ai_cost where id=?',(ident,)).fetchone()
+        tariff='tariff_snapshot' if 'tariff_snapshot' in columns else 'NULL'
+        row=db.execute('select model,input,cached,output,state,'+operation+','+dispatch+','+tariff+' from ai_cost where id=?',(ident,)).fetchone()
         if not row: raise ValueError('cost_reservation_not_found')
-        model,previous_input,previous_cached,previous_output,state,operation_id,dispatch_state=row
+        model,previous_input,previous_cached,previous_output,state,operation_id,dispatch_state,tariff_snapshot=row
         if state not in ('reserved','measured'): raise ValueError('invalid_cost_reservation_state')
         if operation_id is not None and dispatch_state!='started': raise ValueError('cost_dispatch_not_started')
         if 'usage' not in response:
@@ -679,9 +690,19 @@ def settle_cost(ident,response):
             if (i,k,o)!=(previous_input,previous_cached,previous_output): raise ValueError('cost_settlement_conflict')
             return 'measured'
         if state!='reserved': raise ValueError('invalid_cost_reservation_state')
-        if model not in RATES: raise ValueError('cost_tariff_unavailable')
-        a,b,c=RATES[model]
+        if operation_id is not None:
+            try:
+                snapshot=json.loads(tariff_snapshot)
+                if not isinstance(snapshot,list) or len(snapshot)!=5 or snapshot[:2]!=['legacy-openai-standard-unversioned',model]: raise ValueError('invalid snapshot')
+                a,b,c=snapshot[2:]
+                if any(type(rate) not in (int,float) or not math.isfinite(rate) or rate<0 for rate in (a,b,c)): raise ValueError('invalid rates')
+            except (ValueError,TypeError,OverflowError):
+                raise ValueError('cost_tariff_snapshot_unavailable') from None
+        else:
+            if model not in RATES: raise ValueError('cost_tariff_unavailable')
+            a,b,c=RATES[model]
         usd=((i-k)*a+k*b+o*c)/1000000
+        if not math.isfinite(usd): raise ValueError('invalid_cost_amount')
         db.execute("update ai_cost set input=?,cached=?,output=?,usd=?,state='measured' where id=? and state='reserved'",(i,k,o,usd,ident))
         return 'measured'
 

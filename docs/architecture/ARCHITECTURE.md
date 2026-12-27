@@ -192,9 +192,13 @@ provider-specific verified tariffs and settlement are implemented. Resolver Open
 requests explicitly select the default service tier assumed by the existing rates.
 If an OpenAI response explicitly reports another tier, settlement is rejected and
 exposure is retained; an omitted tier remains accepted for historical compatibility
-and is not evidence that the actual billing tier was verified. This does not account
-for all potential premiums or make the rates versioned; tariff verification and
-reservation-time version binding remain production blockers. Resolver
+and is not evidence that the actual billing tier was verified. New keyed reservations
+persist their exact OpenAI rate snapshot for settlement; keyed reservations created
+before this snapshot exists cannot begin dispatch or be settled automatically and
+retain their exposure. Proven non-dispatch may still be reconciled. Legacy unkeyed
+settlement continues to use current rates. This does not account for
+all potential premiums or make the rates provider-verified or versioned; tariff
+verification and version management remain production blockers. Resolver
 cloud calls require a reservation keyed by incident ID, generation and stage. The key is
 stored atomically in the existing ledger and remains claimed even after settlement;
 replays, concurrent calls, and subsequent attempts in the same episode stage are
