@@ -1,6 +1,6 @@
 # Phase XXVII status — topology priority, finalize hardening, zero-touch deploy
 
-Historical test names below are retained for the audited revision. Current suites include `tests/test_software_recovery_acceptance.py`, `tests/test_software_recovery_runtime_integration.py` and `tests/test_generated_recovery_claim_lifecycle.py`.
+Historical test names below are retained for the audited revision. Current suites include `tests/test_software_recovery_acceptance.py`, `tests/test_software_recovery_runtime_integration.py`, `tests/test_generated_recovery_claim_lifecycle.py`, `tests/test_isolated_recovery_authority.py` and `tests/test_recovery_verification_preflight.py`.
 
 **Audited start HEAD:** `fd7f08d38f5aa7872d6804301a5f5f74b08adde4`  
 **Software tip:** `a287aa07328a8a515addc1fc46fdad5db8dde538` (implementation `c32d73f`)  

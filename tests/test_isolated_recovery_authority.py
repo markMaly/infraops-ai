@@ -1,4 +1,4 @@
-"""Phase XXV P0 audits — production authority, DNS service recovery, terminal claims."""
+"""Isolated recovery authority, DNS service and claim lifecycle tests."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -57,9 +57,9 @@ def _fence(path, *, token, dispatch, target, incident, generation, owner="exec",
     return str(path.resolve())
 
 
-class Phase25AuditTests(unittest.TestCase):
+class IsolatedRecoveryAuthorityTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-p25-")
+        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-authority-")
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         os.chmod(self.base, 0o700)

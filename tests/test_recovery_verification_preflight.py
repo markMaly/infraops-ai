@@ -1,4 +1,4 @@
-"""Phase XXVI P0 audits — genuine verification, enrollment, multi-step authority."""
+"""Recovery verification, enrollment and multi-step preflight tests."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -35,9 +35,9 @@ def _private_db(folder: Path, name: str = "agent.sqlite") -> Path:
     return path
 
 
-class Phase26AuditTests(unittest.TestCase):
+class RecoveryVerificationPreflightTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-p26-")
+        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-verification-")
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         os.chmod(self.base, 0o700)

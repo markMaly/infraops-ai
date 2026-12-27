@@ -1,6 +1,6 @@
 # Phase XXVI status — genuine verification and multi-step authority
 
-Historical test names below are retained for the audited revision. Current suites: `tests/test_software_recovery_runtime_integration.py` and `tests/test_generated_recovery_claim_lifecycle.py`.
+Historical test names below are retained for the audited revision. Current suites: `tests/test_software_recovery_runtime_integration.py`, `tests/test_generated_recovery_claim_lifecycle.py`, `tests/test_isolated_recovery_authority.py` and `tests/test_recovery_verification_preflight.py`.
 
 **Audited start HEAD:** `743d63e63333624279a931287a9b5b15ae3d07f3`  
 **Software tip:** `0899a7612446e304f221be45686880dfe2e9ddbd`  
