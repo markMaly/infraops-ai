@@ -142,6 +142,16 @@ class ProviderTransportSecurityTests(unittest.TestCase):
 		with self.assertRaises(ValueError):
 			self.transport.openai(ProviderTransportConfig("gpt-test", api_key="secret", endpoint="https://user:pass@api.openai.test/v1/responses"), "prompt")
 
+	def test_local_finish_reason_has_no_default(self):
+		from resolver.architecture.provider_transports import _parse_chat_completion
+
+		message = {"content": "diagnostic advice"}
+		for choice in ({"message": message}, {"finish_reason": "length", "message": message}):
+			with self.subTest(choice=choice), self.assertRaises(ProviderTransportError):
+				_parse_chat_completion({"choices": [choice]}, "openai_compat")
+		result = _parse_chat_completion({"choices": [{"finish_reason": "stop", "message": message}]}, "openai_compat")
+		self.assertEqual(result.text, "diagnostic advice")
+
 
 if __name__ == "__main__":
 	unittest.main()

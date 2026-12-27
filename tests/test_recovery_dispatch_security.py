@@ -1,4 +1,4 @@
-"""Regressions for P0/P1 fencing and lifecycle defects from safety audits."""
+"""Recovery dispatch admission, fencing and quarantine contracts."""
 import ast
 import json
 import os
@@ -114,18 +114,6 @@ class ForwardClaimSchemaTests(unittest.TestCase):
                 lambda: True,
                 lambda: True,
             )
-
-
-class LocalFinishReasonTests(unittest.TestCase):
-    def test_local_finish_reason_has_no_default(self):
-        from resolver.architecture.provider_transports import ProviderTransportError, _parse_chat_completion
-
-        message = {"content": "diagnostic advice"}
-        for choice in ({"message": message}, {"finish_reason": "length", "message": message}):
-            with self.subTest(choice=choice), self.assertRaises(ProviderTransportError):
-                _parse_chat_completion({"choices": [choice]}, "openai_compat")
-        result = _parse_chat_completion({"choices": [{"finish_reason": "stop", "message": message}]}, "openai_compat")
-        self.assertEqual(result.text, "diagnostic advice")
 
 
 class AlloyDispatchPathTests(unittest.TestCase):
