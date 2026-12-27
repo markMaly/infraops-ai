@@ -2281,6 +2281,8 @@ def apply_authorized_plan(
 	Interactive SHA re-typing is redundant when release authorization already
 	binds the exact candidate; optional --require-interactive-confirm restores it.
 	"""
+	if require_interactive_confirm and not sys.stdin.isatty():
+		raise ValueError('Interactive confirm requested but no TTY')
 	try:
 		import deployment_gates
 	except ImportError:
