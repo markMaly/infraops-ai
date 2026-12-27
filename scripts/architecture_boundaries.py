@@ -195,6 +195,22 @@ def check_operational_module_names(root: Path = ROOT) -> list[str]:
     return errors
 
 
+def check_test_module_names(root: Path = ROOT) -> list[str]:
+    errors = []
+    packages: set[Path] = set()
+    for path in sorted((root / "tests").rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        relative = path.relative_to(root)
+        packages.update(parent for parent in relative.parents if parent not in (Path('.'), Path('tests')))
+        if not re.fullmatch(r"[a-z_][a-z0-9_]*", path.stem):
+            errors.append(f"prohibited_test_module_name:{relative.as_posix()}")
+    for package in sorted(packages):
+        if not re.fullmatch(r"[a-z_][a-z0-9_]*", package.name):
+            errors.append(f"prohibited_test_package_name:{package.as_posix()}")
+    return errors
+
+
 def check_provider_ownership(resolver: Path = RESOLVER) -> list[str]:
     owners = {
         "HttpProviderTransport": "infrastructure/transports/provider_http.py",
@@ -232,6 +248,7 @@ def main() -> int:
     errors.extend(check_phase_named_modules_removed())
     errors.extend(check_production_module_names())
     errors.extend(check_operational_module_names())
+    errors.extend(check_test_module_names())
     errors.extend(check_provider_ownership())
     # de-dupe preserve order
     seen = set()

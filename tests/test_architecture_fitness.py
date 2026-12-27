@@ -89,6 +89,25 @@ class ArchitectureEnforcementTests(unittest.TestCase):
                 "prohibited_operational_package_name:scripts/hotfix",
             })
 
+    def test_test_naming_gate_checks_modules_and_nested_packages(self):
+        import tempfile
+        from scripts.architecture_boundaries import check_test_module_names
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("tests/test_valid_name.py", "tests/valid_package/test_runtime_v233.py",
+                         "tests/TestBad.py", "tests/test-bad.py", "tests/BadPackage/test_good.py",
+                         "tests/bad-package/test_good.py"):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            self.assertEqual(set(check_test_module_names(root)), {
+                "prohibited_test_module_name:tests/TestBad.py",
+                "prohibited_test_module_name:tests/test-bad.py",
+                "prohibited_test_package_name:tests/BadPackage",
+                "prohibited_test_package_name:tests/bad-package",
+            })
+
     def test_migrated_phase9_paths_are_no_longer_exempt(self):
         import tempfile
         from scripts.architecture_boundaries import check_production_module_names
