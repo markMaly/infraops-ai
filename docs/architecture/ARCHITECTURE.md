@@ -69,6 +69,8 @@ directory is for isolated exercises, not production authorization.
   Ubuntu Resolver discovery job. Other WAN observation imports run on Windows.
   Generated-runtime and worker recovery tests that exercise POSIX UID and mode
   trust run on Linux, not Windows; other generated-runtime checks remain portable.
+  Mixed Docker/systemd deployment tests that exercise Unix paths, process ownership
+  or POSIX lifecycle commands also run in the Ubuntu Resolver discovery job.
 
 Existing violations and exceptions are migration debt, not precedents for new
 code. In particular, `scripts/architecture_boundaries.py` enforces only the

@@ -1,8 +1,10 @@
-"""V2.33→V2.37 mixed Docker Compose + systemd deploy/rollback hotfix acceptance."""
+"""V2.33→V2.37 mixed Docker Compose and systemd deploy/rollback acceptance."""
 from __future__ import annotations
 
+from contextlib import closing
 import importlib.util
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -27,7 +29,7 @@ def agent(version: str) -> bytes:
     return ("HEALTH = " + repr(json.dumps({"status": "ok", "version": version})) + "\n").encode()
 
 
-class V233DockerUpgradeHotfixTests(unittest.TestCase):
+class V233MixedDeploymentUpgradeTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -53,7 +55,7 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
         for key in ("agent_path", "executor_path", "state_path", "backup_root"):
             self.config[key] = str(self.base / key)
         self.database = self.base / "history.db"
-        with sqlite3.connect(self.database) as db:
+        with closing(sqlite3.connect(self.database)) as db, db:
             db.execute("CREATE TABLE evidence (id INTEGER PRIMARY KEY)")
             db.execute("INSERT INTO evidence VALUES (1)")
             db.execute(
@@ -149,6 +151,7 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
             },
         ]
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX deployment paths; mandatory on Linux")
     def test_v233_config_migration_fills_missing_enrollment_fields(self):
         legacy = {
             "agent_path": "/opt/infraops/app.py",
@@ -198,6 +201,7 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
         self.assertIn("database_paths", persisted)
         self.assertIn("quiescence_targets", persisted)
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX process and artifact ownership; mandatory on Linux")
     def test_collect_process_specs_mixed_docker_and_systemd(self):
         import hashlib
         import importlib.machinery
@@ -307,6 +311,7 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
 
         return state, updates, inspect, update
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX deployment lifecycle; mandatory on Linux")
     def test_mixed_deploy_recreates_container_preserves_mounts_and_rebinds_identity(self):
         plan = self.plan()
         sources = {
@@ -343,6 +348,7 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
         self.assertEqual(Path(self.config["agent_path"]).read_bytes(), sources["agent_path"])
         self.assertFalse(DEPLOY.pending_path(self.config).exists())
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX deployment lifecycle; mandatory on Linux")
     def test_recovery_restart_rebinds_docker_identity_before_pending_clear(self):
         """Codex P2: failure after stop but before candidate start must rebind on recovery."""
         plan = self.plan()
@@ -378,6 +384,7 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
         self.assertIn((self.old_container, "no"), updates)
         self.assertEqual(_state[self.new_container], "unless-stopped")
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX deployment lifecycle; mandatory on Linux")
     def test_rollback_path_still_fail_closed_after_candidate_start(self):
         plan = self.plan()
         sources = {"agent_path": agent("2.37"), "executor_path": b"updated = True\n"}
@@ -452,6 +459,7 @@ class V233DockerUpgradeHotfixTests(unittest.TestCase):
         self.assertEqual(result["status"], "PASS")
         self.assertTrue(result.get("cloud_only_install_consumed"))
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX production configuration paths; mandatory on Linux")
     def test_auto_deploy_defaults_production_config_path(self):
         self.assertEqual(
             AUTO.resolve_production_config_path(env={}),
