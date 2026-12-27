@@ -203,6 +203,104 @@ class ModelRegistryTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT endpoint FROM ai_provider_registry WHERE provider='local'").fetchone()[0],"https://ai.example")
             self.assertEqual(db.execute("SELECT endpoint FROM ai_model_provider_evidence").fetchone()[0],"https://ai.example")
 
+    def test_discovery_replaces_evidence_and_rejects_stale_or_conflicting_snapshots(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree = ast.parse(generate_release_agent_v238()['agent'])
+        node = [item for item in tree.body if isinstance(item, ast.FunctionDef) and item.name == 'discover_providers'][-1]
+        namespace = dict(vars(model_registry))
+        exec(compile(ast.Module(body=[node], type_ignores=[]), '<generated-discovery>', 'exec'), namespace)
+        for name, discover in (('package', discover_providers), ('generated', namespace['discover_providers'])):
+            with self.subTest(runtime=name):
+                model, provider = 'model-' + name, 'provider-' + name
+                register_local_model(self.db, model, self.digest, capabilities=['diagnosis'])
+                now = time.time()
+                transition_model(self.db, model, 'validated', now=now)
+                with closing(sqlite3.connect(self.db)) as db, db:
+                    db.execute('INSERT INTO ai_model_acceptance VALUES (?,?,?,?)', (model, self.digest, 'b'*64, now))
+                row = {'provider':provider, 'kind':'ollama', 'backend':'local', 'endpoint':'https://ai.example',
+                       'capabilities':['diagnosis'], 'metadata':{'models':[model]}}
+                reader = Mock()
+                reader.discover.return_value = [row]
+                discover(self.db, reader, now=now)
+                check = lambda: eligible_model_for_inference(self.db, model, 'diagnosis', 'local', provider='ollama', endpoint='https://ai.example', now=now+3)
+                self.assertEqual(check(), model)
+                reader.discover.return_value = [{**row, 'metadata':{'models':[]}}]
+                discover(self.db, reader, now=now+2)
+                self.assertIsNone(check())
+                reader.discover.return_value = [row]
+                for stale in (now+1, now+2):
+                    with self.assertRaisesRegex(ValueError, 'provider_observation_not_newer'):
+                        discover(self.db, reader, now=stale)
+                reader.discover.return_value = [row, {**row, 'endpoint':'https://other.example'}]
+                with self.assertRaisesRegex(ValueError, 'duplicate_provider_identity'):
+                    discover(self.db, reader, now=now+3)
+                self.assertIsNone(check())
+                with closing(sqlite3.connect(self.db)) as db:
+                    self.assertEqual(db.execute('SELECT observed,endpoint FROM ai_provider_registry WHERE provider=?', (provider,)).fetchone(), (now+2, 'https://ai.example'))
+                    self.assertEqual(db.execute('SELECT count(*) FROM ai_model_provider_evidence WHERE provider=?', (provider,)).fetchone()[0], 0)
+
+    def test_concurrent_discovery_cannot_restore_an_older_model_snapshot(self):
+        register_local_model(self.db, 'model', self.digest, capabilities=['diagnosis'])
+        now = time.time()
+        base = {'provider':'local', 'kind':'ollama', 'backend':'local', 'endpoint':'https://ai.example',
+                'capabilities':['diagnosis'], 'metadata':{'models':['model']}}
+        barrier = threading.Barrier(2)
+        failures = []
+        def observe(row, timestamp):
+            reader = Mock()
+            reader.discover.return_value = [row]
+            try:
+                barrier.wait(timeout=10)
+                discover_providers(self.db, reader, now=timestamp)
+            except ValueError as exc:
+                failures.append(str(exc))
+            except Exception as exc:
+                failures.append(type(exc).__name__)
+        threads = [threading.Thread(target=observe, args=(base, now)),
+                   threading.Thread(target=observe, args=({**base, 'metadata':{'models':[]}}, now+1))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertTrue(all(error == 'provider_observation_not_newer' for error in failures), failures)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute('SELECT observed FROM ai_provider_registry WHERE provider=?', ('local',)).fetchone()[0], now+1)
+            self.assertEqual(db.execute('SELECT count(*) FROM ai_model_provider_evidence WHERE provider=?', ('local',)).fetchone()[0], 0)
+
+    def test_slow_discovery_cannot_overwrite_a_newer_observation(self):
+        register_local_model(self.db, 'model', self.digest, capabilities=['diagnosis'])
+        row = {'provider':'local', 'kind':'ollama', 'backend':'local', 'endpoint':'https://ai.example',
+               'capabilities':['diagnosis'], 'metadata':{'models':['model']}}
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        failures = []
+        def slow_read():
+            entered.set()
+            if not release.wait(timeout=10):
+                raise TimeoutError('discovery fixture timed out')
+            return [row]
+        def slow_discover():
+            try:
+                discover_providers(self.db, Mock(discover=slow_read))
+            except Exception as exc:
+                failures.append(str(exc))
+        thread = threading.Thread(target=slow_discover)
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(timeout=10))
+            time.sleep(0.01)
+            discover_providers(self.db, Mock(discover=lambda: [{**row, 'metadata':{'models':[]}}]))
+        finally:
+            release.set()
+            thread.join(timeout=20)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(failures, ['provider_observation_not_newer'])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM ai_model_provider_evidence WHERE provider=?', ('local',)).fetchone()[0], 0)
+
     def test_model_discovery_evidence_must_be_fresh_and_not_future_dated(self):
         from resolver import model_registry
         from resolver.architecture.ai_providers import CallableProviderDiscoveryAdapter

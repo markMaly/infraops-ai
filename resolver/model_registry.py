@@ -58,11 +58,12 @@ def _validate_capabilities(capabilities):
 def discover_providers(database, discovery: ProviderDiscoveryPort, *, now=None):
     if not hasattr(discovery, "discover") or not callable(discovery.discover):
         raise ValueError("provider_discovery_port_required")
+    observed = time.time() if now is None else float(now)
     rows = discovery.discover()
     if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes)):
         raise ValueError("invalid_provider_discovery")
-    observed = time.time() if now is None else float(now)
     normalized = []
+    providers = set()
     for row in rows:
         if not isinstance(row, Mapping):
             raise ValueError("invalid_provider_identity")
@@ -73,6 +74,9 @@ def discover_providers(database, discovery: ProviderDiscoveryPort, *, now=None):
         capabilities = _validate_capabilities(row.get("capabilities", ()))
         if not isinstance(provider, str) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", provider):
             raise ValueError("invalid_provider_identity")
+        if provider in providers:
+            raise ValueError("duplicate_provider_identity")
+        providers.add(provider)
         if not isinstance(kind, str) or not kind or not isinstance(backend, str) or backend not in ("local", "cloud") or not isinstance(endpoint, str):
             raise ValueError("invalid_provider_identity")
         normalized.append((provider,kind,backend,endpoint,capabilities,dict(row.get("metadata") or {})))
@@ -80,7 +84,11 @@ def discover_providers(database, discovery: ProviderDiscoveryPort, *, now=None):
         db.execute("BEGIN IMMEDIATE")
         model_registry_schema(db)
         for provider,kind,backend,endpoint,capabilities,metadata in normalized:
+            previous = db.execute("SELECT observed FROM ai_provider_registry WHERE provider=?", (provider,)).fetchone()
+            if previous is not None and observed <= previous[0]:
+                raise ValueError("provider_observation_not_newer")
             db.execute("INSERT INTO ai_provider_registry(provider,kind,backend,endpoint,state,capabilities_json,observed,metadata_json) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(provider) DO UPDATE SET kind=excluded.kind,backend=excluded.backend,endpoint=excluded.endpoint,state='active',capabilities_json=excluded.capabilities_json,observed=excluded.observed,metadata_json=excluded.metadata_json",(provider,kind,backend,endpoint,"active",json.dumps(capabilities),observed,json.dumps(metadata,sort_keys=True)))
+            db.execute("DELETE FROM ai_model_provider_evidence WHERE provider=?", (provider,))
             for model in metadata.get("models", ()) if isinstance(metadata.get("models", ()), (list, tuple)) else ():
                 if valid_model_name(model):
                     db.execute("INSERT OR REPLACE INTO ai_model_provider_evidence(model,artifact_sha256,provider,provider_kind,endpoint,discovered) SELECT model,artifact_sha256,?,?,?,? FROM ai_model_registry WHERE model=?",(provider,kind,endpoint,observed,model))

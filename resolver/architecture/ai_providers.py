@@ -244,7 +244,7 @@ class TransportCallableProvider:
 
 
 class ProviderDiscoveryPort(ABC):
-    """Read-only provider inventory port used by the JI-12.1 registry."""
+    """Read-only inventory; each returned provider's models are a complete snapshot."""
 
     @abstractmethod
     def discover(self) -> list[dict[str, Any]]:
