@@ -1,4 +1,4 @@
-"""Round 12 NO-GO — ARCH-006 durable auth, EDA-030 content/projection bind, SEC-002."""
+"""Durable authorization and authoritative event projection binding."""
 from __future__ import annotations
 
 import sqlite3
@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
@@ -170,7 +171,7 @@ class Arch006DurableAndMidTxnAuthTests(unittest.TestCase):
                 "stop" in str(ctx.exception) or "denied" in str(ctx.exception),
                 msg=str(ctx.exception),
             )
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 resolved = conn.execute(
                     "SELECT COUNT(*) FROM bus_outbox WHERE status='dlq_resolved'"
                 ).fetchone()[0]
@@ -220,7 +221,7 @@ class Arch006DurableAndMidTxnAuthTests(unittest.TestCase):
                 "revoked" in msg or "policy_changed" in msg or "stale" in msg,
                 msg=msg,
             )
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 resolved = conn.execute(
                     "SELECT COUNT(*) FROM bus_outbox WHERE status='dlq_resolved'"
                 ).fetchone()[0]
@@ -271,7 +272,7 @@ class Arch006DurableAndMidTxnAuthTests(unittest.TestCase):
                 "policy_changed" in msg or "stale" in msg or "generation" in msg,
                 msg=msg,
             )
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 resolved = conn.execute(
                     "SELECT COUNT(*) FROM bus_outbox WHERE status='dlq_resolved'"
                 ).fetchone()[0]
@@ -317,7 +318,7 @@ class Eda030AuthoritativeContentAndProjectionAllowlistTests(unittest.TestCase):
                 )
             )
             drained = bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 receipts = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
                 items = conn.execute(
                     "SELECT COUNT(*) FROM infra_projection_items"
@@ -367,7 +368,7 @@ class Eda030AuthoritativeContentAndProjectionAllowlistTests(unittest.TestCase):
                 )
             )
             drained = bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 receipts = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
                 exec_items = conn.execute(
                     "SELECT COUNT(*) FROM infra_projection_items WHERE name='execution'"
@@ -411,7 +412,7 @@ class Eda030AuthoritativeContentAndProjectionAllowlistTests(unittest.TestCase):
                 )
             )
             drained = bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 receipts = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
                 items = conn.execute(
                     "SELECT COUNT(*) FROM infra_projection_items WHERE event_id=?",

@@ -1,4 +1,4 @@
-"""Round 11 — EDA-030/031, ARCH-006 concurrent auth, QA-002 prod≠hermetic."""
+"""Event delivery binding, protected outcomes and concurrent authorization."""
 from __future__ import annotations
 
 import sqlite3
@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
@@ -67,7 +68,7 @@ class Eda030EventConsumerProjectionBindingTests(unittest.TestCase):
                 )
             )
             drained = bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 receipts = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
                 foreign_items = conn.execute(
                     "SELECT COUNT(*) FROM infra_projection_items WHERE event_id=?",
@@ -112,7 +113,7 @@ class Eda030EventConsumerProjectionBindingTests(unittest.TestCase):
                 )
             )
             drained = bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 receipts = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
                 items = conn.execute(
                     "SELECT COUNT(*) FROM infra_projection_items WHERE event_id=?",
@@ -157,7 +158,7 @@ class Eda031NoopCannotReplaceMandatoryOpsTests(unittest.TestCase):
                 )
             )
             drained = bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 receipts = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
             self.assertEqual(receipts, 0)
             self.assertTrue(
@@ -196,7 +197,7 @@ class Eda031NoopCannotReplaceMandatoryOpsTests(unittest.TestCase):
                 )
             )
             drained = bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 receipts = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
             self.assertEqual(receipts, 1)
             self.assertGreaterEqual(drained.get("delivered", 0), 1)
@@ -233,7 +234,7 @@ class Eda031NoopCannotReplaceMandatoryOpsTests(unittest.TestCase):
                 )
             )
             drained = bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 receipts = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
             self.assertEqual(receipts, 0)
             self.assertTrue(

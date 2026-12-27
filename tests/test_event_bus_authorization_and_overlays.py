@@ -1,10 +1,11 @@
-"""Round 13 NO-GO — ARCH-006 commit linearization, EDA-032 overlays, SEC-002 gate."""
+"""Authorization at commit and event projection overlay integrity."""
 from __future__ import annotations
 
 import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
@@ -79,7 +80,7 @@ class Arch006CommitLinearizationTests(unittest.TestCase):
                 or "policy_changed" in str(ctx.exception),
                 msg=str(ctx.exception),
             )
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 resolved = conn.execute(
                     "SELECT COUNT(*) FROM bus_outbox WHERE status='dlq_resolved'"
                 ).fetchone()[0]
@@ -148,7 +149,7 @@ class Arch006CommitLinearizationTests(unittest.TestCase):
                 "policy_changed" in str(ctx.exception) or "generation" in str(ctx.exception),
                 msg=str(ctx.exception),
             )
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 resolved = conn.execute(
                     "SELECT COUNT(*) FROM bus_outbox WHERE status='dlq_resolved'"
                 ).fetchone()[0]
@@ -191,7 +192,7 @@ class Eda032OverlayIntegrityTests(unittest.TestCase):
                 )
             )
             drained = bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 receipts = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
                 items = conn.execute(
                     "SELECT COUNT(*) FROM infra_projection_items"
@@ -238,7 +239,7 @@ class Eda032OverlayIntegrityTests(unittest.TestCase):
                 )
             )
             drained = bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 receipts = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
             self.assertEqual(receipts, 0)
             self.assertTrue(
@@ -281,7 +282,7 @@ class Eda032OverlayIntegrityTests(unittest.TestCase):
             )
             drained = bus.drain_outbox()
             self.assertGreaterEqual(drained.get("delivered", 0), 1)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 inc = conn.execute(
                     "SELECT body FROM infra_projection_items WHERE event_id=?",
                     (pub["event_id"],),
@@ -289,7 +290,7 @@ class Eda032OverlayIntegrityTests(unittest.TestCase):
             store = SqliteEventStore(db)
             rebuilt = store.rebuild_projection("policy")
             self.assertTrue(rebuilt.get("ok", True) or rebuilt.get("count", 0) >= 1)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 reb = conn.execute(
                     "SELECT body FROM infra_projection_items WHERE event_id=?",
                     (pub["event_id"],),
