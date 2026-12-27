@@ -1267,13 +1267,28 @@ def run_exact_freeze_validation(*, evidence_dir: Path) -> dict:
         if identity.get("bind_json_rewritten") is True:
             return _fail("verify_exact_identity_pack", "identity_claims_bind_rewrite")
         manifest = EXACT_EVIDENCE_DIR / "oci-manifest.json"
-        if manifest.is_file():
-            man_sha = "sha256:" + hashlib.sha256(manifest.read_bytes()).hexdigest()
-            if man_sha != EXPECTED_IMAGE_ID:
-                return _fail(
-                    "verify_exact_identity_pack",
-                    f"oci_manifest_sha_mismatch:{man_sha}",
-                )
+        if not manifest.is_file():
+            return _fail("verify_exact_identity_pack", "oci_manifest_missing")
+        manifest_bytes = manifest.read_bytes()
+        man_sha = "sha256:" + hashlib.sha256(manifest_bytes).hexdigest()
+        if man_sha != EXPECTED_IMAGE_ID:
+            return _fail("verify_exact_identity_pack", f"oci_manifest_sha_mismatch:{man_sha}")
+        manifest_doc = json.loads(manifest_bytes)
+        descriptor = manifest_doc.get("config") if isinstance(manifest_doc, dict) else None
+        if not isinstance(descriptor, dict):
+            return _fail("verify_exact_identity_pack", "oci_config_descriptor_missing")
+        config_digest = descriptor.get("digest")
+        config_size = descriptor.get("size")
+        if (not isinstance(config_digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", config_digest)
+                or type(config_size) is not int or config_size <= 0
+                or ids.get("oci_config_descriptor") != config_digest):
+            return _fail("verify_exact_identity_pack", "oci_config_descriptor_mismatch")
+        config = EXACT_EVIDENCE_DIR / "oci-config.json"
+        if not config.is_file():
+            return _fail("verify_exact_identity_pack", "oci_config_missing")
+        config_bytes = config.read_bytes()
+        if len(config_bytes) != config_size or "sha256:" + hashlib.sha256(config_bytes).hexdigest() != config_digest:
+            return _fail("verify_exact_identity_pack", "oci_config_digest_mismatch")
         stages.ok()
 
         stages.begin("verify_exact_not_overwritten")
@@ -1294,8 +1309,11 @@ def run_exact_freeze_validation(*, evidence_dir: Path) -> dict:
         if not sbom_path.is_file():
             return _fail("verify_exact_sbom_pin", "exact_sbom_missing")
         sbom_sha = hashlib.sha256(sbom_path.read_bytes()).hexdigest()
-        expected_sbom = str(ids.get("sbom_sha256") or "")
-        if expected_sbom and sbom_sha != expected_sbom:
+        expected_sbom = (bind.get("sbom") or {}).get("sha256")
+        if (not isinstance(expected_sbom, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sbom)
+                or ids.get("sbom_sha256") != expected_sbom):
+            return _fail("verify_exact_sbom_pin", "exact_sbom_pin_missing_or_mismatched")
+        if sbom_sha != expected_sbom:
             return _fail(
                 "verify_exact_sbom_pin",
                 f"exact_sbom_sha_drift:actual={sbom_sha} expected={expected_sbom}",

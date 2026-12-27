@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -101,6 +102,76 @@ class ProductionStagingAcceptanceTests(unittest.TestCase):
             for path, digest in expected.items():
                 with self.subTest(blob=path):
                     self.assertEqual(hashlib.sha256((pathlib.Path(tmp) / path).read_bytes()).hexdigest(), digest)
+
+    def test_exact_freeze_rejects_missing_or_corrupted_evidence(self):
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        evidence = pathlib.Path("docs") / "evidence" / "exact-f98a2ed9"
+        names = ("identity.json", "oci-manifest.json", "oci-config.json")
+        cases = {
+            "missing_manifest": "oci_manifest_missing",
+            "changed_manifest": "oci_manifest_sha_mismatch",
+            "missing_config": "oci_config_missing",
+            "changed_config": "oci_config_digest_mismatch",
+            "wrong_config_identity": "oci_config_descriptor_mismatch",
+            "missing_sbom_pin": "exact_sbom_pin_missing_or_mismatched",
+            "wrong_sbom_pin": "exact_sbom_pin_missing_or_mismatched",
+            "missing_bind_pin": "exact_sbom_pin_missing_or_mismatched",
+            "invalid_bind_pin": "exact_sbom_pin_missing_or_mismatched",
+            "changed_sbom": "exact_sbom_sha_drift",
+        }
+        with tempfile.TemporaryDirectory(prefix="exact-integrity-") as tmp:
+            root = pathlib.Path(tmp)
+            subprocess.run(
+                ["git", "-c", "core.autocrlf=true", "checkout-index", "--force",
+                 "--prefix=" + tmp + os.sep, "--", *(str(evidence / name) for name in names)],
+                cwd=ROOT, check=True, capture_output=True,
+            )
+            original = root / evidence
+            for case, reason in cases.items():
+                with self.subTest(case=case):
+                    fixture = root / case
+                    shutil.copytree(original, fixture)
+                    manifest = fixture / "oci-manifest.json"
+                    config = fixture / "oci-config.json"
+                    identity_path = fixture / "identity.json"
+                    identity = json.loads(identity_path.read_text(encoding="utf-8"))
+                    if case == "missing_manifest":
+                        manifest.unlink()
+                    elif case == "changed_manifest":
+                        manifest.write_bytes(manifest.read_bytes() + b" ")
+                    elif case == "missing_config":
+                        config.unlink()
+                    elif case == "changed_config":
+                        config.write_bytes(config.read_bytes() + b" ")
+                    elif case == "wrong_config_identity":
+                        identity["identities"]["oci_config_descriptor"] = "sha256:" + "a" * 64
+                    elif case == "missing_sbom_pin":
+                        del identity["identities"]["sbom_sha256"]
+                    elif case == "wrong_sbom_pin":
+                        identity["identities"]["sbom_sha256"] = "a" * 64
+                    identity_path.write_text(json.dumps(identity), encoding="utf-8")
+                    bind = accept._load_bind()
+                    if case == "missing_bind_pin":
+                        del bind["sbom"]["sha256"]
+                    elif case == "invalid_bind_pin":
+                        bind["sbom"]["sha256"] = "not-a-sha256"
+                    read_bytes = pathlib.Path.read_bytes
+
+                    def fixture_read_bytes(path):
+                        data = read_bytes(path)
+                        if case == "changed_sbom" and path == ROOT / "docs" / "aud-r2-02-production-image-sbom.json":
+                            return data + b" "
+                        return data
+
+                    with (mock.patch.object(accept, "EXACT_EVIDENCE_DIR", fixture),
+                          mock.patch.object(accept, "_load_bind", return_value=bind),
+                          mock.patch.object(pathlib.Path, "read_bytes", fixture_read_bytes),
+                          mock.patch("builtins.print")):
+                        report = accept.run_exact_freeze_validation(evidence_dir=root / (case + "-report"))
+                    self.assertEqual(report["status"], "FAIL")
+                    self.assertFalse(report["accept_marked_successful"])
+                    self.assertTrue(report["root_cause"].startswith(reason), report["root_cause"])
 
     def test_v2381_candidate_bind_not_exact(self):
         bind = json.loads(
