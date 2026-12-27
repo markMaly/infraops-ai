@@ -1,4 +1,4 @@
-"""Round 8 NO-GO — harden UoW (EDA-026/028, SEC-002, ARCH-005, QA-001)."""
+"""Event-bus lease recovery, protected effects and caller-bound authorization."""
 from __future__ import annotations
 
 import inspect
@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from resolver.domain.contracts.bus_policy import BusPolicyContext
@@ -40,7 +41,7 @@ class Eda026OwnershipFreshTimePathsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "eda.db"
             bus = SqliteEventBus(db, worker_id="w", auto_recover_on_start=False)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute(
                     """
                     INSERT INTO bus_consumer_claims(
@@ -73,7 +74,7 @@ class Eda026OwnershipFreshTimePathsTests(unittest.TestCase):
             t2.join(timeout=5.0)
             self.assertFalse(box["r"].get("ok"), msg=box)
             self.assertEqual(box["r"].get("status"), "claim_finalize_rejected")
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 status = conn.execute(
                     "SELECT status FROM bus_consumer_claims WHERE event_id='e1'"
                 ).fetchone()[0]
@@ -112,7 +113,7 @@ class Eda026OwnershipFreshTimePathsTests(unittest.TestCase):
                 )
             )
             future = time.time() + 0.08
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute(
                     "UPDATE bus_outbox SET available_at=?, status='pending', "
                     "claimed_by=NULL, lease_expires_at=NULL WHERE outbox_id=?",
@@ -133,7 +134,7 @@ class Eda026OwnershipFreshTimePathsTests(unittest.TestCase):
             t2.start()
             t1.join(timeout=5.0)
             t2.join(timeout=5.0)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 row = conn.execute(
                     "SELECT status FROM bus_outbox WHERE outbox_id=?",
                     (pub["outbox_id"],),
@@ -154,7 +155,7 @@ class Eda026OwnershipFreshTimePathsTests(unittest.TestCase):
                     idempotency_key="r8-026-rec",
                 )
             )
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute(
                     "UPDATE bus_outbox SET status='processing', claimed_by=?, "
                     "lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
@@ -175,7 +176,7 @@ class Eda026OwnershipFreshTimePathsTests(unittest.TestCase):
             t2.start()
             t1.join(timeout=5.0)
             t2.join(timeout=5.0)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 row = conn.execute(
                     "SELECT status, claimed_by FROM bus_outbox WHERE outbox_id=?",
                     (pub["outbox_id"],),
@@ -196,7 +197,7 @@ class Eda026OwnershipFreshTimePathsTests(unittest.TestCase):
                     idempotency_key="r8-026-live",
                 )
             )
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute(
                     "UPDATE bus_outbox SET status='processing', claimed_by=?, "
                     "lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
@@ -216,7 +217,7 @@ class Eda026OwnershipFreshTimePathsTests(unittest.TestCase):
             t2.start()
             t1.join(timeout=5.0)
             t2.join(timeout=5.0)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 row = conn.execute(
                     "SELECT status, claimed_by FROM bus_outbox WHERE outbox_id=?",
                     (pub["outbox_id"],),
@@ -229,7 +230,7 @@ class Eda026OwnershipFreshTimePathsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "eda.db"
             bus = SqliteEventBus(db, worker_id="w2", auto_recover_on_start=False)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute(
                     """
                     INSERT INTO bus_consumer_claims(
@@ -302,7 +303,7 @@ class Eda028PortOnlyOutcomesTests(unittest.TestCase):
                 )
             )
             drained = bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 receipts = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
                 items = conn.execute(
                     "SELECT COUNT(*) FROM infra_projection_items WHERE name='policy'"
@@ -353,7 +354,7 @@ class Eda028PortOnlyOutcomesTests(unittest.TestCase):
             )
             drained = bus.drain_outbox()
             self.assertIn("verified_write", kinds)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 receipts = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
             self.assertEqual(receipts, 1)
             self.assertGreaterEqual(drained.get("delivered", 0), 1)
@@ -389,7 +390,7 @@ class Eda028PortOnlyOutcomesTests(unittest.TestCase):
                 )
             )
             d1 = bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 receipts = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
             self.assertEqual(receipts, 0)
             self.assertTrue(any(r.get("status") == "error" for r in (d1.get("results") or [])))
@@ -423,7 +424,7 @@ class Eda028PortOnlyOutcomesTests(unittest.TestCase):
                 )
             )
             d2 = bus2.drain_outbox()
-            with sqlite3.connect(Path(tmp) / "eda2.db") as conn:
+            with closing(sqlite3.connect(Path(tmp) / "eda2.db")) as conn, conn:
                 receipts = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
             self.assertEqual(receipts, 1)
             self.assertGreaterEqual(d2.get("delivered", 0), 1)
@@ -599,7 +600,7 @@ class Arch005FaultInjectionOutsideProdPortTests(unittest.TestCase):
                 )
             )
             bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 items = conn.execute(
                     "SELECT COUNT(*) FROM infra_projection_items WHERE name='policy'"
                 ).fetchone()[0]
@@ -622,7 +623,7 @@ class Qa001FailFirstCoverageTests(unittest.TestCase):
                 )
             )
             oid = int(pub["outbox_id"])
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute(
                     "UPDATE bus_outbox SET status='processing', claimed_by=?, "
                     "lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
@@ -639,13 +640,13 @@ class Qa001FailFirstCoverageTests(unittest.TestCase):
                 )
                 conn.commit()
             before = None
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 before = conn.execute(
                     "SELECT lease_expires_at FROM bus_consumer_claims WHERE consumer_id='c1'"
                 ).fetchone()[0]
             renewed = bus.renew_lease(oid, 5)
             self.assertTrue(renewed.get("renewed"))
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 after = conn.execute(
                     "SELECT lease_expires_at, fencing_token FROM bus_consumer_claims "
                     "WHERE consumer_id='c1'"
@@ -684,7 +685,7 @@ class Qa001FailFirstCoverageTests(unittest.TestCase):
                 )
             )
             bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 claims = conn.execute(
                     "SELECT consumer_id, fencing_token, status FROM bus_consumer_claims "
                     "ORDER BY consumer_id"
@@ -709,7 +710,7 @@ class Qa001FailFirstCoverageTests(unittest.TestCase):
                 )
             )
             oid = int(pub["outbox_id"])
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute(
                     "UPDATE bus_outbox SET status='processing', claimed_by=?, "
                     "lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
