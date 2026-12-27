@@ -72,6 +72,16 @@ class ProductionStagingAcceptanceTests(unittest.TestCase):
         self.assertIn("sign_release_evidence", text)
         self.assertTrue((ROOT / "docs" / "v2381" / "aud-r4-08-v2381-candidate-bind.json").is_file())
 
+    def test_phase3_ci_candidate_gate_uses_the_shared_binding_policy(self):
+        workflow = (ROOT / ".github" / "workflows" / "resolver-tests.yml").read_text(encoding="utf-8")
+        start = workflow.index("name: AUD-R4-08 candidate bind matches regenerate digests")
+        end = workflow.index("      - name: Collect sanitized phase3 diagnostics", start)
+        gate = workflow[start:end]
+        self.assertIn("acceptance._load_v2381_bind()", gate)
+        self.assertIn('binding["candidate_acceptance_only"] is True', gate)
+        self.assertIn('binding["trusted_release_authority"] is False', gate)
+        self.assertNotIn("tip_locals[0]", gate)
+
     def test_checkout_sha_requires_a_successful_full_git_commit_id(self):
         from scripts import aud_r4_08_prod_staging_accept as accept
 

@@ -188,31 +188,19 @@ jobs:
           python3 - <<'PY'
           import json, sys
           from pathlib import Path
-          sys.path.insert(0, "scripts")
-          from release_agent_artifact import generate_release_agent_v2381
+          sys.path.insert(0, ".")
+          from scripts import aud_r4_08_prod_staging_accept as acceptance
+          from scripts.release_agent_artifact import generate_release_agent_v2381
           auth = Path("docs/v2381/aud-r4-08-v2381-candidate-bind.json")
-          auth_bind = json.loads(auth.read_text())
+          auth_bind = json.loads(auth.read_text(encoding="utf-8"))
           release = generate_release_agent_v2381()
+          bind = acceptance._load_v2381_bind()
+          bind_path = Path(bind["_bind_path"])
+          inputs = bind["build_inputs"]
+          binding = bind["_binding"]
           print("Regenerated candidate digests", json.dumps({
               key: release[key] for key in ("agent_sha256", "executor_sha256", "release_content_sha256")
           }, sort_keys=True), flush=True)
-          want = str(release.get("agent_sha256") or "")
-          tip_locals = []
-          for candidate in sorted(Path("docs/v2381").glob("*-tip-local/aud-r4-08-v2381-candidate-bind.json")):
-              data = json.loads(candidate.read_text())
-              if data.get("tip_local_only") is True:
-                  tip_locals.append((candidate, data))
-          bind_path = auth
-          bind = auth_bind
-          for candidate, data in tip_locals:
-              app = str((data.get("build_inputs") or {}).get("app_py_sha256") or "")
-              if want and app == want:
-                  bind_path, bind = candidate, data
-                  break
-          else:
-              if tip_locals:
-                  bind_path, bind = tip_locals[0]
-          inputs = bind["build_inputs"]
           assert release["agent_sha256"] == inputs["app_py_sha256"], (
               release["agent_sha256"], inputs["app_py_sha256"]
           )
@@ -221,17 +209,23 @@ jobs:
           assert not str(release["agent_sha256"]).startswith("b838674e")
           assert bind.get("overwrites_f98a2ed9") is False
           assert bind.get("tip_sha") in (None, "")
-          # Authoritative BUILD-003 PARTIAL bind on main must remain 24a1031c….
+          # Authoritative BUILD-003 PARTIAL bind on main must remain unchanged.
           assert str(auth_bind["build_inputs"]["app_py_sha256"]).startswith("24a1031c"), (
               auth_bind["build_inputs"]["app_py_sha256"]
           )
-          if bind_path != auth:
+          if bind_path.resolve() != auth.resolve():
               assert bind.get("tip_local_only") is True
-              assert bind.get("authoritative_release_bind") == str(auth)
+              assert Path(bind["authoritative_release_bind"]).as_posix() == auth.as_posix()
+              assert binding["candidate_acceptance_only"] is True
+              assert binding["trusted_release_authority"] is False
+              assert binding["mode"] in ("dynamic_isolated_candidate", "explicit_immutable_candidate")
               assert release["agent_sha256"] != auth_bind["build_inputs"]["app_py_sha256"]
+          else:
+              assert binding["mode"] == "authoritative_immutable"
           print(
               "phase3-aud-r4-08-bind-ok",
               "bind=" + str(bind_path),
+              "mode=" + binding["mode"],
               release["agent_sha256"][:12],
               "auth=" + auth_bind["build_inputs"]["app_py_sha256"][:12],
           )
