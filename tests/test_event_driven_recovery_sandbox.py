@@ -1,4 +1,4 @@
-"""P2-G E2E event-driven recovery sandbox — >10k events, crash, duplicates, OOO."""
+"""Event-driven recovery sandbox: scale, crash recovery and replay safety."""
 from __future__ import annotations
 
 import tempfile
@@ -36,7 +36,7 @@ def _sandbox_policy_context() -> BusPolicyContext:
     )
 
 
-class EdaE2ESandboxTests(unittest.TestCase):
+class EventDrivenRecoverySandboxTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = Path(self.tmp.name) / "eda.db"

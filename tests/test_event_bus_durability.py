@@ -1,8 +1,6 @@
-"""P2-G / P2-I — EDA-001..009 durability regressions (independent audit NO-GO).
+"""Durable event bus regressions for publication, claims, leases, replay and shutdown.
 
 Delivery is at-least-once with durable receipts — never claimed as exactly-once.
-EDA-006 fencing tokens + lease renewal; EDA-007 durable domain consumers;
-EDA-008 persistent aggregate ordering across workers; EDA-009 safe shutdown.
 """
 from __future__ import annotations
 
@@ -10,6 +8,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+from contextlib import closing
 import unittest
 from pathlib import Path
 
@@ -27,7 +26,7 @@ from resolver.infrastructure.persistence.event_store import SqliteEventStore
 from resolver.infrastructure.persistence.sqlite_event_bus import SqliteEventBus
 
 
-class Eda001AtomicPublishTests(unittest.TestCase):
+class EventBusAtomicPublishTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = Path(self.tmp.name) / "eda.db"
@@ -54,7 +53,7 @@ class Eda001AtomicPublishTests(unittest.TestCase):
         self.assertEqual(result["status"], "rolled_back")
         self.assertFalse(result.get("appended"))
         self.assertIsNone(self.store.get(str(event["event_id"])))
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             n_events = db.execute("SELECT COUNT(*) FROM infra_events").fetchone()[0]
             n_outbox = db.execute("SELECT COUNT(*) FROM bus_outbox").fetchone()[0]
         self.assertEqual(n_events, 0)
@@ -90,7 +89,7 @@ class Eda001AtomicPublishTests(unittest.TestCase):
         self.assertEqual(pub["status"], "split_db_unsupported")
 
 
-class Eda002ClaimsIdempotencyTests(unittest.TestCase):
+class ConsumerClaimIdempotencyTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = Path(self.tmp.name) / "eda.db"
@@ -170,7 +169,7 @@ class Eda002ClaimsIdempotencyTests(unittest.TestCase):
         self.assertTrue(pub["published"])
         # Manually claim + deliver without receipt (must supply fence via active map).
         fence = 1
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 "UPDATE bus_outbox SET status='processing', claimed_by=?, lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
                 (self.bus.worker_id, time.time() + 30, fence, pub["outbox_id"]),
@@ -210,7 +209,7 @@ class Eda002ClaimsIdempotencyTests(unittest.TestCase):
         self.assertNotIn("done", self.bus.outbox_status_counts())
 
 
-class Eda003LeaseFencingTests(unittest.TestCase):
+class EventBusLeaseFencingTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = Path(self.tmp.name) / "eda.db"
@@ -231,7 +230,7 @@ class Eda003LeaseFencingTests(unittest.TestCase):
             )
         )
         # Simulate A claimed with long lease.
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 "UPDATE bus_outbox SET status='processing', claimed_by=?, lease_expires_at=? WHERE outbox_id=?",
                 ("worker-a", time.time() + 120, pub["outbox_id"]),
@@ -252,7 +251,7 @@ class Eda003LeaseFencingTests(unittest.TestCase):
                 idempotency_key="lease-2",
             )
         )
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 "UPDATE bus_outbox SET status='processing', claimed_by=?, lease_expires_at=? WHERE outbox_id=?",
                 ("worker-a", time.time() - 1, pub["outbox_id"]),
@@ -263,7 +262,7 @@ class Eda003LeaseFencingTests(unittest.TestCase):
         self.assertEqual(b.outbox_status_counts().get("pending"), 1)
 
 
-class Eda004ReplayOutcomesTests(unittest.TestCase):
+class EventReplayOutcomeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = Path(self.tmp.name) / "eda.db"
@@ -312,7 +311,7 @@ class Eda004ReplayOutcomesTests(unittest.TestCase):
         self.assertGreaterEqual(result["unavailable"], 1)
 
 
-class Eda005ShutdownTests(unittest.TestCase):
+class EventBusShutdownTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = Path(self.tmp.name) / "eda.db"
@@ -336,7 +335,7 @@ class Eda005ShutdownTests(unittest.TestCase):
                 idempotency_key="shut-1",
             )
         )
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 "UPDATE bus_outbox SET status='processing', claimed_by=?, lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
                 (self.bus.worker_id, time.time() + 60, 1, pub["outbox_id"]),
@@ -371,7 +370,7 @@ class Eda005ShutdownTests(unittest.TestCase):
         self.assertIn(drained["status"], {"drained", "shutting_down"})
 
 
-class EdaOrderingAndProjectionTests(unittest.TestCase):
+class EventOrderingAndProjectionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = Path(self.tmp.name) / "eda.db"
@@ -439,7 +438,7 @@ class EdaOrderingAndProjectionTests(unittest.TestCase):
         self.assertGreaterEqual(len(snap.get("snapshot", {}).get("items") or []), 1)
 
 
-class Eda006FencingTokenTests(unittest.TestCase):
+class EventFencingTokenTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = Path(self.tmp.name) / "eda.db"
@@ -466,7 +465,7 @@ class Eda006FencingTokenTests(unittest.TestCase):
             )
         )
         # A claims with token 1, then lease expires.
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 "UPDATE bus_outbox SET status='processing', claimed_by=?, lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
                 ("wa", time.time() - 1, 1, pub["outbox_id"]),
@@ -477,7 +476,7 @@ class Eda006FencingTokenTests(unittest.TestCase):
         t = threading.Thread(target=lambda: b.drain_outbox())
         t.start()
         time.sleep(0.05)
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db:
             token = db.execute(
                 "SELECT fencing_token, claimed_by FROM bus_outbox WHERE outbox_id=?",
                 (pub["outbox_id"],),
@@ -505,7 +504,7 @@ class Eda006FencingTokenTests(unittest.TestCase):
                 idempotency_key="ren-1",
             )
         )
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 "UPDATE bus_outbox SET status='processing', claimed_by=?, lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
                 (bus.worker_id, time.time() + 5, 7, pub["outbox_id"]),
@@ -518,7 +517,7 @@ class Eda006FencingTokenTests(unittest.TestCase):
         self.assertGreaterEqual(bus.metrics()["lease_renewals"], 1)
 
 
-class Eda007DurableDomainConsumerTests(unittest.TestCase):
+class DurableDomainConsumerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = Path(self.tmp.name) / "eda.db"
@@ -567,7 +566,7 @@ class Eda007DurableDomainConsumerTests(unittest.TestCase):
         self.assertGreaterEqual(self.bus.metrics()["placeholder_acks_rejected"], 1)
 
 
-class Eda008CrossWorkerAggregateOrderTests(unittest.TestCase):
+class CrossWorkerAggregateOrderingTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = Path(self.tmp.name) / "eda.db"
@@ -619,7 +618,7 @@ class Eda008CrossWorkerAggregateOrderTests(unittest.TestCase):
         self.assertEqual(order, [1, 2, 3])
 
 
-class Eda009SafeShutdownActiveClaimTests(unittest.TestCase):
+class ActiveClaimShutdownTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = Path(self.tmp.name) / "eda.db"
@@ -673,7 +672,7 @@ class Eda009SafeShutdownActiveClaimTests(unittest.TestCase):
         self.assertEqual(self.bus.outbox_status_counts().get("done"), 1)
 
 
-class Arch002ProductionEntrypointTests(unittest.TestCase):
+class ProductionEventBusEntrypointTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = str(Path(self.tmp.name) / "prod.db")

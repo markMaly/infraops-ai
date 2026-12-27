@@ -1,4 +1,4 @@
-"""EDA redesign failure-injection suite — concurrency, lease, ABA, DLQ, policy, E-Stop.
+"""Event bus failure tests for concurrency, lease recovery, DLQ and policy.
 
 Prefer deterministic sync (events / barriers) over sleeps where practical; short
 bounded sleeps only where lease timing is under test.
@@ -9,6 +9,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+from contextlib import closing
 import unittest
 from pathlib import Path
 
@@ -33,7 +34,7 @@ def trusted(**overrides) -> BusPolicyContext:
     )
 
 
-class FailureInjectionConcurrencyTests(unittest.TestCase):
+class EventBusConcurrentDrainTests(unittest.TestCase):
     def test_concurrent_drain_single_effect(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "c.db"
@@ -74,7 +75,7 @@ class FailureInjectionConcurrencyTests(unittest.TestCase):
             self.assertEqual(calls["n"], 1)
 
 
-class FailureInjectionLeaseExpiryTests(unittest.TestCase):
+class EventBusLeaseExpiryTests(unittest.TestCase):
     def test_lease_expiry_mid_handler_cancels_effects(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "l.db"
@@ -89,7 +90,7 @@ class FailureInjectionLeaseExpiryTests(unittest.TestCase):
 
             def handler(event):
                 ctx = event.get("__delivery__")
-                with sqlite3.connect(db) as conn:
+                with closing(sqlite3.connect(db)) as conn, conn:
                     conn.execute(
                         "UPDATE bus_outbox SET lease_expires_at=? WHERE status='processing'",
                         (time.time() - 1.0,),
@@ -121,7 +122,7 @@ class FailureInjectionLeaseExpiryTests(unittest.TestCase):
             bus.drain_outbox()
             self.assertTrue(effects["cancelled"])
             self.assertEqual(effects["committed"], 0)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 n = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
             self.assertEqual(n, 0)
 
@@ -139,7 +140,7 @@ class FailureInjectionLeaseExpiryTests(unittest.TestCase):
 
             def handler(event):
                 ctx = event.get("__delivery__")
-                with sqlite3.connect(db) as conn:
+                with closing(sqlite3.connect(db)) as conn, conn:
                     conn.execute("DELETE FROM bus_consumer_claims")
                     conn.commit()
                 if isinstance(ctx, DeliveryContext) and ctx.cancelled():
@@ -167,12 +168,12 @@ class FailureInjectionLeaseExpiryTests(unittest.TestCase):
             bus.drain_outbox()
             self.assertTrue(effects["cancelled"])
             self.assertEqual(effects["committed"], 0)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 n = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
             self.assertEqual(n, 0)
 
 
-class FailureInjectionStaleCommitTests(unittest.TestCase):
+class StaleEventBusCommitTests(unittest.TestCase):
     def test_stale_worker_cannot_complete_after_reclaim(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "s.db"
@@ -187,7 +188,7 @@ class FailureInjectionStaleCommitTests(unittest.TestCase):
                 )
             )
             oid = int(pub["outbox_id"])
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute(
                     "UPDATE bus_outbox SET status='processing', claimed_by=?, "
                     "lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
@@ -201,7 +202,7 @@ class FailureInjectionStaleCommitTests(unittest.TestCase):
                 idempotency_key="reg-obs",
             )
             # Force pending so B can claim.
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute(
                     "UPDATE bus_outbox SET status='pending', claimed_by=NULL, "
                     "lease_expires_at=NULL, available_at=? WHERE outbox_id=?",
@@ -219,7 +220,7 @@ class FailureInjectionStaleCommitTests(unittest.TestCase):
                 self.assertGreaterEqual(a.metrics()["fenced_rejects"], 1)
 
 
-class FailureInjectionAbaTests(unittest.TestCase):
+class ConsumerFenceMonotonicityTests(unittest.TestCase):
     def test_consumer_fence_monotonic_across_reclaim(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "a.db"
@@ -244,7 +245,7 @@ class FailureInjectionAbaTests(unittest.TestCase):
                 )
             )
             bus._active_handler_claims[int(pub["outbox_id"])] = 1
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute(
                     "UPDATE bus_outbox SET status='processing', claimed_by=?, "
                     "lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
@@ -266,7 +267,7 @@ class FailureInjectionAbaTests(unittest.TestCase):
                 replay=False,
                 skip_receipt=True,
             )
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute(
                     "UPDATE bus_consumer_claims SET lease_expires_at=?, status='released' "
                     "WHERE consumer_id=?",
@@ -283,7 +284,7 @@ class FailureInjectionAbaTests(unittest.TestCase):
             self.assertGreater(tokens[-1], tokens[0])
 
 
-class FailureInjectionRestartTests(unittest.TestCase):
+class EventBusRestartRecoveryTests(unittest.TestCase):
     def test_restart_recovers_inflight_without_double_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "r.db"
@@ -303,7 +304,7 @@ class FailureInjectionRestartTests(unittest.TestCase):
                     idempotency_key="fi-rst-1",
                 )
             )
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute(
                     "UPDATE bus_outbox SET status='processing', claimed_by=?, "
                     "lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
@@ -320,12 +321,12 @@ class FailureInjectionRestartTests(unittest.TestCase):
             )
             drained = bus2.drain_outbox()
             self.assertGreaterEqual(drained.get("delivered", 0) + drained.get("claimed", 0), 0)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 receipts = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
             self.assertLessEqual(receipts, 1)
 
 
-class FailureInjectionDlqTests(unittest.TestCase):
+class DeadLetterResolutionTests(unittest.TestCase):
     def test_dlq_blocks_until_resolved(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "d.db"
@@ -369,7 +370,7 @@ class FailureInjectionDlqTests(unittest.TestCase):
             before = calls["n"]
             bus.drain_outbox()
             self.assertEqual(calls["n"], before)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 eid = conn.execute(
                     "SELECT event_id FROM bus_outbox WHERE status='dlq' LIMIT 1"
                 ).fetchone()[0]
@@ -385,7 +386,7 @@ class FailureInjectionDlqTests(unittest.TestCase):
             self.assertGreater(calls["n"], before)
 
 
-class FailureInjectionPolicyEstopTests(unittest.TestCase):
+class EventBusEmergencyStopTests(unittest.TestCase):
     def test_policy_unavailable_and_estop_deny_mutating(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "p.db"
@@ -429,7 +430,7 @@ class FailureInjectionPolicyEstopTests(unittest.TestCase):
             )
 
 
-class FormalStateMachineTests(unittest.TestCase):
+class EventBusStateMachineTests(unittest.TestCase):
     def test_outbox_and_dispatcher_reject_invalid(self):
         with self.assertRaises(InvalidBusTransition):
             assert_outbox_transition("done", "pending")
