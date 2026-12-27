@@ -1,13 +1,8 @@
-"""AUD-R3-03 — flatten must not let embedded modules shadow stdlib module names.
+"""Generated runtime flattening must preserve standard-library module bindings.
 
-Root cause: V2.38 embeds ``application/use_cases/daily_briefing`` which used
-``from datetime import datetime``. In the shared generated-agent globals that
-rebinding breaks host ``cost_overview()`` (``datetime.datetime`` → AttributeError)
-and drops authenticated ``/budget``.
-
-Architectural fix lives in ``upgrade-infraops-v238.flatten_module`` (rewrite
-self-shadowing ``from <mod> import <mod>``), not a host-side temporary alias or
-post-embed ``import datetime`` unshadow.
+V2.38 embeds a briefing module that imports ``datetime`` as a class. In shared
+agent globals, rebinding the module breaks ``cost_overview()`` and ``/budget``.
+The generator rewrites self-shadowing imports instead of relying on host aliases.
 """
 from __future__ import annotations
 
