@@ -1798,10 +1798,10 @@ def verify_production_runtime_profile(config, *, production_config_path=None):
 			secret = Path('/proc') / str(pid) / 'root/run/secrets/openai'
 			if ready.get('openai_secret_present') is True and secret.is_file() and secret.stat().st_size > 0:
 				failures = [f for f in failures if f != 'openai_secret_missing']
-				if ready.get('ai_mode') == 'cloud_only':
-					report.setdefault('acceptance', {})['CLOUD_ONLY_AI_READY'] = True
 		safety = ready.get('safety') if isinstance(ready.get('safety'), dict) else {}
 		effective = ready.get('effective_runtime') if isinstance(ready.get('effective_runtime'), dict) else {}
+		if effective.get('cloud_only_ai_ready') is not True or safety.get('CLOUD_ONLY_AI_READY') is not True:
+			failures.append('ready_cloud_ai_not_ready')
 		if ready.get('shadow_mode_enforced') is not True and safety.get('SHADOW_MODE_ENFORCED') is not True:
 			failures.append('ready_shadow_not_enforced')
 		if ready.get('production_writes_authorized') is not False:

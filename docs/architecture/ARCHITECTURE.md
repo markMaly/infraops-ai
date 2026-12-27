@@ -149,9 +149,11 @@ both local and cloud models, including previously accepted models. Operator mode
 promotion does not authorize inference. Re-enabling requires a trusted immutable
 deployment identity, verified artifact or cloud identity evidence, and benchmark
 acceptance bound to that deployment; name, kind and endpoint alone are insufficient.
-Readiness reports `deployment_bound_model_acceptance_unavailable` and does not
-claim cloud-only AI is ready merely because a credential exists. The current
-provider argument still denotes kind, not a deployment ID.
+Package and generated readiness report `deployment_bound_model_acceptance_unavailable`
+and do not claim cloud-only AI is ready merely because a credential exists.
+Production profile verification fails on this blocker; observing a container's
+secret can satisfy only the secret-presence check, not inference acceptance.
+The current provider argument still denotes kind, not a deployment ID.
 Operator model promotion and rollback requests require a server-side Ollama
 identity lookup against `INFRAOPS_OLLAMA_IDENTITY_ORIGIN`, regardless of managed
 mode. The configured local provider must be Ollama and its explicitly configured

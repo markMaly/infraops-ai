@@ -183,13 +183,6 @@ def build_effective_runtime_config(
 	if environ.get("INFRAOPS_ALLOW_PHYSICAL_WRITES") in ("1", "true", "TRUE", "yes"):
 		errors.append("physical_writes_env_armed")
 
-	cloud_only_ready = (
-		ai_mode_expected == "cloud_only"
-		and (ai_mode_live in (None, "cloud_only") or ai_mode_live == "cloud_only")
-		and secret_ok
-		and environ.get("INFRAOPS_LOCAL_AI_URL") in (None, "")
-	)
-
 	return {
 		"schema": 1,
 		"production_config_path": str(cfg_path) if cfg_path else None,
@@ -204,7 +197,8 @@ def build_effective_runtime_config(
 		"emergency_stop": emergency_stop,
 		"openai_secret_present": secret_ok,
 		"openai_secret_path": str(OPENAI_SECRET_PATH),
-		"cloud_only_ai_ready": bool(cloud_only_ready and ai_mode_live == "cloud_only"),
+		"cloud_only_ai_ready": False,
+		"ai_inference_blocker": "deployment_bound_model_acceptance_unavailable",
 		"production_profile_applied": bool(
 			ai_mode_live == ai_mode_expected and auto_mode_live == "safe"
 		),
@@ -248,16 +242,10 @@ def verify_authorized_production_profile(
 				failures.append("auto_mode_live_not_safe")
 	if not effective.get("openai_secret_present"):
 		failures.append("openai_secret_missing")
+	if effective.get("cloud_only_ai_ready") is not True:
+		failures.append("deployment_bound_model_acceptance_unavailable")
 	# Engaged stop is preserved; verify only reports it (does not clear).
 	status = "PASS" if not failures else "FAIL"
-	cloud_ready = (
-		effective.get("openai_secret_present") is True
-		and "openai_secret_missing" not in failures
-		and (
-			effective.get("ai_mode_live") == "cloud_only"
-			or (engaged_stop and effective.get("ai_mode_expected") == "cloud_only")
-		)
-	)
 	return {
 		"status": status,
 		"failures": failures,
@@ -265,7 +253,7 @@ def verify_authorized_production_profile(
 		"acceptance": {
 			"SHADOW_MODE_ENFORCED": effective.get("shadow_mode_enforced") is True and "shadow_mode_not_enforced" not in failures,
 			"PHYSICAL_WRITES_BLOCKED": "physical_writes_not_blocked" not in failures,
-			"CLOUD_ONLY_AI_READY": cloud_ready is True,
+			"CLOUD_ONLY_AI_READY": effective.get("cloud_only_ai_ready") is True,
 			"PRODUCTION_PROFILE_APPLIED": (
 				effective.get("production_profile_applied") is True
 				or (engaged_stop and "operating_mode_not_shadow" not in failures and "shadow_mode_not_enforced" not in failures)

@@ -7,6 +7,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -138,7 +139,7 @@ class ProductionRuntimeProfileTests(unittest.TestCase):
             self.assertEqual(raw["auto_mode"], "safe")
             self.assertIs(raw["emergency_stop"], False)
 
-    def test_verify_pass_with_shadow_cloud_only_secret(self):
+    def test_verify_blocks_with_shadow_cloud_only_secret_without_deployment_acceptance(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)
             secret = base / "openai"
@@ -148,7 +149,7 @@ class ProductionRuntimeProfileTests(unittest.TestCase):
             cfg["deploy"] = {"agent_env_file": str(base / "agent.env")}
             cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
             db = base / "history.db"
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute(
                     "CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"
                 )
@@ -176,10 +177,11 @@ class ProductionRuntimeProfileTests(unittest.TestCase):
                         database_paths=[db],
                         env=env,
                     )
-            self.assertEqual(report["status"], "PASS", report)
+            self.assertEqual(report["status"], "FAIL", report)
+            self.assertIn("deployment_bound_model_acceptance_unavailable", report["failures"])
             self.assertTrue(report["acceptance"]["SHADOW_MODE_ENFORCED"])
             self.assertTrue(report["acceptance"]["PHYSICAL_WRITES_BLOCKED"])
-            self.assertTrue(report["acceptance"]["CLOUD_ONLY_AI_READY"])
+            self.assertFalse(report["acceptance"]["CLOUD_ONLY_AI_READY"])
             self.assertTrue(report["acceptance"]["PRODUCTION_PROFILE_APPLIED"])
 
     def test_ensure_agent_env_never_writes_openai_secret(self):
