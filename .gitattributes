@@ -1,4 +1,4 @@
-# Frozen release evidence must retain the Git blob bytes on every platform.
-/docs/evidence/exact-f98a2ed9/oci-manifest.json text eol=lf
-/docs/evidence/exact-f98a2ed9/oci-config.json text eol=lf
-/docs/aud-r2-02-production-image-sbom.json text eol=lf
+# Frozen release evidence is digest-addressed; preserve Git blob bytes on every platform.
+/docs/evidence/exact-f98a2ed9/oci-manifest.json -text
+/docs/evidence/exact-f98a2ed9/oci-config.json -text
+/docs/aud-r2-02-production-image-sbom.json -text
