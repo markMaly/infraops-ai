@@ -129,4 +129,11 @@ Enforced by `architecture/production_freeze.py` and CI `scripts/architecture_bou
 
 `architecture/ai_providers.py` defines local/cloud/null providers. Recommendations always require deterministic safety validation. Synthetic evidence cannot be treated as production.
 
+Provider discovery reports a complete model snapshot for each provider it
+returns. Refresh replaces that provider's earlier model observations atomically;
+a duplicate provider or an observation no newer than the stored one fails.
+A provider omitted from the result is not automatically removed. Discovery is
+not independent proof of an artifact digest or provider deployment identity;
+trusted verification and provider-bound acceptance remain release blockers.
+
 V2.38 first wave (Hybrid AI Engine, Intelligent Discovery, Command Center, Infrastructure Assistant) is documented in `docs/architecture/v238-intelligent-infrastructure.md`.
