@@ -129,7 +129,12 @@ class RuntimeTransportTests(unittest.TestCase):
         self.env['eligible_replacement_for_inference']=model_registry.eligible_replacement_for_inference
         self.env['eligible_model_for_inference']=model_registry.eligible_model_for_inference
         calls=[]
+        verified_artifacts=[]
+        artifact_digest = {'value': digest}
         class AcceptedTransport:
+            def verify_artifact_digest(self, observed_endpoint, observed_model):
+                verified_artifacts.append((observed_endpoint, observed_model))
+                return artifact_digest['value']
             def ollama(self,config,prompt):
                 calls.append((config,prompt))
                 return ProviderResponse('Verified deployment advice.',1,1,model,'request-1')
@@ -140,6 +145,13 @@ class RuntimeTransportTests(unittest.TestCase):
         self.assertEqual(len(calls),1)
         self.assertEqual(calls[0][0].model,model)
         self.assertEqual(calls[0][0].endpoint,endpoint)
+        self.assertEqual(verified_artifacts, [(endpoint, model)])
+        calls.clear()
+        artifact_digest['value'] = 'b' * 64
+        with patch.dict(os.environ,env,clear=False):
+            with self.assertRaisesRegex(RuntimeError, 'Configured AI backends unavailable'):
+                self.ai(self.case,'analysis','private','session')
+        self.assertEqual(calls, [])
 
     def test_gemini_replacement_recomputes_default_endpoint_but_preserves_explicit_endpoint(self):
         from scripts.release_agent_artifact import generate_release_agent_v238

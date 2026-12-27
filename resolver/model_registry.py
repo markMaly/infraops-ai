@@ -194,11 +194,16 @@ def select_model_for_capability(
 
 
 def _model_registry_eligible(
-    db, model, *, capability, backend, provider_id, provider_kind, endpoint, deployment_id, observed, max_age
+    db, model, *, capability, backend, provider_id, provider_kind, endpoint,
+    deployment_id, observed, max_age, observed_artifact_sha256=None
 ):
     if backend != "local" or provider_kind != "ollama" or not all((provider_id, endpoint, deployment_id)):
         return False
     if not valid_model_name(model) or not math.isfinite(observed) or not math.isfinite(max_age) or max_age <= 0:
+        return False
+    if observed_artifact_sha256 is not None and not re.fullmatch(
+        r"[a-f0-9]{64}", observed_artifact_sha256
+    ):
         return False
     model_registry_schema(db)
     row = db.execute("""SELECT a.artifact_sha256,a.accepted,p.observed
@@ -214,11 +219,14 @@ def _model_registry_eligible(
     if row is None:
         return False
     _digest,accepted,provider_observed=row
+    if observed_artifact_sha256 is not None and observed_artifact_sha256 != _digest:
+        return False
     return all(math.isfinite(value) and observed-max_age <= value <= observed for value in (accepted,provider_observed))
 
 
 def eligible_model_for_inference(
-    database, model, capability, backend, *, provider_id=None, provider_kind=None, endpoint=None, deployment_id=None, now=None
+    database, model, capability, backend, *, provider_id=None, provider_kind=None,
+    endpoint=None, deployment_id=None, now=None, observed_artifact_sha256=None
 ):
     """Require fresh, verified Ollama artifact acceptance for one deployment."""
     if capability not in MODEL_CAPABILITIES or backend not in ("local", "cloud"):
@@ -234,7 +242,8 @@ def eligible_model_for_inference(
         eligible = _model_registry_eligible(
             db, model, capability=capability, backend=backend, provider_id=provider_id,
             provider_kind=provider_kind, endpoint=endpoint, deployment_id=deployment_id,
-            observed=observed, max_age=7*86400
+            observed=observed, max_age=7*86400,
+            observed_artifact_sha256=observed_artifact_sha256
         )
     return model if eligible else None
 

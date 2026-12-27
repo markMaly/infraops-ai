@@ -611,8 +611,22 @@ def resolver_ai(case, stage, prompt, session, jira_references=None, *, runtime_p
 			if 'record_ai_attempt' in globals():
 				selected_model=model if backend=='local' else cloud_model
 				record_ai_attempt(db,case,backend,selected_model,stage,outcome if outcome in ('success','circuit_open') else 'failed',latency_ms)
-	def check_model_eligibility(backend, config):
-		if not callable(eligibility_fn) or eligibility_fn(DB, config.model, capability, backend, provider_id=getattr(config, 'provider_id', '') or None, provider_kind=config.provider, endpoint=config.endpoint, deployment_id=getattr(config, 'deployment_id', '') or None) != config.model:
+	def check_model_eligibility(backend, config, transport=None):
+		if not callable(eligibility_fn):
+			raise RuntimeError('Selected model is no longer eligible for inference')
+		eligibility_options = {}
+		if backend == 'local' and config.provider == 'ollama':
+			verify_artifact = getattr(transport, 'verify_artifact_digest', None)
+			if not callable(verify_artifact):
+				raise RuntimeError('Live Ollama artifact verification unavailable')
+			eligibility_options['observed_artifact_sha256'] = verify_artifact(config.endpoint, config.model)
+		if eligibility_fn(
+			DB, config.model, capability, backend,
+			provider_id=getattr(config, 'provider_id', '') or None,
+			provider_kind=config.provider, endpoint=config.endpoint,
+			deployment_id=getattr(config, 'deployment_id', '') or None,
+			**eligibility_options,
+		) != config.model:
 			raise RuntimeError('Selected model is no longer eligible for inference')
 	def local(model_prompt=None):
 		# BUG-FR-021: accept sanitized prompt from Hybrid Engine; legacy callers omit it.
@@ -637,7 +651,7 @@ def resolver_ai(case, stage, prompt, session, jira_references=None, *, runtime_p
 			raise RuntimeError('Local provider transport disabled')
 		transport=HttpProviderTransport()
 		config=ProviderTransportConfig(model=local_config.model, endpoint=local_config.endpoint, timeout=20.0)
-		check_model_eligibility('local', local_config)
+		check_model_eligibility('local', local_config, transport)
 		try:
 			if provider_kind == 'ollama':
 				result=transport.ollama(config, local_prompt)
@@ -670,7 +684,7 @@ def resolver_ai(case, stage, prompt, session, jira_references=None, *, runtime_p
 		transport=HttpProviderTransport()
 		config=ProviderTransportConfig(model=cloud_config.model, api_key=cloud_config.credential, endpoint=cloud_config.endpoint, timeout=20.0)
 		projected=project(stage,labels,rows)
-		check_model_eligibility('cloud', cloud_config)
+		check_model_eligibility('cloud', cloud_config, transport)
 		nonlocal cloud_attempted
 		with cloud_attempt_lock:
 			if cloud_attempted:

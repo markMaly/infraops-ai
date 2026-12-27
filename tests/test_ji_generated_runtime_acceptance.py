@@ -165,8 +165,10 @@ class JiGeneratedRuntimeAcceptance(unittest.TestCase):
         self.assertIn("eligible_replacement_for_inference", runtime_source)
         self.assertIn("transport.openai_compatible(provider_kind, config, local_prompt)", runtime_source)
         opener = MagicMock()
+        opener.supports_no_redirects = True
+        opener.supports_pinned_local_endpoints = True
         response = opener.open.return_value.__enter__.return_value
-        response.read.return_value = b'{"choices":[{"finish_reason":"stop","message":{"content":"advice"}}]}'
+        response.read.return_value = b'{"model":"accepted-model","choices":[{"finish_reason":"stop","message":{"content":"advice"}}]}'
         response.status = 200
         response.headers = {}
         transport = self.ns['HttpProviderTransport'](opener=opener)
