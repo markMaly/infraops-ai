@@ -91,6 +91,23 @@ class ProviderTransportTests(unittest.TestCase):
 			self.assertEqual(error.exception.classification['kind'],'unverified_service_tier')
 		self.assertEqual(self.call({**body,'service_tier':'default'},'openai').text,'ok')
 
+	def test_response_model_claims_are_not_fabricated(self):
+		cases=(
+			('openai',{'status':'completed','output_text':'ok'},'model'),
+			('openai_compatible',{'choices':[{'finish_reason':'stop','message':{'content':'ok'}}]},'model'),
+			('anthropic',{'stop_reason':'end_turn','content':[{'type':'text','text':'ok'}]},'model'),
+			('gemini',{'candidates':[{'finishReason':'STOP','content':{'parts':[{'text':'ok'}]}}]},'modelVersion'),
+			('ollama',{'done':True,'done_reason':'stop','message':{'role':'assistant','content':'ok'}},'model'),
+		)
+		for method,body,key in cases:
+			with self.subTest(provider=method):
+				self.assertEqual(self.call(body,method).model,'')
+				self.assertEqual(self.call({**body,key:'provider-snapshot-1'},method).model,'provider-snapshot-1')
+				for invalid in (None,False,4,'',' model','model\n','x'*513):
+					with self.subTest(invalid=invalid), self.assertRaises(ProviderTransportError) as error:
+						self.call({**body,key:invalid},method)
+					self.assertEqual(error.exception.classification['kind'],'invalid_provider_model_claim')
+
 	def test_anthropic_gemini_and_ollama(self):
 		result = self.call({"id": "m1", "model": "model-x", "stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}], "usage": {"input_tokens": 2, "output_tokens": 3}}, "anthropic")
 		self.assertEqual(result.output_tokens, 3)

@@ -137,7 +137,7 @@ class HttpProviderTransport:
 			raise ProviderTransportError("ollama", {"kind": "incomplete_provider_response", "retryable": False})
 		usage = data if "prompt_eval_count" in data or "eval_count" in data else None
 		input_tokens, output_tokens = _transport_usage("ollama", usage, "prompt_eval_count", "eval_count")
-		return ProviderResponse(message["content"], input_tokens, output_tokens, str(data.get("model") or config.model), str(data.get("created_at") or ""))
+		return ProviderResponse(message["content"], input_tokens, output_tokens, _transport_model_claim(data, "ollama", "model"), str(data.get("created_at") or ""))
 
 	def anthropic(self, config: ProviderTransportConfig, prompt: str) -> ProviderResponse:
 		payload = {"model": config.model, "max_tokens": 1000, "messages": [{"role": "user", "content": prompt}]}
@@ -150,7 +150,7 @@ class HttpProviderTransport:
 		if not text.strip():
 			raise ProviderTransportError("anthropic", {"kind": "response_text_unavailable", "retryable": False})
 		input_tokens, output_tokens = _transport_usage("anthropic", data.get("usage"), "input_tokens", "output_tokens", provided="usage" in data)
-		return ProviderResponse(text, input_tokens, output_tokens, str(data.get("model") or config.model), str(data.get("id") or ""))
+		return ProviderResponse(text, input_tokens, output_tokens, _transport_model_claim(data, "anthropic", "model"), str(data.get("id") or ""))
 
 	def gemini(self, config: ProviderTransportConfig, prompt: str) -> ProviderResponse:
 		if not isinstance(config.model, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", config.model):
@@ -173,7 +173,7 @@ class HttpProviderTransport:
 		if not text.strip():
 			raise ProviderTransportError("gemini", {"kind": "response_text_unavailable", "retryable": False})
 		input_tokens, output_tokens = _transport_usage("gemini", data.get("usageMetadata"), "promptTokenCount", "candidatesTokenCount", provided="usageMetadata" in data)
-		return ProviderResponse(text, input_tokens, output_tokens, config.model, "")
+		return ProviderResponse(text, input_tokens, output_tokens, _transport_model_claim(data, "gemini", "modelVersion"), "")
 
 	def discover_ollama(self, endpoint: str = "http://127.0.0.1:11434", timeout: float = 5.0) -> list[dict[str, Any]]:
 		if type(timeout) not in (int, float) or not 0 < timeout <= 120:
@@ -197,6 +197,15 @@ class HttpProviderTransport:
 		if not isinstance(models, list) or any(not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"] for item in models):
 			raise ProviderTransportError("ollama", {"kind": "invalid_provider_response", "retryable": False})
 		return models
+
+
+def _transport_model_claim(data: dict[str, Any], provider: str, key: str) -> str:
+	if key not in data:
+		return ""
+	model = data[key]
+	if not isinstance(model, str) or not model or len(model) > 512 or model != model.strip() or any(ord(char) < 32 or ord(char) == 127 for char in model):
+		raise ProviderTransportError(provider, {"kind": "invalid_provider_model_claim", "retryable": False})
+	return model
 
 
 def _transport_usage(provider: str, usage: Any, input_key: str, output_key: str, *, provided: bool = False) -> tuple[int | None, int | None]:
@@ -223,7 +232,7 @@ def _parse_chat_completion(data: dict[str, Any], provider: str) -> ProviderRespo
 	if not isinstance(text, str) or not text.strip():
 		raise ProviderTransportError(provider, {"kind": "response_text_unavailable", "retryable": False})
 	input_tokens, output_tokens = _transport_usage(provider, data.get("usage"), "prompt_tokens", "completion_tokens", provided="usage" in data)
-	return ProviderResponse(text, input_tokens, output_tokens, str(data.get("model") or ""), str(data.get("id") or ""))
+	return ProviderResponse(text, input_tokens, output_tokens, _transport_model_claim(data, provider, "model"), str(data.get("id") or ""))
 
 
 def _parse_openai(data: dict[str, Any]) -> ProviderResponse:
@@ -252,4 +261,4 @@ def _parse_openai(data: dict[str, Any]) -> ProviderResponse:
 	if not isinstance(text, str) or not text.strip():
 		raise ProviderTransportError("openai", {"kind": "response_text_unavailable", "retryable": False})
 	input_tokens, output_tokens = _transport_usage("openai", data.get("usage"), "input_tokens", "output_tokens", provided="usage" in data)
-	return ProviderResponse(text, input_tokens, output_tokens, str(data.get("model") or ""), str(data.get("id") or ""))
+	return ProviderResponse(text, input_tokens, output_tokens, _transport_model_claim(data, "openai", "model"), str(data.get("id") or ""))

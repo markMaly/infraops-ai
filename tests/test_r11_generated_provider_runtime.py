@@ -54,7 +54,9 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		classes = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'HttpProviderTransport']
 		self.assertTrue(classes)
 		transport_globals = dict(vars(provider_transports))
-		exec(compile(ast.Module(body=[classes[-1]], type_ignores=[]), '<generated-transport>', 'exec'), transport_globals)
+		claims = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_transport_model_claim']
+		self.assertTrue(claims)
+		exec(compile(ast.Module(body=[claims[-1], classes[-1]], type_ignores=[]), '<generated-transport>', 'exec'), transport_globals)
 		opener = MagicMock()
 		response = opener.open.return_value.__enter__.return_value
 		response.read.return_value = b'{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]}'
@@ -62,7 +64,14 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		response.headers = {}
 		transport = transport_globals['HttpProviderTransport'](opener=opener)
 		config = provider_transports.ProviderTransportConfig('gemini-test', api_key='gemini-secret')
-		self.assertEqual(transport.gemini(config, 'prompt').text, 'ok')
+		result = transport.gemini(config, 'prompt')
+		self.assertEqual((result.text, result.model), ('ok', ''))
+		response.read.return_value = b'{"modelVersion":"snapshot-1","candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]}'
+		self.assertEqual(transport.gemini(config, 'prompt').model, 'snapshot-1')
+		response.read.return_value = b'{"modelVersion":42,"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]}'
+		with self.assertRaises(provider_transports.ProviderTransportError) as error:
+			transport.gemini(config, 'prompt')
+		self.assertEqual(error.exception.classification['kind'], 'invalid_provider_model_claim')
 		request = opener.open.call_args.args[0]
 		self.assertEqual(request.full_url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent')
 		self.assertEqual(request.headers['X-goog-api-key'], 'gemini-secret')

@@ -163,7 +163,11 @@ Package and generated readiness report `deployment_bound_model_acceptance_unavai
 and do not claim cloud-only AI is ready merely because a credential exists.
 Production profile verification fails on this blocker; observing a container's
 secret can satisfy only the secret-presence check, not inference acceptance.
-The current provider argument still denotes kind, not a deployment ID.
+Transport responses preserve a provider-reported model or Gemini `modelVersion`
+as an untrusted claim; an omitted claim remains unknown rather than being copied
+from the request. This does not validate the claim, bind it to a deployment, or
+implement the required alias policy. The current provider argument still denotes
+kind, not a deployment ID.
 Operator model promotion and rollback requests require a server-side Ollama
 identity lookup against `INFRAOPS_OLLAMA_IDENTITY_ORIGIN`, regardless of managed
 mode. The configured local provider must be Ollama and its explicitly configured
