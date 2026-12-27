@@ -1,4 +1,4 @@
-"""Round 7 NO-GO — harden fenced UoW (EDA-026..028, SEC-002, EDA-024, ARCH-005)."""
+"""Fenced event-bus effects, lease renewal and dead-letter authorization."""
 from __future__ import annotations
 
 import sqlite3
@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from resolver.domain.contracts.bus_policy import BusPolicyContext
@@ -42,7 +43,7 @@ class Eda026FreshTimeAfterLockTests(unittest.TestCase):
             )
             oid = int(pub["outbox_id"])
             # Almost-expired lease; contention delay must not renew with stale pre-lock now.
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute(
                     "UPDATE bus_outbox SET status='processing', claimed_by=?, "
                     "lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
@@ -89,7 +90,7 @@ class Eda026FreshTimeAfterLockTests(unittest.TestCase):
                     idempotency_key="r7-026-2",
                 )
             )
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute(
                     "UPDATE bus_outbox SET status='processing', claimed_by=?, "
                     "lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
@@ -119,7 +120,7 @@ class Eda027IndependentFenceTests(unittest.TestCase):
             )
             oid = int(pub["outbox_id"])
             # Divergent fences: outbox=5, consumer claim=99
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute(
                     "UPDATE bus_outbox SET status='processing', claimed_by=?, "
                     "lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
@@ -144,14 +145,14 @@ class Eda027IndependentFenceTests(unittest.TestCase):
                 )
                 conn.commit()
             before = None
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 before = conn.execute(
                     "SELECT lease_expires_at, fencing_token FROM bus_consumer_claims "
                     "WHERE consumer_id='c1'"
                 ).fetchone()
             renewed = bus.renew_lease(oid, 5)
             self.assertTrue(renewed.get("renewed"))
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 after = conn.execute(
                     "SELECT lease_expires_at, fencing_token FROM bus_consumer_claims "
                     "WHERE consumer_id='c1'"
@@ -201,7 +202,7 @@ class Eda028TypedEffectOutcomeTests(unittest.TestCase):
                 )
             )
             drained = bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 items = conn.execute(
                     "SELECT COUNT(*) FROM infra_projection_items WHERE name='policy'"
                 ).fetchone()[0]
@@ -254,7 +255,7 @@ class Eda028TypedEffectOutcomeTests(unittest.TestCase):
                 )
             )
             drained = bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 receipts = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
             self.assertEqual(receipts, 0)
             statuses = [r.get("status") for r in (drained.get("results") or [])]
@@ -333,7 +334,7 @@ class Sec002TrustedDlqResolveTests(unittest.TestCase):
             compensation_evidence=evidence,
         )
         self.assertTrue(out.get("ok"))
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             row = conn.execute(
                 "SELECT resolution_type, compensation_evidence FROM bus_dlq_resolutions "
                 "WHERE event_id=?",
