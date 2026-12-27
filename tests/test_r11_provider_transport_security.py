@@ -27,7 +27,7 @@ class ProviderTransportSecurityTests(unittest.TestCase):
 	def setUp(self):
 		self.opener = Mock()
 		self.opener.open.return_value = Response({"output_text": "ok", "content": [{"type": "text", "text": "ok"}], "candidates": [{"content": {"parts": [{"text": "ok"}]}}]})
-		self.transport = HttpProviderTransport(opener=self.opener, clock=iter([1.0, 1.01]).__next__)
+		self.transport = HttpProviderTransport(opener=self.opener, clock=lambda: 1.0)
 
 	def request(self):
 		return self.opener.open.call_args.args[0]
