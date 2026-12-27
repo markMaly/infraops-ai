@@ -1,4 +1,53 @@
-# InfraOps AI architecture (Phase XXXVI)
+# InfraOps AI architecture
+
+This document is the authoritative source for current architecture governance.
+Historical phase, release and consolidation documents describe their own scope;
+they do not override the rules here or authorize production release.
+
+## Repository and ownership
+
+`resolver/domain`, `resolver/application`, `resolver/infrastructure`,
+`resolver/presentation` and `resolver/bootstrap` contain the established clean
+architecture packages. `resolver/architecture` and top-level `resolver` modules
+also contain legacy responsibilities; their location alone does not establish a
+clean dependency direction. `source` hosts the agent, `upgrades` and `scripts`
+build and validate release artifacts, `tests` covers behavior and architecture,
+`ui` provides the administration interface, and `deploy`, `staging`,
+`monitoring` and `dashboards` contain operational integration. The `lab`
+directory is for isolated exercises, not production authorization.
+
+## Rules for changes
+
+- Keep domain rules and contracts independent of concrete infrastructure, HTTP,
+  storage and presentation. Application use cases depend on domain and ports;
+  infrastructure implements ports, presentation maps requests and responses,
+  and bootstrap constructs and connects concrete dependencies.
+- Reuse the established registry, routing, budget ledger, event bus and durable
+  execution contracts. Do not introduce parallel authoritative components.
+- Name Python modules and packages with `snake_case`, classes with `PascalCase`,
+  functions and methods with `snake_case`, and constants with `UPPER_SNAKE_CASE`.
+  Production names describe responsibilities, not audit rounds, findings,
+  remediation waves, temporary fixes or arbitrary replacement versions.
+  Established migration, protocol, compatibility and release artifact versions
+  are permitted when required by their contracts.
+- Preserve transaction boundaries, atomic outbox publication, durable execution
+  fencing, idempotency and recovery. Do not replace durable state with in-memory
+  flags or assume a transaction can revoke an already transmitted request.
+- For moves or consolidation, identify importers, generated runtime inputs,
+  packaging, deployment, tests and documentation before migrating consumers.
+  Retain compatibility only when required and document its removal criteria.
+- Generated artifacts derive from source modules and the supported upgrade
+  chain. Do not manually patch artifacts or bypass artifact identity, frozen
+  release evidence, signing or provenance checks.
+- Test behavior, failure cases and generated-runtime parity. Extend existing
+  architecture checks rather than creating a parallel enforcement system;
+  document narrowly scoped exceptions and their removal conditions.
+
+Existing violations and exceptions are migration debt, not precedents for new
+code. In particular, `scripts/architecture_boundaries.py` enforces only the
+boundaries and exceptions it explicitly implements; passing it does not prove
+that all legacy modules follow these rules. See `MODULE_CONSOLIDATION.md` for
+historical moves and known deferred splits.
 
 ## Layers
 
