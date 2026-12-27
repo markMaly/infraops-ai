@@ -1,4 +1,4 @@
-"""Phase 8 / Workstream G Security Center + Hybrid AI — hermetic suites."""
+"""Security center and hybrid AI policy hermetic tests."""
 from __future__ import annotations
 
 import json

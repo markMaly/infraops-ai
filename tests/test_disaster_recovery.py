@@ -1,4 +1,4 @@
-"""JARVIS 3.0 Phase 7 — DR/HA hermetic tests (fail-closed, no physical failover)."""
+"""Disaster recovery and high availability hermetic tests (no physical failover)."""
 from __future__ import annotations
 
 import os
