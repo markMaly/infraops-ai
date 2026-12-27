@@ -1,3 +1,4 @@
+import ast
 import io
 import json
 import os
@@ -46,6 +47,40 @@ class RuntimeTransportTests(unittest.TestCase):
             self.assertEqual(payload["model"],"replacement")
             self.assertEqual(registry.call_args_list[0].kwargs['provider'], 'openai_compat')
             self.assertEqual(registry.call_args_list[0].kwargs['endpoint'], 'http://localhost:11434/v1')
+
+    def test_gemini_replacement_recomputes_default_endpoint_but_preserves_explicit_endpoint(self):
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree = ast.parse(generate_release_agent_v238()['agent'])
+        node = [item for item in tree.body if isinstance(item, ast.FunctionDef) and item.name == 'resolver_ai'][-1]
+        namespace = dict(self.env)
+        exec(compile(ast.Module(body=[node], type_ignores=[]), '<generated-resolver>', 'exec'), namespace)
+        self.settings['ai_mode'] = 'cloud_only'
+        self.settings['analysis_model'] = 'original-model'
+        self.env['eligible_replacement_for_inference'].side_effect = lambda _db, _capability, backend, **kwargs: 'replacement-model' if backend == 'cloud' else ''
+        response = {'candidates':[{'finishReason':'STOP', 'content':{'parts':[{'text':'valid diagnostic advice'}]}}], 'usageMetadata':{'promptTokenCount':2, 'candidatesTokenCount':3}}
+        base = 'https://generativelanguage.googleapis.com/v1beta/models/'
+        for name, ai in (('source', self.ai), ('generated', namespace['resolver_ai'])):
+            for explicit in ('', base+'original-model:generateContent'):
+                with self.subTest(runtime=name, explicit=bool(explicit)):
+                    self.env['RESOLVER_BACKEND_FAILURES'].clear()
+                    self.opener.open.reset_mock()
+                    self.env['reserve_cost'].reset_mock()
+                    self.env['settle_cost'].reset_mock()
+                    self.opener.open.return_value = self.response(response)
+                    with patch.dict(os.environ, {'INFRAOPS_AI_CLOUD_PROVIDER':'gemini', 'INFRAOPS_AI_CLOUD_URL':explicit, 'GEMINI_API_KEY':'gemini-test-key'}):
+                        if explicit:
+                            with self.assertRaises(RuntimeError):
+                                ai(self.case, 'analysis', 'private', 'session')
+                            self.opener.open.assert_not_called()
+                            self.env['settle_cost'].assert_not_called()
+                        else:
+                            self.assertIn('valid diagnostic advice', ai(self.case, 'analysis', 'private', 'session'))
+                            request = self.opener.open.call_args.args[0]
+                            self.assertEqual(request.full_url, base+'replacement-model:generateContent')
+                            self.assertEqual(request.get_header('X-goog-api-key'), 'gemini-test-key')
+                            self.assertNotIn('gemini-test-key', request.full_url)
+                            self.env['settle_cost'].assert_called_once()
 
     def test_revoked_model_is_not_dispatched(self):
         self.settings['ai_mode']='local_only'

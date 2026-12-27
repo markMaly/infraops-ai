@@ -576,7 +576,8 @@ def resolver_ai(case, stage, prompt, session, jira_references=None, *, runtime_p
 	if not all(callable(value) for value in (_resolve_provider, HttpProviderTransport, ProviderTransportConfig)) or not isinstance(ProviderTransportError, type) or not issubclass(ProviderTransportError, Exception):
 		raise RuntimeError('AI provider runtime ports unavailable')
 	local_config = _resolve_provider('local', kind=os.environ.get('INFRAOPS_AI_LOCAL_PROVIDER'), model=configured_model, endpoint=endpoint)
-	cloud_config = _resolve_provider('cloud', kind=os.environ.get('INFRAOPS_AI_CLOUD_PROVIDER'), model=configured_cloud_model, endpoint=os.environ.get('INFRAOPS_AI_CLOUD_URL'))
+	cloud_endpoint = os.environ.get('INFRAOPS_AI_CLOUD_URL')
+	cloud_config = _resolve_provider('cloud', kind=os.environ.get('INFRAOPS_AI_CLOUD_PROVIDER'), model=configured_cloud_model, endpoint=cloud_endpoint)
 	local_kind = local_config.provider
 	cloud_kind = cloud_config.provider
 	model = ''
@@ -594,7 +595,7 @@ def resolver_ai(case, stage, prompt, session, jira_references=None, *, runtime_p
 		model = replacement_fn(DB, capability, 'local', configured=configured_model, provider=local_kind, endpoint=local_config.endpoint) or ''
 		cloud_model = replacement_fn(DB, capability, 'cloud', configured=configured_cloud_model, provider=cloud_kind, endpoint=cloud_config.endpoint) or ''
 		local_config = _resolve_provider('local', kind=local_kind, model=model, endpoint=local_config.endpoint)
-		cloud_config = _resolve_provider('cloud', kind=cloud_kind, model=cloud_model, endpoint=cloud_config.endpoint)
+		cloud_config = _resolve_provider('cloud', kind=cloud_kind, model=cloud_model, endpoint=cloud_endpoint)
 	except Exception:
 		# Registry failure is fail-closed: never reuse an unverified or retired tag.
 		model = ''
