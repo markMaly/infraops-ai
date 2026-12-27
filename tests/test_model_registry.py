@@ -463,6 +463,33 @@ class ModelRegistryTests(unittest.TestCase):
                     self.assertEqual(db.execute("SELECT deployment_id FROM ai_provider_observation_history WHERE provider='legacy'").fetchone(),("",))
                     self.assertEqual(db.execute("SELECT count(*) FROM ai_model_deployment_acceptance").fetchone()[0],0)
 
+    def test_registry_schema_migration_rolls_back_partial_ddl_and_is_repeatable(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree=ast.parse(generate_release_agent_v238()['agent'])
+        node=[item for item in tree.body if isinstance(item,ast.FunctionDef) and item.name=='model_registry_schema'][-1]
+        namespace=dict(vars(model_registry))
+        exec(compile(ast.Module(body=[node],type_ignores=[]),'<generated-registry-migration>', 'exec'),namespace)
+        for runtime,migrate in (('package',model_registry.model_registry_schema),('generated',namespace['model_registry_schema'])):
+            with self.subTest(runtime=runtime),tempfile.TemporaryDirectory() as folder:
+                with closing(sqlite3.connect(Path(folder)/'registry.sqlite')) as db:
+                    def reject_capabilities(action,arg1,arg2,database,trigger):
+                        if action==sqlite3.SQLITE_CREATE_TABLE and arg1=='ai_model_capabilities':
+                            return sqlite3.SQLITE_DENY
+                        return sqlite3.SQLITE_OK
+                    db.set_authorizer(reject_capabilities)
+                    with self.assertRaises(sqlite3.DatabaseError):
+                        migrate(db)
+                    db.set_authorizer(None)
+                    tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                    self.assertEqual(tables,set())
+                    migrate(db)
+                    migrate(db)
+                    tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                    self.assertIn('ai_model_deployment_acceptance',tables)
+                    self.assertIn('ai_model_capabilities',tables)
+
     def test_discovery_replaces_claims_and_rejects_stale_or_conflicting_snapshots(self):
         from resolver import model_registry
         from scripts.release_agent_artifact import generate_release_agent_v238

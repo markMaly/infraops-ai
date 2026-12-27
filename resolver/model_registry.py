@@ -16,27 +16,34 @@ MODEL_CAPABILITIES = frozenset({"diagnosis", "planning", "verification", "struct
 
 
 def model_registry_schema(db):
-    db.execute("CREATE TABLE IF NOT EXISTS ai_model_registry (model TEXT PRIMARY KEY, artifact_sha256 TEXT NOT NULL, registered REAL NOT NULL, state TEXT NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS ai_model_provider_evidence (model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, provider TEXT NOT NULL, provider_kind TEXT NOT NULL, endpoint TEXT NOT NULL, discovered REAL NOT NULL, PRIMARY KEY(model, provider, endpoint), FOREIGN KEY(model) REFERENCES ai_model_registry(model))")
-    columns = {row[1] for row in db.execute("PRAGMA table_info(ai_model_provider_evidence)")}
-    if columns and "provider" not in columns:
-        db.execute("ALTER TABLE ai_model_provider_evidence RENAME TO ai_model_provider_evidence_ambiguous")
-        db.execute("CREATE TABLE ai_model_provider_evidence (model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, provider TEXT NOT NULL, provider_kind TEXT NOT NULL, endpoint TEXT NOT NULL, discovered REAL NOT NULL, PRIMARY KEY(model, provider, endpoint), FOREIGN KEY(model) REFERENCES ai_model_registry(model))")
-    db.execute("CREATE TABLE IF NOT EXISTS ai_model_switches (id INTEGER PRIMARY KEY, previous TEXT NOT NULL, selected TEXT NOT NULL, action TEXT NOT NULL, observed REAL NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS ai_model_acceptance (model TEXT PRIMARY KEY, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS ai_model_acceptance_history (id INTEGER PRIMARY KEY, model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL, source TEXT NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS ai_provider_registry (provider TEXT PRIMARY KEY, kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, state TEXT NOT NULL, capabilities_json TEXT NOT NULL, observed REAL NOT NULL, metadata_json TEXT NOT NULL, deployment_id TEXT NOT NULL DEFAULT '')")
-    provider_columns = {row[1] for row in db.execute("PRAGMA table_info(ai_provider_registry)")}
-    if provider_columns and "deployment_id" not in provider_columns:
-        db.execute("ALTER TABLE ai_provider_registry ADD COLUMN deployment_id TEXT NOT NULL DEFAULT ''")
-    db.execute("CREATE TABLE IF NOT EXISTS ai_provider_observation_history (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, observed REAL NOT NULL, claimed_models_json TEXT NOT NULL, deployment_id TEXT NOT NULL DEFAULT '')")
-    observation_columns = {row[1] for row in db.execute("PRAGMA table_info(ai_provider_observation_history)")}
-    if observation_columns and "deployment_id" not in observation_columns:
-        db.execute("ALTER TABLE ai_provider_observation_history ADD COLUMN deployment_id TEXT NOT NULL DEFAULT ''")
-    db.execute("CREATE TABLE IF NOT EXISTS ai_model_deployment_acceptance (provider TEXT NOT NULL, provider_kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, deployment_id TEXT NOT NULL, model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL, source TEXT NOT NULL, PRIMARY KEY(provider, deployment_id, endpoint, model))")
-    db.execute("CREATE TABLE IF NOT EXISTS ai_model_deployment_acceptance_history (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, provider_kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, deployment_id TEXT NOT NULL, model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL, source TEXT NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS ai_model_capabilities (model TEXT NOT NULL, capability TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(model, capability), FOREIGN KEY(model) REFERENCES ai_model_registry(model))")
-    db.execute("CREATE TABLE IF NOT EXISTS ai_model_lifecycle (id INTEGER PRIMARY KEY, model TEXT NOT NULL, previous TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL, observed REAL NOT NULL)")
+    db.execute("SAVEPOINT model_registry_schema_migration")
+    try:
+        db.execute("CREATE TABLE IF NOT EXISTS ai_model_registry (model TEXT PRIMARY KEY, artifact_sha256 TEXT NOT NULL, registered REAL NOT NULL, state TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS ai_model_provider_evidence (model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, provider TEXT NOT NULL, provider_kind TEXT NOT NULL, endpoint TEXT NOT NULL, discovered REAL NOT NULL, PRIMARY KEY(model, provider, endpoint), FOREIGN KEY(model) REFERENCES ai_model_registry(model))")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(ai_model_provider_evidence)")}
+        if columns and "provider" not in columns:
+            db.execute("ALTER TABLE ai_model_provider_evidence RENAME TO ai_model_provider_evidence_ambiguous")
+            db.execute("CREATE TABLE ai_model_provider_evidence (model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, provider TEXT NOT NULL, provider_kind TEXT NOT NULL, endpoint TEXT NOT NULL, discovered REAL NOT NULL, PRIMARY KEY(model, provider, endpoint), FOREIGN KEY(model) REFERENCES ai_model_registry(model))")
+        db.execute("CREATE TABLE IF NOT EXISTS ai_model_switches (id INTEGER PRIMARY KEY, previous TEXT NOT NULL, selected TEXT NOT NULL, action TEXT NOT NULL, observed REAL NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS ai_model_acceptance (model TEXT PRIMARY KEY, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS ai_model_acceptance_history (id INTEGER PRIMARY KEY, model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL, source TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS ai_provider_registry (provider TEXT PRIMARY KEY, kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, state TEXT NOT NULL, capabilities_json TEXT NOT NULL, observed REAL NOT NULL, metadata_json TEXT NOT NULL, deployment_id TEXT NOT NULL DEFAULT '')")
+        provider_columns = {row[1] for row in db.execute("PRAGMA table_info(ai_provider_registry)")}
+        if provider_columns and "deployment_id" not in provider_columns:
+            db.execute("ALTER TABLE ai_provider_registry ADD COLUMN deployment_id TEXT NOT NULL DEFAULT ''")
+        db.execute("CREATE TABLE IF NOT EXISTS ai_provider_observation_history (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, observed REAL NOT NULL, claimed_models_json TEXT NOT NULL, deployment_id TEXT NOT NULL DEFAULT '')")
+        observation_columns = {row[1] for row in db.execute("PRAGMA table_info(ai_provider_observation_history)")}
+        if observation_columns and "deployment_id" not in observation_columns:
+            db.execute("ALTER TABLE ai_provider_observation_history ADD COLUMN deployment_id TEXT NOT NULL DEFAULT ''")
+        db.execute("CREATE TABLE IF NOT EXISTS ai_model_deployment_acceptance (provider TEXT NOT NULL, provider_kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, deployment_id TEXT NOT NULL, model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL, source TEXT NOT NULL, PRIMARY KEY(provider, deployment_id, endpoint, model))")
+        db.execute("CREATE TABLE IF NOT EXISTS ai_model_deployment_acceptance_history (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, provider_kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, deployment_id TEXT NOT NULL, model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL, source TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS ai_model_capabilities (model TEXT NOT NULL, capability TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(model, capability), FOREIGN KEY(model) REFERENCES ai_model_registry(model))")
+        db.execute("CREATE TABLE IF NOT EXISTS ai_model_lifecycle (id INTEGER PRIMARY KEY, model TEXT NOT NULL, previous TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL, observed REAL NOT NULL)")
+    except BaseException:
+        db.execute("ROLLBACK TO SAVEPOINT model_registry_schema_migration")
+        db.execute("RELEASE SAVEPOINT model_registry_schema_migration")
+        raise
+    db.execute("RELEASE SAVEPOINT model_registry_schema_migration")
 
 def valid_model_name(model):
     return isinstance(model,str) and bool(re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}",model))
