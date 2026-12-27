@@ -100,6 +100,59 @@ class Eda010FencedUnitOfWorkTests(unittest.TestCase):
         statuses = [r.get("status") for r in (drained.get("results") or [])]
         self.assertTrue(any(s == "error" for s in statuses), msg=drained)
 
+    def test_missing_durable_policy_generation_rolls_back_protected_effect(self):
+        applied = {"entered": False}
+
+        def handler(event):
+            ctx = event["__delivery__"]
+            with closing(sqlite3.connect(self.db)) as conn, conn:
+                conn.execute(
+                    "DELETE FROM bus_runtime_policy WHERE key='policy_generation'"
+                )
+
+            def effect(port):
+                applied["entered"] = True
+                return port.apply_projection(
+                    "policy", event, effect_overlay=policy_observe_effect(event)
+                )
+
+            return ctx.run_protected(effect)
+
+        self.bus.register_consumer(
+            consumer_id="pol-missing-generation",
+            handler=handler,
+            idempotency_key="reg-pol-missing-generation",
+            mutates=True,
+            kind="simulation",
+            allowed_projections=("policy",),
+        )
+        published = self.bus.publish(
+            infrastructure_event(
+                type="policy.decision",
+                source="test",
+                subject="missing-generation",
+                idempotency_key="eda-missing-policy-generation",
+            )
+        )
+
+        drained = self.bus.drain_outbox()
+
+        with closing(sqlite3.connect(self.db)) as conn:
+            items = conn.execute(
+                "SELECT COUNT(*) FROM infra_projection_items WHERE name='policy'"
+            ).fetchone()[0]
+            receipts = conn.execute(
+                "SELECT COUNT(*) FROM bus_receipts WHERE event_id=?",
+                (published["event_id"],),
+            ).fetchone()[0]
+        self.assertFalse(applied["entered"])
+        self.assertEqual(items, 0)
+        self.assertEqual(receipts, 0)
+        self.assertTrue(
+            any(row.get("status") == "error" for row in drained.get("results", [])),
+            msg=drained,
+        )
+
 
 class Eda021OwnershipParityTests(unittest.TestCase):
     def setUp(self):

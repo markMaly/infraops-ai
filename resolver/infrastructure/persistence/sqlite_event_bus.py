@@ -330,14 +330,16 @@ class SqliteEventBus:
                 raise
         return int(gen)
 
-    def _read_durable_policy_generation(self, db: sqlite3.Connection | None = None) -> int:
+    def _read_durable_policy_generation(
+        self, db: sqlite3.Connection | None = None
+    ) -> int | None:
         own = db is None
         conn = db if db is not None else self._connect()
         try:
             row = conn.execute(
                 "SELECT value FROM bus_runtime_policy WHERE key='policy_generation'"
             ).fetchone()
-            return int(row[0] or 0) if row is not None else int(self._policy_generation)
+            return int(row[0] or 0) if row is not None else None
         finally:
             if own:
                 conn.close()
@@ -528,7 +530,7 @@ class SqliteEventBus:
         if int(self._policy_generation) != expected:
             raise LeaseCancelledError("policy_generation_changed")
         if self._read_durable_policy_generation(db) != expected:
-            raise LeaseCancelledError("policy_generation_changed")
+            raise LeaseCancelledError("policy_generation_missing_or_changed")
 
     def _validate_ownership_on_conn(
         self,
@@ -2999,7 +3001,7 @@ class SqliteEventBus:
             raise ValueError("dlq_resolve_stale_auth_identity")
         # Durable generation must match across workers sharing this DB.
         durable_gen = self._read_durable_policy_generation(db)
-        if int(durable_gen) != int(expected_generation):
+        if durable_gen is None or int(durable_gen) != int(expected_generation):
             raise ValueError("dlq_resolve_policy_changed")
         detail = dict(policy.detail or {})
         allowed_ops = detail.get("authorized_operators")
