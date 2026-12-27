@@ -323,9 +323,11 @@ def model_benchmark_evidence(db,model,registered,now):
 def select_local_model(database,model,observed_digest,expected_current,*,action="promote",provider_id=None,deployment_id=None,endpoint=None,provider_kind=None,artifact_verifier=None,now=None):
     """Verify the configured Ollama artifact, then atomically accept its deployment."""
     now=time.time() if now is None else now
-    if not valid_model_name(model) or not isinstance(expected_current,str) or action not in ("promote","rollback") or not isinstance(observed_digest,str):
+    if not valid_model_name(model) or not isinstance(expected_current,str) or action not in ("promote","rollback","revalidate") or not isinstance(observed_digest,str):
         raise ValueError("Invalid model selection")
     deployment_identity=(provider_id,provider_kind,endpoint,deployment_id)
+    if action=="revalidate" and not all(deployment_identity):
+        raise ValueError("deployment_identity_required_for_revalidation")
     if any(deployment_identity) and not all(deployment_identity):
         raise ValueError("incomplete_model_deployment_identity")
     if all(deployment_identity):
@@ -350,7 +352,7 @@ def select_local_model(database,model,observed_digest,expected_current,*,action=
         if not settings:
             raise ValueError("Explicit resolver configuration required")
         data=json.loads(settings[0])
-        if not isinstance(data,dict) or data.get("local_model","")!=expected_current or expected_current==model:
+        if not isinstance(data,dict) or data.get("local_model","")!=expected_current or (expected_current==model)!=(action=="revalidate"):
             raise ValueError("Current model changed")
         if action=="rollback" and not db.execute("SELECT 1 FROM ai_model_switches WHERE selected=?",(model,)).fetchone():
             raise ValueError("Rollback target was never selected")
@@ -409,7 +411,7 @@ def model_registry_request(database,body,*,artifact_verifier=None):
         return select_model_for_capability(database,body["capability"],backend=body.get("backend"),provider_id=body.get("provider_id"),provider_kind=body.get("provider_kind"),endpoint=body.get("endpoint"),deployment_id=body.get("deployment_id"))
     if action=="snapshot" and set(body)=={"action"}:
         return model_management_snapshot(database)
-    if action in ("promote","rollback") and set(body)=={"action","model","observed_digest","expected_current","identity_reviewed"} and body["identity_reviewed"] is True:
+    if action in ("promote","rollback","revalidate") and set(body)=={"action","model","observed_digest","expected_current","identity_reviewed"} and body["identity_reviewed"] is True:
         import os
         origin=os.environ.get("INFRAOPS_OLLAMA_IDENTITY_ORIGIN","")
         endpoint=os.environ.get("INFRAOPS_LOCAL_AI_URL","")
