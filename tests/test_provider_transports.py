@@ -28,9 +28,9 @@ class ProviderTransportTests(unittest.TestCase):
 		self.opener = Mock()
 		self.transport = HttpProviderTransport(opener=self.opener, clock=lambda: 1.0)
 
-	def call(self, payload, method, endpoint="https://provider.test"):
+	def call(self, payload, method, endpoint=None):
 		self.opener.open.return_value = Response(payload)
-		config = ProviderTransportConfig("model-x", endpoint=endpoint, api_key="key")
+		config = ProviderTransportConfig("model-x", endpoint=endpoint or "", api_key="key")
 		if method == "openai_compatible":
 			return self.transport.openai_compatible("openai_compat", config, "diagnose")
 		return getattr(self.transport, method)(config, "diagnose")

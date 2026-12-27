@@ -64,6 +64,11 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		self.assertEqual(request.full_url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent')
 		self.assertEqual(request.headers['X-goog-api-key'], 'gemini-secret')
 		self.assertNotIn('secret', request.full_url)
+		opener.reset_mock()
+		for provider in ('openai', 'anthropic'):
+			with self.subTest(provider=provider), self.assertRaisesRegex(ValueError, 'provider_endpoint_not_authorized'):
+				getattr(transport, provider)(provider_transports.ProviderTransportConfig('model', api_key='secret', endpoint='https://evil.test'), 'prompt')
+		opener.open.assert_not_called()
 		parsers = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_parse_chat_completion']
 		self.assertTrue(parsers)
 		exec(compile(ast.Module(body=[parsers[-1]], type_ignores=[]), '<generated-chat-parser>', 'exec'), transport_globals)

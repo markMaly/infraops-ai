@@ -35,14 +35,14 @@ class ProviderTransportSecurityTests(unittest.TestCase):
 		return self.opener.open.call_args.args[0]
 
 	def test_openai_url_header_and_model(self):
-		self.transport.openai(ProviderTransportConfig("gpt-test", api_key="openai-secret", endpoint="https://api.openai.test/v1/responses"), "prompt")
+		self.transport.openai(ProviderTransportConfig("gpt-test", api_key="openai-secret", endpoint="https://api.openai.com/v1/responses"), "prompt")
 		request = self.request()
-		self.assertEqual(request.full_url, "https://api.openai.test/v1/responses")
+		self.assertEqual(request.full_url, "https://api.openai.com/v1/responses")
 		self.assertEqual(request.headers["Authorization"], "Bearer openai-secret")
 		self.assertEqual(json.loads(request.data)["model"], "gpt-test")
 
 	def test_anthropic_and_gemini_credentials_are_isolated(self):
-		self.transport.anthropic(ProviderTransportConfig("claude-test", api_key="anthropic-secret", endpoint="https://api.anthropic.test/v1/messages"), "prompt")
+		self.transport.anthropic(ProviderTransportConfig("claude-test", api_key="anthropic-secret", endpoint="https://api.anthropic.com/v1/messages"), "prompt")
 		anthropic_request = self.request()
 		self.assertEqual(anthropic_request.headers["X-api-key"], "anthropic-secret")
 		self.assertEqual(json.loads(anthropic_request.data)["model"], "claude-test")
@@ -92,6 +92,20 @@ class ProviderTransportSecurityTests(unittest.TestCase):
 			self.transport.gemini(ProviderTransportConfig("../other", api_key="gemini-secret"), "prompt")
 		self.opener.open.assert_not_called()
 		self.assertNotIn("gemini-secret", repr(ProviderTransportConfig("gemini-test", api_key="gemini-secret")))
+
+	def test_untrusted_cloud_urls_never_dispatch(self):
+		for method, endpoints in (
+			('openai', ('http://api.openai.com/v1/responses', 'https://api.openai.com.evil.test/v1/responses',
+				'https://api.openai.com:444/v1/responses', 'https://api.openai.com/v1/responses?key=secret',
+				'https://api.openai.com@evil.test/v1/responses', 'https://127.0.0.1/v1/responses',
+				'https://[::1]/v1/responses', 'https://api.anthropic.com/v1/messages')),
+			('anthropic', ('https://api.anthropic.com.evil.test/v1/messages', 'https://api.openai.com/v1/responses',
+				'https://api.anthropic.com/v1/messages#fragment')),
+		):
+			for endpoint in endpoints:
+				with self.subTest(method=method, endpoint=endpoint), self.assertRaises(ValueError):
+					getattr(self.transport, method)(ProviderTransportConfig('model', api_key='secret', endpoint=endpoint), 'prompt')
+		self.opener.open.assert_not_called()
 
 	def test_redirect_and_cloud_authority_are_rejected(self):
 		with self.assertRaises(ValueError):

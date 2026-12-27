@@ -69,7 +69,16 @@ class HttpProviderTransport:
 	def _request(self, provider: str, url: str, payload: dict[str, Any], headers: dict[str, str], config: ProviderTransportConfig) -> tuple[dict[str, Any], float]:
 		if not config.model or config.timeout <= 0 or config.timeout > 120:
 			raise ValueError("invalid_provider_transport_config")
-		self._validate_endpoint(url, local=provider in ("ollama", "openai_compat", "vllm"))
+		local = provider in ("ollama", "openai_compat", "vllm")
+		if not local:
+			trusted = {
+				"openai": "https://api.openai.com/v1/responses",
+				"anthropic": "https://api.anthropic.com/v1/messages",
+				"gemini": f"https://generativelanguage.googleapis.com/v1beta/models/{config.model}:generateContent",
+			}
+			if provider not in trusted or url != trusted[provider]:
+				raise ValueError("provider_endpoint_not_authorized")
+		self._validate_endpoint(url, local=local)
 		body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
 		request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", **headers}, method="POST")
 		started = self._clock()
