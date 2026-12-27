@@ -22,6 +22,50 @@ class Phase39ReleaseArtifactsTests(unittest.TestCase):
         self.assertEqual(len(payload["package_sha256"]), 64)
         self.assertEqual(verify_against_disk(payload, repo=ROOT), [])
 
+    def test_checksum_verifier_rejects_missing_and_forged_inventory(self):
+        from copy import deepcopy
+        from scripts.release_artifacts import build_release_checksums, verify_against_disk
+
+        valid = build_release_checksums(repo=ROOT, commit="a" * 40)
+        cases = []
+        cases.append(({}, "invalid_release_checksums"))
+        for field in ("package_files", "upgrades"):
+            candidate = deepcopy(valid)
+            candidate[field] = {}
+            cases.append((candidate, "package_inventory_mismatch" if field == "package_files" else "upgrade_inventory_mismatch"))
+        candidate = deepcopy(valid)
+        del candidate["package_files"]["deploy/manifest.json"]
+        cases.append((candidate, "package_inventory_mismatch"))
+        candidate = deepcopy(valid)
+        candidate["upgrades"]["../outside"] = {"sha256":"a"*64,"bytes":0,"version":"1"}
+        cases.append((candidate, "upgrade_inventory_mismatch"))
+        candidate = deepcopy(valid)
+        candidate["package_sha256"] = "0" * 64
+        cases.append((candidate, "package_digest_mismatch"))
+        candidate = deepcopy(valid)
+        candidate["package_files"]["deploy/manifest.json"]["sha256"] = "invalid"
+        cases.append((candidate, "invalid_package_metadata:deploy/manifest.json"))
+        candidate = deepcopy(valid)
+        candidate["package_files"]["deploy/manifest.json"]["bytes"] += 1
+        cases.append((candidate, "package_digest_mismatch:deploy/manifest.json"))
+        candidate = deepcopy(valid)
+        candidate["upgrades"]["upgrades/upgrade-infraops-v238.py"]["version"] = "2.39"
+        cases.append((candidate, "upgrade_version_mismatch:upgrades/upgrade-infraops-v238.py"))
+        candidate = deepcopy(valid)
+        candidate["migrations"]["scripts"] = {}
+        cases.append((candidate, "migration_inventory_mismatch"))
+        candidate = deepcopy(valid)
+        candidate["migrations"]["scripts"]["upgrade-infraops-v238.py"]["sha256"] = "0" * 64
+        cases.append((candidate, "migration_digest_mismatch:upgrade-infraops-v238.py"))
+        candidate = deepcopy(valid)
+        candidate["commit"] = "not-a-commit"
+        cases.append((candidate, "invalid_release_commit"))
+        for candidate, error in cases:
+            with self.subTest(error=error):
+                self.assertIn(error, verify_against_disk(candidate, repo=ROOT))
+        with tempfile.TemporaryDirectory() as temp:
+            self.assertEqual(verify_against_disk(valid, repo=Path(temp)), ["invalid_deploy_manifest"])
+
     def test_deployed_checksums_and_manifest_share_content_tip(self):
         """Shared runtime integrity: incomplete binds (checksums without manifest) fail CI.
 

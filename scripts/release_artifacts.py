@@ -199,22 +199,67 @@ def write_checksums(payload: dict, *, repo: Path, update_manifest: bool) -> Path
 
 
 def verify_against_disk(payload: dict, *, repo: Path) -> list[str]:
+    if not isinstance(payload, dict) or payload.get("schema") != 1:
+        return ["invalid_release_checksums"]
+    if not isinstance(payload.get("commit"), str) or not re.fullmatch(r"[0-9a-f]{40}", payload["commit"]):
+        return ["invalid_release_commit"]
+    packages, upgrades = payload.get("package_files"), payload.get("upgrades")
+    if not isinstance(packages, dict) or set(packages) != set(PACKAGE_PATHS):
+        return ["package_inventory_mismatch"]
+    if not isinstance(upgrades, dict):
+        return ["upgrade_inventory_mismatch"]
+    try:
+        manifest = json.loads((repo / "deploy" / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return ["invalid_deploy_manifest"]
+    if not isinstance(manifest, dict) or manifest.get("schema") != 1 or not isinstance(manifest.get("upgrades"), list):
+        return ["invalid_deploy_manifest"]
+    expected = {}
+    for row in manifest["upgrades"]:
+        if not isinstance(row, dict):
+            return ["invalid_deploy_manifest"]
+        script, version = row.get("script"), row.get("version")
+        if not isinstance(script, str) or not re.fullmatch(r"upgrades/upgrade-infraops-v[0-9]+\.py", script) or not isinstance(version, str) or script in expected:
+            return ["invalid_deploy_manifest"]
+        expected[script] = version
+    if not expected or set(upgrades) != set(expected):
+        return ["upgrade_inventory_mismatch"]
     errors = []
-    for rel, meta in (payload.get("package_files") or {}).items():
-        path = repo / rel
-        if not path.is_file():
-            errors.append(f"missing:{rel}")
-            continue
-        found = sha256_file(path)
-        if found != meta.get("sha256"):
-            errors.append(f"digest_mismatch:{rel}")
-    for rel, meta in (payload.get("upgrades") or {}).items():
-        path = repo / rel
-        if not path.is_file():
-            errors.append(f"missing_upgrade:{rel}")
-            continue
-        if sha256_file(path) != meta.get("sha256"):
-            errors.append(f"upgrade_digest_mismatch:{rel}")
+    for inventory, prefix in ((packages, "package"), (upgrades, "upgrade")):
+        for rel, meta in inventory.items():
+            if not isinstance(meta, dict) or not isinstance(meta.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", meta["sha256"]) or type(meta.get("bytes")) is not int or meta["bytes"] < 0:
+                errors.append(f"invalid_{prefix}_metadata:{rel}")
+                continue
+            if prefix == "upgrade" and meta.get("version") != expected[rel]:
+                errors.append(f"upgrade_version_mismatch:{rel}")
+            path = repo / rel
+            if not path.is_file():
+                errors.append(f"missing_{prefix}:{rel}")
+                continue
+            if path.stat().st_size != meta["bytes"] or sha256_file(path) != meta["sha256"]:
+                errors.append(f"{prefix}_digest_mismatch:{rel}")
+    material = "\n".join(f"{rel}:{packages[rel].get('sha256')}" for rel in sorted(packages) if isinstance(packages[rel], dict)).encode()
+    if payload.get("package_sha256") != sha256_bytes(material):
+        errors.append("package_digest_mismatch")
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from upgrades.migration_framework import discover_migrations
+
+    try:
+        discovered = discover_migrations(repo)
+    except (OSError, ValueError):
+        return errors + ["invalid_migration_inventory"]
+    migrations = payload.get("migrations")
+    entries = migrations.get("scripts") if isinstance(migrations, dict) else None
+    if (not discovered or not isinstance(entries, dict) or migrations.get("ok") is not True
+            or type(migrations.get("count")) is not int or migrations["count"] != len(discovered)
+            or set(entries) != {migration.label for migration in discovered}):
+        return errors + ["migration_inventory_mismatch"]
+    for migration in discovered:
+        meta = entries[migration.label]
+        if (not isinstance(meta, dict) or type(meta.get("version")) is not int
+                or meta["version"] != migration.version or meta.get("sha256") != migration.content_sha256()):
+            errors.append(f"migration_digest_mismatch:{migration.label}")
     return errors
 
 
