@@ -7,6 +7,7 @@ Physical execution is never recorded as authorized.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import time
 import uuid
@@ -492,6 +493,16 @@ class SqliteSelfHealSandboxStore:
         now: float | None = None,
     ) -> Mapping[str, object]:
         """Quarantine stale crash-orphaned running runs. Skip in-flight leased runs."""
+        if (
+            type(stale_after_seconds) not in (int, float)
+            or not math.isfinite(stale_after_seconds)
+            or stale_after_seconds <= 0
+        ):
+            raise ValueError("stale_after_seconds_invalid")
+        if now is not None and (
+            type(now) not in (int, float) or not math.isfinite(now)
+        ):
+            raise ValueError("reconciliation_time_invalid")
         stamp = time.time() if now is None else float(now)
         reconciled: list[dict[str, object]] = []
         skipped: list[str] = []

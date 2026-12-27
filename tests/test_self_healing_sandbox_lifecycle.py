@@ -307,6 +307,18 @@ class Int003SandboxLifecycleTests(unittest.TestCase):
         self.assertTrue(outcome["rolled_back"])
         self.assertEqual(self.store.list_running(), ())
 
+    def test_orphan_reconciliation_rejects_invalid_time_inputs(self):
+        for stale_after in (0, -1, float("nan"), float("inf"), True, "30"):
+            with self.subTest(stale_after=stale_after):
+                with self.assertRaisesRegex(ValueError, "stale_after_seconds_invalid"):
+                    self.store.reconcile_orphaned_runs(
+                        stale_after_seconds=stale_after
+                    )
+        for now in (float("nan"), float("inf"), True, "now"):
+            with self.subTest(now=now):
+                with self.assertRaisesRegex(ValueError, "reconciliation_time_invalid"):
+                    self.store.reconcile_orphaned_runs(now=now)
+
     def test_stage_and_event_share_transaction(self):
         obs = new_heal_observation(
             subject="dns-atomic",
