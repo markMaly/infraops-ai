@@ -23,7 +23,7 @@ class RuntimeTransportTests(unittest.TestCase):
         self.env['eligible_replacement_for_inference']=Mock(side_effect=lambda _db, _capability, _backend, **kwargs: kwargs['configured'])
         self.env['eligible_model_for_inference']=Mock(side_effect=lambda _db, model, _capability, _backend, **kwargs: model)
         self.fixture.event()
-        self.case={"id":"alert-1","fingerprint":"fp-1","event":json.dumps({"labels":{"alertname":"private-label"}})}
+        self.case={"id":"alert-1","generation":1,"fingerprint":"fp-1","event":json.dumps({"labels":{"alertname":"private-label"}})}
         self.ai=self.env["resolver_ai"]
         self.settings=dict(self.env["RESOLVER_DEFAULTS"])
         self.env["resolver_settings"]=lambda:dict(self.settings)
