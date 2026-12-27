@@ -1,6 +1,7 @@
-"""Round 9 NO-GO — UoW evidence, durable completion, verifier SEC-002, ARCH-006."""
+"""Event-bus completion evidence, compensation and authorization regressions."""
 from __future__ import annotations
 
+from contextlib import closing
 import sqlite3
 import tempfile
 import time
@@ -58,7 +59,7 @@ class Eda028UowBoundEvidenceTests(unittest.TestCase):
                 )
             )
             drained = bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 receipts = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
             self.assertEqual(receipts, 0)
             self.assertTrue(
@@ -130,7 +131,7 @@ class Eda028UowBoundEvidenceTests(unittest.TestCase):
                 )
             )
             drained = bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 b_receipts = conn.execute(
                     "SELECT COUNT(*) FROM bus_receipts WHERE consumer_id='b'"
                 ).fetchone()[0]
@@ -170,7 +171,7 @@ class Eda028UowBoundEvidenceTests(unittest.TestCase):
                 )
             )
             drained = bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 receipts = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
             self.assertEqual(receipts, 1)
             self.assertGreaterEqual(drained.get("delivered", 0), 1)
@@ -210,7 +211,7 @@ class Eda029DurableCompletionTests(unittest.TestCase):
                 )
             )
             drained = bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 receipts = conn.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
                 claims = conn.execute(
                     "SELECT status FROM bus_consumer_claims WHERE event_id=?",
@@ -258,7 +259,7 @@ class Eda029DurableCompletionTests(unittest.TestCase):
                 )
             )
             drained = bus.drain_outbox()
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 receipt = conn.execute(
                     "SELECT 1 FROM bus_receipts WHERE consumer_id='pol' AND event_id=?",
                     (pub["event_id"],),
