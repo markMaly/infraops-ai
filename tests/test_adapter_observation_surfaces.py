@@ -1,11 +1,12 @@
-"""Phase XXIII: exercise existing adapter observation surfaces (no physical writes)."""
+"""Exercise existing adapter observation surfaces without physical writes."""
 from __future__ import annotations
 
+import os
 import unittest
 from unittest.mock import patch
 
 
-class Phase23AdapterSurfaceTests(unittest.TestCase):
+class AdapterObservationSurfaceTests(unittest.TestCase):
     def test_fibaro_health_snapshot_helpers(self):
         from resolver import fibaro_health
 
@@ -17,11 +18,16 @@ class Phase23AdapterSurfaceTests(unittest.TestCase):
         self.assertTrue(hasattr(zyxel_wifi, "zyxel_wifi") or "collect" in dir(zyxel_wifi) or len(dir(zyxel_wifi)) > 5)
 
     def test_wan_and_starlink_helpers_load(self):
-        from resolver import wan_health, wan_controller_helper, wan_recovery
+        from resolver import wan_health, wan_recovery
 
         self.assertTrue(len(dir(wan_health)) > 5)
-        self.assertTrue(len(dir(wan_controller_helper)) > 5)
         self.assertTrue(len(dir(wan_recovery)) > 3)
+
+    @unittest.skipIf(os.name == "nt", "WAN controller helper requires POSIX fcntl; mandatory on Linux")
+    def test_wan_controller_helper_loads(self):
+        from resolver import wan_controller_helper
+
+        self.assertTrue(len(dir(wan_controller_helper)) > 5)
 
     def test_qnap_plex_cloudflare_surfaces(self):
         from resolver import cloudflare_auto, cloudflare_recovery

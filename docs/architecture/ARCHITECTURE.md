@@ -63,8 +63,9 @@ directory is for isolated exercises, not production authorization.
   tests are cross-platform, but the real socket credential test requires Linux.
   The Ubuntu Resolver tests job discovers it alongside the full test suite. A
   Windows result does not establish Linux peer-credential enforcement. The
-  network mutation-interception test also requires the POSIX `fcntl` WAN helper;
-  it is skipped on Windows and executed by the Ubuntu Resolver discovery job.
+  network mutation-interception and WAN controller import tests also require the
+  POSIX `fcntl` WAN helper; they are skipped on Windows and executed by the
+  Ubuntu Resolver discovery job. Other WAN observation imports run on Windows.
   Generated-runtime and worker recovery tests that exercise POSIX UID and mode
   trust run on Linux, not Windows; other generated-runtime checks remain portable.
 
