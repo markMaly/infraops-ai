@@ -133,9 +133,15 @@ def _redact_log(raw: object, *, limit: int = 8000) -> str:
 
 def _git_checkout_sha() -> str:
     try:
-        return _run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], check=False).stdout.strip()
-    except Exception as exc:  # noqa: BLE001 — diagnostics must not raise
+        result = _run(["git", "-C", str(ROOT), "rev-parse", "--verify", "HEAD^{commit}"], check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
         return f"unavailable:{type(exc).__name__}"
+    if result.returncode != 0:
+        return f"unavailable:git_exit_{result.returncode}"
+    sha = result.stdout.strip()
+    if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", sha):
+        return "unavailable:invalid_git_object_id"
+    return sha
 
 
 def ci_stage_bucket(stage: str | None) -> str:

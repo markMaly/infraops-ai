@@ -11,6 +11,8 @@ Staging `prod-equivalent-accept` runs **two hard-fail lanes** (no continue-on-er
 | `exact-freeze` | Frozen V2.38 Exact validation | `docs/aud-r2-02-production-image-digest.json` (`f98a2ed9` / `b838674e…`) | Does **not** tip-regenerate into Exact |
 | `v2381-hotfix` | V2.38.1 hotfix candidate full accept | `docs/v2381/aud-r4-08-v2381-candidate-bind.json` (authoritative); optional tip-local via `INFRAOPS_V2381_CANDIDATE_BIND_PATH` | `generate_release_agent_v2381()` (independent of Exact) |
 
+Both lanes require Git to resolve the checkout to a full commit object ID. A failed command or missing or malformed ID fails acceptance; recording the checkout ID alone is not independent source-bound provenance.
+
 ### Exact freeze
 
 Validates Exact bind + `docs/evidence/exact-f98a2ed9/` identity pack + SBOM pin. The manifest and config blobs must both exist: the manifest must match the frozen image digest, and its config descriptor must match the identity pack and the config blob's digest and size. The SBOM digest must be present in and agree with both the bind and identity pack, and match the SBOM bytes. Confirms remount/hotfix binds never claim Exact overwrite. Tip regenerate drift vs Exact is **expected** and is **not** papered over by rebinding Exact. This historical consistency check is not independent release authorization.

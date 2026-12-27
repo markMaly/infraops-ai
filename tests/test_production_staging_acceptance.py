@@ -72,6 +72,48 @@ class ProductionStagingAcceptanceTests(unittest.TestCase):
         self.assertIn("sign_release_evidence", text)
         self.assertTrue((ROOT / "docs" / "v2381" / "aud-r4-08-v2381-candidate-bind.json").is_file())
 
+    def test_checkout_sha_requires_a_successful_full_git_commit_id(self):
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        cases = (
+            (0, "a" * 40 + "\n", "a" * 40),
+            (0, "b" * 64 + "\n", "b" * 64),
+            (128, "a" * 40, "unavailable:git_exit_128"),
+            (0, "", "unavailable:invalid_git_object_id"),
+            (0, "a" * 39, "unavailable:invalid_git_object_id"),
+            (0, "g" * 40, "unavailable:invalid_git_object_id"),
+        )
+        for code, output, expected in cases:
+            with self.subTest(code=code, output=output):
+                result = subprocess.CompletedProcess(args=[], returncode=code, stdout=output, stderr="")
+                with mock.patch.object(accept, "_run", return_value=result) as run:
+                    self.assertEqual(accept._git_checkout_sha(), expected)
+                self.assertEqual(run.call_args.args[0][-2:], ["--verify", "HEAD^{commit}"])
+        with mock.patch.object(accept, "_run", side_effect=FileNotFoundError):
+            self.assertEqual(accept._git_checkout_sha(), "unavailable:FileNotFoundError")
+        with mock.patch.object(accept, "_run", side_effect=subprocess.TimeoutExpired("git", 1)):
+            self.assertEqual(accept._git_checkout_sha(), "unavailable:TimeoutExpired")
+
+    def test_acceptance_lanes_fail_when_git_cannot_resolve_checkout(self):
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        result = subprocess.CompletedProcess(args=[], returncode=128, stdout="", stderr="fatal")
+        with tempfile.TemporaryDirectory(prefix="checkout-failure-") as tmp:
+            for lane in (accept.LANE_EXACT_FREEZE, accept.LANE_V2381_HOTFIX):
+                with self.subTest(lane=lane), \
+                     mock.patch.object(accept, "_run", return_value=result), \
+                     mock.patch.object(accept, "_assert_debian_staging_preserved", return_value={}), \
+                     mock.patch.object(accept, "_load_bind") as load_bind, \
+                     mock.patch.object(accept, "_load_v2381_bind") as load_candidate, \
+                     mock.patch("builtins.print"):
+                    report = accept.run_acceptance(evidence_dir=pathlib.Path(tmp) / lane, lane=lane)
+                self.assertEqual(report["status"], "FAIL")
+                self.assertEqual(report["failed_stage"], "checkout_sha")
+                self.assertIn("unavailable:git_exit_128", report["root_cause"])
+                self.assertFalse(report["accept_marked_successful"])
+                load_bind.assert_not_called()
+                load_candidate.assert_not_called()
+
     def test_exact_freeze_lane_passes_without_tip_regenerate(self):
         from scripts import aud_r4_08_prod_staging_accept as accept
 
