@@ -151,7 +151,7 @@ def _model_registry_eligible(db, model, *, capability, backend, provider, endpoi
     if not valid_model_name(model) or (capability is not None and capability not in MODEL_CAPABILITIES) or (backend is not None and backend not in ("local", "cloud")):
         return False
     model_registry_schema(db)
-    query = """SELECT 1
+    query = """SELECT DISTINCT p.provider
         FROM ai_model_registry AS r
         JOIN ai_model_acceptance AS a ON a.model=r.model AND a.artifact_sha256=r.artifact_sha256
         JOIN ai_model_capabilities AS c ON c.model=r.model
@@ -167,7 +167,7 @@ def _model_registry_eligible(db, model, *, capability, backend, provider, endpoi
         if value is not None:
             query += clause
             args.append(value)
-    return db.execute(query, args).fetchone() is not None
+    return len(db.execute(query + ' LIMIT 2', args).fetchall()) == 1
 
 
 def eligible_model_for_inference(database, model, capability, backend, *, provider=None, endpoint=None, now=None):

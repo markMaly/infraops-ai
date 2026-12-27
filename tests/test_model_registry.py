@@ -416,6 +416,44 @@ class ModelRegistryTests(unittest.TestCase):
             self.assertFalse(selection_allowed(fn))
             self.assertFalse(selection_allowed(fn,backend="local"))
 
+    def test_inference_rejects_ambiguous_provider_ids_even_with_matching_kind_and_endpoint(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree = ast.parse(generate_release_agent_v238()['agent'])
+        names = ('_model_registry_eligible', 'eligible_model_for_inference', 'model_registry_selection_allowed')
+        functions = [[node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name][-1] for name in names]
+        namespace = dict(vars(model_registry))
+        exec(compile(ast.Module(body=functions, type_ignores=[]), '<generated-registry>', 'exec'), namespace)
+        register_local_model(self.db, 'model', self.digest, capabilities=['diagnosis', 'planning'])
+        now = time.time()
+        transition_model(self.db, 'model', 'validated', now=now)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute('INSERT INTO ai_model_acceptance VALUES (?,?,?,?)', ('model', self.digest, 'b'*64, now))
+        row = {'provider':'first', 'kind':'ollama', 'backend':'local', 'endpoint':'https://ai.example',
+               'capabilities':['diagnosis'], 'metadata':{'models':['model']}}
+        reader = Mock()
+        reader.discover.return_value = [row]
+        discover_providers(self.db, reader, now=now)
+        checks = (eligible_model_for_inference, namespace['eligible_model_for_inference'])
+        for check in checks:
+            self.assertEqual(check(self.db, 'model', 'diagnosis', 'local', provider='ollama', endpoint='https://ai.example', now=now+3), 'model')
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertTrue(model_registry.model_registry_selection_allowed(db, 'model', now=now+3))
+        reader.discover.return_value = [{**row, 'provider':'second'}]
+        discover_providers(self.db, reader, now=now+1)
+        for check in checks:
+            self.assertIsNone(check(self.db, 'model', 'diagnosis', 'local', provider='ollama', endpoint='https://ai.example', now=now+3))
+        with closing(sqlite3.connect(self.db)) as db:
+            for check in (model_registry.model_registry_selection_allowed, namespace['model_registry_selection_allowed']):
+                self.assertFalse(check(db, 'model', now=now+3))
+        self.assertIsNone(eligible_replacement_for_inference(self.db, 'diagnosis', 'local', provider='ollama', endpoint='https://ai.example', now=now+3))
+        reader.discover.return_value = [{**row, 'provider':'second', 'endpoint':'https://other.example'}]
+        discover_providers(self.db, reader, now=now+2)
+        for check in checks:
+            self.assertEqual(check(self.db, 'model', 'diagnosis', 'local', provider='ollama', endpoint='https://ai.example', now=now+3), 'model')
+            self.assertIsNone(check(self.db, 'model', 'diagnosis', 'local', provider='ollama', now=now+3))
+
     def test_inference_eligibility_rejects_retired_stale_missing_acceptance_and_invalid_digest(self):
         from resolver.architecture.ai_providers import CallableProviderDiscoveryAdapter
 
