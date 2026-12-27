@@ -211,7 +211,9 @@ role. Earlier audit rows lack the released estimate and model; they are not back
 The shared token does
 
 not identify an individual operator. Repeating the same decision is idempotent; a
-different reason conflicts. Started, legacy and unknown cases remain reserved; no
+different reason conflicts. The same authenticated POST with only
+`{"action":"reconciliation_history"}` returns the newest 50 audit decisions, total
+count and truncation flag. Started, legacy and unknown cases remain reserved; no
 operation claim is removed and no request is retried. Usage reconciliation, individual
 operator attribution and disaster-recovery fencing remain required.
 

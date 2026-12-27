@@ -638,6 +638,20 @@ def reconcile_undispatched_cost(ident,reason):
         db.execute('insert into ai_cost_reconciliation_history (reservation,operation_id,observed,principal,decision,prior_dispatch_state,reason,reserved_usd,model) values (?,?,?,?,?,?,?,?,?)',(ident,operation_id,time.time(),'integration_admin','release_proven_not_dispatched',dispatch,reason,reserved_usd,model))
     return {'id':ident,'state':'released','replayed':False}
 
+def cost_reconciliation_history():
+    from contextlib import closing
+    with closing(sqlite3.connect(DB,timeout=20)) as db,db:
+        db.execute('begin')
+        if not db.execute("select 1 from sqlite_master where type='table' and name='ai_cost_reconciliation_history'").fetchone():
+            return {'count':0,'truncated':False,'items':[]}
+        columns={row[1] for row in db.execute('pragma table_info(ai_cost_reconciliation_history)')}
+        amount='reserved_usd' if 'reserved_usd' in columns else 'NULL'
+        model='model' if 'model' in columns else 'NULL'
+        count=db.execute('select count(*) from ai_cost_reconciliation_history').fetchone()[0]
+        rows=db.execute('select reservation,operation_id,observed,principal,decision,prior_dispatch_state,reason,'+amount+','+model+' from ai_cost_reconciliation_history order by observed desc,reservation desc limit 50').fetchall()
+    keys=('reservation','operation_id','observed','principal','decision','prior_dispatch_state','reason','reserved_usd','model')
+    return {'count':count,'truncated':count>len(rows),'items':[dict(zip(keys,row)) for row in rows]}
+
 def settle_cost(ident,response):
     from contextlib import closing
     if not isinstance(response,dict): raise ValueError('invalid_cost_response')
@@ -1690,10 +1704,13 @@ class Handler(BaseHTTPRequestHandler):
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<=20000: raise ValueError('Invalid request length')
             body=json.loads(self.rfile.read(n))
-            if self.path=='/budget' and isinstance(body,dict) and body.get('action')=='release_proven_not_dispatched':
+            if self.path=='/budget' and isinstance(body,dict) and body.get('action') in ('release_proven_not_dispatched','reconciliation_history'):
                 import hmac
                 admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')
                 if len(admin)<32 or not hmac.compare_digest(self.headers.get('Authorization','').encode(),('Bearer '+admin).encode()): return self.respond(403,'{}')
+                if body['action']=='reconciliation_history':
+                    if set(body)!={'action'}: raise ValueError('invalid_reconciliation_request')
+                    return self.respond(200,json.dumps(cost_reconciliation_history()))
                 if set(body)!={'action','id','reason'}: raise ValueError('invalid_reconciliation_request')
                 return self.respond(200,json.dumps(reconcile_undispatched_cost(body['id'],body['reason'])))
             if self.path=='/budget': return self.respond(200,json.dumps(save_budget(body)))

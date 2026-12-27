@@ -149,12 +149,14 @@ class AiCostReservationTests(unittest.TestCase):
 		cls.settlements = {}
 		cls.transitions = {}
 		cls.reconciliations = {}
+		cls.histories = {}
 		cls.handlers = {}
 		for name, source in sources.items():
 			tree = ast.parse(source)
 			cls.nodes[name] = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'reserve_cost'][-1]
 			cls.transitions[name] = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'transition_cost_dispatch'][-1]
 			cls.reconciliations[name] = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'reconcile_undispatched_cost'][-1]
+			cls.histories[name] = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'cost_reconciliation_history'][-1]
 			handler = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'Handler'][-1]
 			cls.handlers[name] = [node for node in handler.body if isinstance(node, ast.FunctionDef) and node.name == 'do_POST'][-1]
 			cls.overviews[name] = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'cost_overview'][-1]
@@ -366,7 +368,7 @@ class AiCostReservationTests(unittest.TestCase):
 				legacy=reserve(payload,'legacy',True)
 				started=reserve(payload,'other',True,operation_id='resolver:'+'b'*64)
 				env={'sqlite3':sqlite3,'DB':self.database,'time':time,'math':math,'json':json,'os':os,'KEY':'test-key'}
-				exec(compile(ast.Module(body=[self.transitions[name],self.reconciliations[name],self.handlers[name]],type_ignores=[]),'<handler>','exec'),env)
+				exec(compile(ast.Module(body=[self.transitions[name],self.reconciliations[name],self.histories[name],self.handlers[name]],type_ignores=[]),'<handler>','exec'),env)
 				env['transition_cost_dispatch'](started,'started')
 				def request(body, token, origin='http://localhost:8090'):
 					raw=json.dumps(body).encode()
@@ -384,6 +386,8 @@ class AiCostReservationTests(unittest.TestCase):
 					return responses[0]
 				body={'action':'release_proven_not_dispatched','id':ident,'reason':'operator reviewed'}
 				with patch.dict(os.environ,{'INFRAOPS_INTEGRATION_ADMIN_TOKEN':'x'*32}):
+					self.assertEqual(request({'action':'reconciliation_history'},'Bearer invalid')[0],403)
+					self.assertEqual(request({'action':'reconciliation_history'},'Bearer '+'x'*32)[1],{'count':0,'truncated':False,'items':[]})
 					self.assertEqual(request(body,'Bearer invalid')[0],403)
 					self.assertEqual(request(body,'Bearer '+'x'*32,origin='https://invalid.example')[0],403)
 					self.assertEqual(request({**body,'id':legacy},'Bearer '+'x'*32)[0],400)
@@ -392,6 +396,10 @@ class AiCostReservationTests(unittest.TestCase):
 					status,result=request(body,'Bearer '+'x'*32)
 					self.assertEqual((status,result),(200,{'id':ident,'state':'released','replayed':False}))
 					self.assertTrue(request(body,'Bearer '+'x'*32)[1]['replayed'])
+					history=request({'action':'reconciliation_history'},'Bearer '+'x'*32)[1]
+					self.assertEqual((history['count'],history['truncated']),(1,False))
+					self.assertEqual((history['items'][0]['reservation'],history['items'][0]['reason']),(ident,'operator reviewed'))
+					self.assertEqual(request({'action':'reconciliation_history','extra':1},'Bearer '+'x'*32)[0],400)
 					self.assertEqual(request({**body,'reason':'other'},'Bearer '+'x'*32)[0],400)
 				with closing(sqlite3.connect(self.database)) as db,db:
 					self.assertEqual(db.execute('SELECT state,dispatch_state FROM ai_cost WHERE id=?',(legacy,)).fetchone(),('reserved',None))
@@ -399,6 +407,20 @@ class AiCostReservationTests(unittest.TestCase):
 					db.execute('DELETE FROM ai_cost')
 					db.execute('DELETE FROM usage')
 					db.execute('DELETE FROM ai_cost_reconciliation_history')
+
+	def test_reconciliation_history_is_bounded_and_preserves_legacy(self):
+		with closing(sqlite3.connect(self.database)) as db,db:
+			db.execute('CREATE TABLE ai_cost_reconciliation_history (reservation TEXT PRIMARY KEY, operation_id TEXT NOT NULL, observed REAL NOT NULL, principal TEXT NOT NULL, decision TEXT NOT NULL, prior_dispatch_state TEXT NOT NULL, reason TEXT NOT NULL)')
+			db.executemany('INSERT INTO ai_cost_reconciliation_history VALUES (?,?,?,?,?,?,?)',[(str(i),'op',i,'integration_admin','release_proven_not_dispatched','reserved','reason') for i in range(55)])
+		for name,node in self.histories.items():
+			with self.subTest(runtime=name):
+				env={'sqlite3':sqlite3,'DB':self.database}
+				exec(compile(ast.Module(body=[node],type_ignores=[]),'<history>','exec'),env)
+				result=env['cost_reconciliation_history']()
+				self.assertEqual((result['count'],result['truncated'],len(result['items'])),(55,True,50))
+				self.assertEqual(result['items'][0]['reservation'],'54')
+				self.assertIsNone(result['items'][0]['reserved_usd'])
+				self.assertIsNone(result['items'][0]['model'])
 
 	def test_operation_migration_rolls_back_with_reservation_failure(self):
 		payload = {'model':'model', 'max_output_tokens':100}
