@@ -166,6 +166,18 @@ Enforced by `architecture/production_freeze.py` and CI `scripts/architecture_bou
 - `PRODUCTION_*` registries empty
 - Synthetic evidence ≠ production evidence
 
+## EDA policy revocation
+
+Policy revocation linearizes when the durable `policy_generation` increment commits
+under SQLite `BEGIN IMMEDIATE`. Protected consumer effects acquire the same writer
+lock, validate the generation before and after the effect, finalize receipts in that
+transaction, and commit atomically. If the protected transaction acquired the lock
+first, it commits before revocation can linearize; if revocation commits first, the
+protected transaction observes the new generation and rolls back. A missing or
+malformed generation fails closed, including on restart. Revocation cannot undo a
+committed transaction or an external request already transmitted; external operations
+require their own durable intent, idempotency and reconciliation controls.
+
 ## AI seams
 
 `architecture/ai_providers.py` defines local/cloud/null providers. Recommendations always require deterministic safety validation. Synthetic evidence cannot be treated as production.
