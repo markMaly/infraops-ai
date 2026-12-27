@@ -90,8 +90,9 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		self.assertEqual(opener.open.call_args.args[0].full_url, 'https://127.0.0.1:11434/api/tags')
 		response.read.return_value = b'{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]}'
 		config = provider_transports.ProviderTransportConfig('gemini-test', api_key='gemini-secret')
-		result = transport.gemini(config, 'prompt')
-		self.assertEqual((result.text, result.model), ('ok', ''))
+		with self.assertRaises(provider_transports.ProviderTransportError) as error:
+			transport.gemini(config, 'prompt')
+		self.assertEqual(error.exception.classification['kind'], 'provider_model_identity_unavailable')
 		response.read.return_value = b'{"modelVersion":"gemini-test","candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]}'
 		self.assertEqual(transport.gemini(config, 'prompt').model, 'gemini-test')
 		response.read.return_value = b'{"modelVersion":"unexpected-model","candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]}'
@@ -149,7 +150,7 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		response.read.return_value = b'{"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}'
 		with self.assertRaises(provider_transports.ProviderTransportError):
 			transport.openai_compatible('openai_compat', provider_transports.ProviderTransportConfig('local-model'), 'untrusted')
-		response.read.return_value = b'{"choices":[{"finish_reason":"stop","message":{"content":"ok"}}]}'
+		response.read.return_value = b'{"model":"local-model","choices":[{"finish_reason":"stop","message":{"content":"ok"}}]}'
 		self.assertEqual(transport.openai_compatible('openai_compat', provider_transports.ProviderTransportConfig('local-model'), 'untrusted').text, 'ok')
 		parsers = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_parse_openai']
 		self.assertTrue(parsers)
@@ -157,7 +158,7 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		response.read.return_value = b'{"status":"incomplete","output_text":"partial"}'
 		with self.assertRaises(provider_transports.ProviderTransportError):
 			transport.openai(provider_transports.ProviderTransportConfig('cloud-model', api_key='test'), 'prompt')
-		response.read.return_value = b'{"status":"completed","output_text":"ok"}'
+		response.read.return_value = b'{"status":"completed","model":"cloud-model","output_text":"ok"}'
 		self.assertEqual(transport.openai(provider_transports.ProviderTransportConfig('cloud-model', api_key='test'), 'prompt').text, 'ok')
 		self.assertEqual(json.loads(opener.open.call_args.args[0].data)['service_tier'], 'default')
 		response.read.return_value = b'{"status":"completed","output_text":"ok","service_tier":"priority"}'

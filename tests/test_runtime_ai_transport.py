@@ -37,7 +37,15 @@ class RuntimeTransportTests(unittest.TestCase):
         self.opener.supports_pinned_local_endpoints=True
         self.addCleanup(p.stop)
         self.env['HttpProviderTransport']=lambda: HttpProviderTransport(opener=self.opener)
-    def response(self,data):
+    def response(self,data,model=None):
+        data=dict(data)
+        if 'candidates' in data:
+            data.setdefault('modelVersion',model or 'replacement-model')
+        elif 'choices' in data:
+            model=model or self.settings.get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL','test-model')
+            data.setdefault('model',model)
+        else:
+            data.setdefault('model',self.settings.get('analysis_model',''))
         response = io.BytesIO(json.dumps(data).encode())
         response.status = 200
         return response
@@ -76,7 +84,7 @@ class RuntimeTransportTests(unittest.TestCase):
         registry = Mock(side_effect=lambda _db, _capability, backend, **kwargs: 'replacement' if backend == 'local' else kwargs['configured'])
         with patch.dict(self.env, {"eligible_replacement_for_inference": registry}):
             self.settings["ai_mode"]="local_only"
-            self.opener.open.return_value=self.response(self.local_choice("Registry-selected local evidence."))
+            self.opener.open.return_value=self.response(self.local_choice("Registry-selected local evidence."),model='replacement')
             self.ai(self.case,"analysis","private","session")
             payload=json.loads(self.opener.open.call_args.args[0].data)
             self.assertEqual(payload["model"],"replacement")

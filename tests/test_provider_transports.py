@@ -82,11 +82,11 @@ class ProviderTransportTests(unittest.TestCase):
 		for response in responses:
 			with self.subTest(response=response), self.assertRaises(ProviderTransportError):
 				self.call(response, 'openai')
-		result = self.call({'status': 'completed', 'output': [{'type': 'reasoning'}, message]}, 'openai')
+		result = self.call({'status': 'completed', 'model': 'model-x', 'output': [{'type': 'reasoning'}, message]}, 'openai')
 		self.assertEqual(result.text, 'advice')
 
 	def test_openai_rejects_conflicting_reported_service_tier(self):
-		body={'status':'completed','output_text':'ok','usage':{'input_tokens':2,'output_tokens':1}}
+		body={'status':'completed','model':'model-x','output_text':'ok','usage':{'input_tokens':2,'output_tokens':1}}
 		for tier in ('priority','flex','auto',None,False):
 			with self.subTest(tier=tier), self.assertRaises(ProviderTransportError) as error:
 				self.call({**body,'service_tier':tier},'openai')
@@ -103,7 +103,9 @@ class ProviderTransportTests(unittest.TestCase):
 		)
 		for method,body,key in cases:
 			with self.subTest(provider=method):
-				self.assertEqual(self.call(body,method).model,'')
+				with self.assertRaises(ProviderTransportError) as error:
+					self.call(body,method)
+				self.assertEqual(error.exception.classification['kind'],'provider_model_identity_unavailable')
 				self.assertEqual(self.call({**body,key:'model-x'},method).model,'model-x')
 				with self.assertRaises(ProviderTransportError) as error:
 					self.call({**body,key:'provider-snapshot-1'},method)
@@ -117,7 +119,7 @@ class ProviderTransportTests(unittest.TestCase):
 	def test_anthropic_gemini_and_ollama(self):
 		result = self.call({"id": "m1", "model": "model-x", "stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}], "usage": {"input_tokens": 2, "output_tokens": 3}}, "anthropic")
 		self.assertEqual(result.output_tokens, 3)
-		result = self.call({"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "ok"}]}}], "usageMetadata": {"promptTokenCount": 2, "candidatesTokenCount": 3}}, "gemini", "https://generativelanguage.googleapis.com/v1beta/models/model-x:generateContent")
+		result = self.call({"modelVersion":"model-x","candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "ok"}]}}], "usageMetadata": {"promptTokenCount": 2, "candidatesTokenCount": 3}}, "gemini", "https://generativelanguage.googleapis.com/v1beta/models/model-x:generateContent")
 		self.assertEqual(result.text, "ok")
 		result = self.call({"model": "model-x", "done": True, "done_reason": "stop", "message": {"role": "assistant", "content": "ok"}, "prompt_eval_count": 2, "eval_count": 3}, "ollama")
 		self.assertEqual(result.input_tokens, 2)

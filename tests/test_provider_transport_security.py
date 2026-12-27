@@ -33,7 +33,7 @@ class ProviderTransportSecurityTests(unittest.TestCase):
 		self.opener = Mock()
 		self.opener.supports_no_redirects = True
 		self.opener.supports_pinned_local_endpoints = True
-		self.opener.open.return_value = Response({"status": "completed", "output_text": "ok", "stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}], "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "ok"}]}}]})
+		self.opener.open.return_value = Response({"status": "completed", "model": "gpt-test", "output_text": "ok"})
 		self.transport = HttpProviderTransport(opener=self.opener, clock=lambda: 1.0)
 
 	def request(self):
@@ -47,10 +47,12 @@ class ProviderTransportSecurityTests(unittest.TestCase):
 		self.assertEqual(json.loads(request.data)["model"], "gpt-test")
 
 	def test_anthropic_and_gemini_credentials_are_isolated(self):
+		self.opener.open.return_value = Response({"model":"claude-test", "stop_reason":"end_turn", "content":[{"type":"text","text":"ok"}]})
 		self.transport.anthropic(ProviderTransportConfig("claude-test", api_key="anthropic-secret", endpoint="https://api.anthropic.com/v1/messages"), "prompt")
 		anthropic_request = self.request()
 		self.assertEqual(anthropic_request.headers["X-api-key"], "anthropic-secret")
 		self.assertEqual(json.loads(anthropic_request.data)["model"], "claude-test")
+		self.opener.open.return_value = Response({"modelVersion":"gemini-test", "candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]})
 		self.transport.gemini(ProviderTransportConfig("gemini-test", api_key="gemini-secret", endpoint="https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent"), "prompt")
 		gemini_request = self.request()
 		self.assertEqual(gemini_request.full_url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent")
@@ -110,7 +112,7 @@ class ProviderTransportSecurityTests(unittest.TestCase):
 		):
 			with self.subTest(endpoint=endpoint):
 				self.opener.open.reset_mock()
-				self.opener.open.return_value = Response({'choices':[{'finish_reason':'stop','message':{'content':'ok'}}]})
+				self.opener.open.return_value = Response({'model':'local','choices':[{'finish_reason':'stop','message':{'content':'ok'}}]})
 				resolver = lambda host, port, type, address=address, family=family: [(family, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', (address, port) if family == socket.AF_INET else (address, port, 0, 0))]
 				transport = HttpProviderTransport(opener=self.opener, local_resolver=resolver)
 				with patch.dict('os.environ', {'INFRAOPS_AI_LOCAL_TRUSTED_ENDPOINTS':json.dumps({endpoint:[address]})}):
@@ -177,7 +179,7 @@ class ProviderTransportSecurityTests(unittest.TestCase):
 			def do_POST(self):
 				requests.append((self.headers.get('Host'), self.path))
 				self.rfile.read(int(self.headers['Content-Length']))
-				body = json.dumps({'choices':[{'finish_reason':'stop','message':{'content':'ok'}}]}).encode()
+				body = json.dumps({'model':'local','choices':[{'finish_reason':'stop','message':{'content':'ok'}}]}).encode()
 				self.send_response(200)
 				self.send_header('Content-Length', str(len(body)))
 				self.end_headers()
@@ -292,7 +294,7 @@ class ProviderTransportSecurityTests(unittest.TestCase):
 		for choice in ({"message": message}, {"finish_reason": "length", "message": message}):
 			with self.subTest(choice=choice), self.assertRaises(ProviderTransportError):
 				_parse_chat_completion({"choices": [choice]}, "openai_compat", "test-model")
-		result = _parse_chat_completion({"choices": [{"finish_reason": "stop", "message": message}]}, "openai_compat", "test-model")
+		result = _parse_chat_completion({"model":"test-model", "choices": [{"finish_reason": "stop", "message": message}]}, "openai_compat", "test-model")
 		self.assertEqual(result.text, "diagnostic advice")
 
 

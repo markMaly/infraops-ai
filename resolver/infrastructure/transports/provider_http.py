@@ -392,7 +392,7 @@ def _transport_model_claim(data: dict[str, Any], provider: str, key: str, expect
 	if not isinstance(expected_model, str) or not expected_model:
 		raise ProviderTransportError(provider, {"kind": "invalid_provider_model_identity", "retryable": False})
 	if key not in data:
-		return ""
+		raise ProviderTransportError(provider, {"kind": "provider_model_identity_unavailable", "retryable": False})
 	model = data[key]
 	if not isinstance(model, str) or not model or len(model) > 512 or model != model.strip() or any(ord(char) < 32 or ord(char) == 127 for char in model):
 		raise ProviderTransportError(provider, {"kind": "invalid_provider_model_claim", "retryable": False})
