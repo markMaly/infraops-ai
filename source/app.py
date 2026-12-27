@@ -657,10 +657,14 @@ def settle_cost(ident,response):
     if not isinstance(response,dict): raise ValueError('invalid_cost_response')
     with closing(sqlite3.connect(DB,timeout=20)) as db,db:
         db.execute('begin immediate')
-        row=db.execute('select model,input,cached,output,state from ai_cost where id=?',(ident,)).fetchone()
+        columns={column[1] for column in db.execute('pragma table_info(ai_cost)')}
+        operation='operation_id' if 'operation_id' in columns else 'NULL'
+        dispatch='dispatch_state' if 'dispatch_state' in columns else 'NULL'
+        row=db.execute('select model,input,cached,output,state,'+operation+','+dispatch+' from ai_cost where id=?',(ident,)).fetchone()
         if not row: raise ValueError('cost_reservation_not_found')
-        model,previous_input,previous_cached,previous_output,state=row
+        model,previous_input,previous_cached,previous_output,state,operation_id,dispatch_state=row
         if state not in ('reserved','measured'): raise ValueError('invalid_cost_reservation_state')
+        if operation_id is not None and dispatch_state!='started': raise ValueError('cost_dispatch_not_started')
         if 'usage' not in response:
             if state=='measured': raise ValueError('cost_settlement_already_measured')
             return 'reconciliation_required'

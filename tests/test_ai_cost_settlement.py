@@ -99,6 +99,17 @@ class AiCostSettlementTests(unittest.TestCase):
 						settle(ident, response)
 				self.assertEqual(self.row(ident), (0, 0, 0, 0.5, 'unexpected'))
 
+	def test_partial_operation_schema_cannot_settle_keyed_reservation(self):
+		with closing(sqlite3.connect(self.database)) as db,db:
+			db.execute('ALTER TABLE ai_cost ADD COLUMN operation_id TEXT')
+		for name in self.nodes:
+			with self.subTest(runtime=name):
+				with closing(sqlite3.connect(self.database)) as db,db:
+					db.execute('INSERT INTO ai_cost (id,model,input,cached,output,usd,state,operation_id) VALUES (?,?,0,0,0,?,?,?)',(name,'model',0.5,'reserved','resolver:'+'a'*64))
+				with self.assertRaisesRegex(ValueError,'cost_dispatch_not_started'):
+					self.settle_function(name)(name,{'usage':{'input_tokens':2,'output_tokens':1}})
+				self.assertEqual(self.row(name),(0,0,0,0.5,'reserved'))
+
 	def test_competing_settlements_do_not_overwrite_winner(self):
 		for name in self.nodes:
 			with self.subTest(runtime=name):
@@ -228,7 +239,8 @@ class AiCostReservationTests(unittest.TestCase):
 				self.assertEqual(outcomes.count('AI operation already reserved; reconciliation required'), 1)
 				reservation = next(value for value in outcomes if value != 'AI operation already reserved; reconciliation required')
 				settle_env = {'sqlite3':sqlite3, 'DB':self.database, 'RATES':{'model':(1,0.1,2)}}
-				exec(compile(ast.Module(body=[self.settlements[name]],type_ignores=[]),'<settlement>','exec'),settle_env)
+				exec(compile(ast.Module(body=[self.settlements[name],self.transitions[name]],type_ignores=[]),'<settlement>','exec'),settle_env)
+				settle_env['transition_cost_dispatch'](reservation,'started')
 				self.assertEqual(settle_env['settle_cost'](reservation, {'usage':{'input_tokens':2,'output_tokens':1}}), 'measured')
 				with self.assertRaisesRegex(RuntimeError, 'AI operation already reserved'):
 					self.reserve_function(name)(payload, 'different-session', True, operation_id=key)
@@ -248,6 +260,33 @@ class AiCostReservationTests(unittest.TestCase):
 					reserve(payload, '', True, operation_id=key)
 				with closing(sqlite3.connect(self.database)) as db, db:
 					self.assertEqual(db.execute('SELECT count(*) FROM ai_cost').fetchone()[0], 1)
+					db.execute('DELETE FROM ai_cost')
+					db.execute('DELETE FROM usage')
+
+	def test_keyed_settlement_requires_started_dispatch(self):
+		usage={'usage':{'input_tokens':2,'output_tokens':1}}
+		for name in self.nodes:
+			with self.subTest(runtime=name):
+				reserve=self.reserve_function(name)
+				ident=reserve({'model':'model','max_output_tokens':100},name,True,operation_id='resolver:'+'a'*64)
+				env={'sqlite3':sqlite3,'DB':self.database,'RATES':{'model':(1,0.1,2)}}
+				exec(compile(ast.Module(body=[self.settlements[name],self.transitions[name]],type_ignores=[]),'<settlement>','exec'),env)
+				for dispatch in ('reserved','not_dispatched',None):
+					with closing(sqlite3.connect(self.database)) as db,db:
+						db.execute('UPDATE ai_cost SET dispatch_state=? WHERE id=?',(dispatch,ident))
+						original=db.execute('SELECT state,usd FROM ai_cost WHERE id=?',(ident,)).fetchone()
+					for response in (usage,{}):
+						with self.assertRaisesRegex(ValueError,'cost_dispatch_not_started'):
+							env['settle_cost'](ident,response)
+					with closing(sqlite3.connect(self.database)) as db:
+						self.assertEqual(db.execute('SELECT state,usd FROM ai_cost WHERE id=?',(ident,)).fetchone(),original)
+				with closing(sqlite3.connect(self.database)) as db,db:
+					db.execute("UPDATE ai_cost SET dispatch_state='reserved' WHERE id=?",(ident,))
+				env['transition_cost_dispatch'](ident,'started')
+				self.assertEqual(env['settle_cost'](ident,{}),'reconciliation_required')
+				self.assertEqual(env['settle_cost'](ident,usage),'measured')
+				self.assertEqual(env['settle_cost'](ident,usage),'measured')
+				with closing(sqlite3.connect(self.database)) as db,db:
 					db.execute('DELETE FROM ai_cost')
 					db.execute('DELETE FROM usage')
 

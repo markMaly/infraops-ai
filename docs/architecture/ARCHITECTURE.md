@@ -204,7 +204,9 @@ not a provider-guaranteed token or cost upper bound. The budget response reports
 carried exposure and the oldest 50 unresolved reservations, with the total count
 and truncation status; historical measured usage remains attributed to its original
 period. Keyed resolver reservations record `reserved`, `started`, or
-`not_dispatched` in the ledger before external HTTP. A started request is treated as
+`not_dispatched` in the ledger before external HTTP. Keyed settlement requires the
+persisted `started` state; missing or non-dispatch evidence cannot erase exposure.
+Legacy unkeyed settlement retains its existing behavior. A started request is treated as
 potentially billed even if the process fails before sending it. The bounded unresolved
 inventory reports the persisted dispatch state; legacy rows report null because they
 have no reliable dispatch state. Operators can POST to `/budget` with the existing
