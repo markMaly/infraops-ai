@@ -282,7 +282,9 @@ class AiCostReservationTests(unittest.TestCase):
 			with self.subTest(runtime=name):
 				reserve=self.reserve_function(name)
 				ident=reserve({'model':'model','max_output_tokens':100},name,True,operation_id='resolver:'+'a'*64)
-				env={'sqlite3':sqlite3,'DB':self.database,'time':time}
+				with closing(sqlite3.connect(self.database)) as db:
+					original_usd=db.execute('SELECT usd FROM ai_cost WHERE id=?',(ident,)).fetchone()[0]
+				env={'sqlite3':sqlite3,'DB':self.database,'time':time,'math':math}
 				exec(compile(ast.Module(body=[self.transitions[name],self.reconciliations[name]],type_ignores=[]),'<reconcile>','exec'),env)
 				barrier=threading.Barrier(2)
 				def attempt(action):
@@ -307,13 +309,34 @@ class AiCostReservationTests(unittest.TestCase):
 					with self.assertRaisesRegex(ValueError,'cost_reconciliation_conflict'):
 						env['reconcile_undispatched_cost'](ident,'changed reason')
 					with closing(sqlite3.connect(self.database)) as db:
-						self.assertEqual(db.execute('SELECT principal,decision,prior_dispatch_state,reason FROM ai_cost_reconciliation_history WHERE reservation=?',(ident,)).fetchone(),('integration_admin','release_proven_not_dispatched','reserved','verified by operator'))
+						audit=db.execute('SELECT principal,decision,prior_dispatch_state,reason,reserved_usd,model FROM ai_cost_reconciliation_history WHERE reservation=?',(ident,)).fetchone()
+						self.assertEqual(audit[:4],('integration_admin','release_proven_not_dispatched','reserved','verified by operator'))
+						self.assertEqual(audit[4],original_usd)
+						self.assertEqual(audit[5],'model')
 					with self.assertRaisesRegex(RuntimeError,'AI operation already reserved'):
 						reserve({'model':'model','max_output_tokens':100},name,True,operation_id='resolver:'+'a'*64)
 				with closing(sqlite3.connect(self.database)) as db,db:
 					db.execute('DELETE FROM ai_cost')
 					db.execute('DELETE FROM usage')
 					if db.execute("SELECT 1 FROM sqlite_master WHERE name='ai_cost_reconciliation_history'").fetchone(): db.execute('DELETE FROM ai_cost_reconciliation_history')
+
+	def test_reconciliation_migrates_existing_audit_without_fabrication(self):
+		with closing(sqlite3.connect(self.database)) as db,db:
+			db.execute('CREATE TABLE ai_cost_reconciliation_history (reservation TEXT PRIMARY KEY, operation_id TEXT NOT NULL, observed REAL NOT NULL, principal TEXT NOT NULL, decision TEXT NOT NULL, prior_dispatch_state TEXT NOT NULL, reason TEXT NOT NULL)')
+			db.execute('INSERT INTO ai_cost_reconciliation_history VALUES (?,?,?,?,?,?,?)',('old','op',1,'integration_admin','release_proven_not_dispatched','reserved','historic'))
+		for name in self.nodes:
+			with self.subTest(runtime=name):
+				ident=self.reserve_function(name)({'model':'model','max_output_tokens':100},name,True,operation_id='resolver:'+'a'*64)
+				env={'sqlite3':sqlite3,'DB':self.database,'time':time,'math':math}
+				exec(compile(ast.Module(body=[self.reconciliations[name]],type_ignores=[]),'<reconcile>','exec'),env)
+				env['reconcile_undispatched_cost'](ident,'operator reviewed')
+				with closing(sqlite3.connect(self.database)) as db,db:
+					self.assertEqual(db.execute('SELECT reserved_usd,model FROM ai_cost_reconciliation_history WHERE reservation=?',('old',)).fetchone(),(None,None))
+					amount,model=db.execute('SELECT reserved_usd,model FROM ai_cost_reconciliation_history WHERE reservation=?',(ident,)).fetchone()
+					self.assertGreater(amount,0)
+					self.assertEqual(model,'model')
+					db.execute('DELETE FROM ai_cost')
+					db.execute('DELETE FROM usage')
 
 	def test_reconciliation_audit_failure_rolls_back_release(self):
 		for name in self.nodes:
@@ -322,7 +345,7 @@ class AiCostReservationTests(unittest.TestCase):
 				with closing(sqlite3.connect(self.database)) as db,db:
 					db.execute('CREATE TABLE IF NOT EXISTS ai_cost_reconciliation_history (reservation TEXT PRIMARY KEY, operation_id TEXT NOT NULL, observed REAL NOT NULL, principal TEXT NOT NULL, decision TEXT NOT NULL, prior_dispatch_state TEXT NOT NULL, reason TEXT NOT NULL)')
 					db.execute("CREATE TRIGGER reject_cost_audit BEFORE INSERT ON ai_cost_reconciliation_history BEGIN SELECT RAISE(ABORT, 'audit failure'); END")
-				env={'sqlite3':sqlite3,'DB':self.database,'time':time}
+				env={'sqlite3':sqlite3,'DB':self.database,'time':time,'math':math}
 				exec(compile(ast.Module(body=[self.reconciliations[name]],type_ignores=[]),'<reconcile>','exec'),env)
 				with self.assertRaisesRegex(sqlite3.IntegrityError,'audit failure'):
 					env['reconcile_undispatched_cost'](ident,'operator reason')
@@ -342,7 +365,7 @@ class AiCostReservationTests(unittest.TestCase):
 				ident=reserve(payload,name,True,operation_id='resolver:'+'a'*64)
 				legacy=reserve(payload,'legacy',True)
 				started=reserve(payload,'other',True,operation_id='resolver:'+'b'*64)
-				env={'sqlite3':sqlite3,'DB':self.database,'time':time,'json':json,'os':os,'KEY':'test-key'}
+				env={'sqlite3':sqlite3,'DB':self.database,'time':time,'math':math,'json':json,'os':os,'KEY':'test-key'}
 				exec(compile(ast.Module(body=[self.transitions[name],self.reconciliations[name],self.handlers[name]],type_ignores=[]),'<handler>','exec'),env)
 				env['transition_cost_dispatch'](started,'started')
 				def request(body, token, origin='http://localhost:8090'):

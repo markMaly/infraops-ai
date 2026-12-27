@@ -206,7 +206,10 @@ and `reason` (1-500 printable characters; do not include secrets). Generated run
 also enforce their existing administrator and request-framing gates. The ledger
 atomically releases only a keyed reservation still in `reserved` or
 `not_dispatched` dispatch state, fences any competing start, and records the decision,
-reason, prior state and authenticated `integration_admin` role. The shared token does
+reason, prior state, released estimate, model and authenticated `integration_admin`
+role. Earlier audit rows lack the released estimate and model; they are not backfilled.
+The shared token does
+
 not identify an individual operator. Repeating the same decision is idempotent; a
 different reason conflicts. Started, legacy and unknown cases remain reserved; no
 operation claim is removed and no request is retried. Usage reconciliation, individual

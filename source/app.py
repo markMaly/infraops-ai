@@ -618,19 +618,24 @@ def reconcile_undispatched_cost(ident,reason):
         db.execute('begin immediate')
         columns={row[1] for row in db.execute('pragma table_info(ai_cost)')}
         if not {'operation_id','dispatch_state'} <= columns: raise ValueError('cost_dispatch_evidence_unavailable')
-        row=db.execute('select state,dispatch_state,operation_id from ai_cost where id=?',(ident,)).fetchone()
+        row=db.execute('select state,dispatch_state,operation_id,usd,model from ai_cost where id=?',(ident,)).fetchone()
         if not row: raise ValueError('cost_reservation_not_found')
-        state,dispatch,operation_id=row
-        db.execute('create table if not exists ai_cost_reconciliation_history (reservation text primary key, operation_id text not null, observed real not null, principal text not null, decision text not null, prior_dispatch_state text not null, reason text not null)')
+        state,dispatch,operation_id,reserved_usd,model=row
+        db.execute('create table if not exists ai_cost_reconciliation_history (reservation text primary key, operation_id text not null, observed real not null, principal text not null, decision text not null, prior_dispatch_state text not null, reason text not null, reserved_usd real, model text)')
+        history_columns={item[1] for item in db.execute('pragma table_info(ai_cost_reconciliation_history)')}
+        if 'reserved_usd' not in history_columns: db.execute('alter table ai_cost_reconciliation_history add column reserved_usd real')
+        if 'model' not in history_columns: db.execute('alter table ai_cost_reconciliation_history add column model text')
         if state=='released':
             previous=db.execute('select reason,decision from ai_cost_reconciliation_history where reservation=?',(ident,)).fetchone()
             if previous==(reason,'release_proven_not_dispatched'): return {'id':ident,'state':'released','replayed':True}
             raise ValueError('cost_reconciliation_conflict')
         if state!='reserved' or dispatch not in ('reserved','not_dispatched') or not operation_id:
             raise ValueError('cost_non_dispatch_not_proven')
+        if type(reserved_usd) not in (int,float) or not math.isfinite(reserved_usd) or reserved_usd<0 or not isinstance(model,str) or not model:
+            raise ValueError('invalid_cost_reservation_evidence')
         changed=db.execute("update ai_cost set state='released',dispatch_state='not_dispatched',usd=0 where id=? and state='reserved' and dispatch_state=? and operation_id=?",(ident,dispatch,operation_id)).rowcount
         if changed!=1: raise RuntimeError('cost_reconciliation_race')
-        db.execute('insert into ai_cost_reconciliation_history values (?,?,?,?,?,?,?)',(ident,operation_id,time.time(),'integration_admin','release_proven_not_dispatched',dispatch,reason))
+        db.execute('insert into ai_cost_reconciliation_history (reservation,operation_id,observed,principal,decision,prior_dispatch_state,reason,reserved_usd,model) values (?,?,?,?,?,?,?,?,?)',(ident,operation_id,time.time(),'integration_admin','release_proven_not_dispatched',dispatch,reason,reserved_usd,model))
     return {'id':ident,'state':'released','replayed':False}
 
 def settle_cost(ident,response):
