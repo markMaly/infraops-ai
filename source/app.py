@@ -561,14 +561,16 @@ def reserve_cost(payload,session,incident):
     try: estimate=((len(raw)+4096)*a+maximum*c)/1000000
     except OverflowError: raise ValueError('invalid_cost_estimate') from None
     if not math.isfinite(estimate) or estimate<=0: raise ValueError('invalid_cost_estimate')
-    now,day,month=periods(); ident=uuid.uuid4().hex; ts=time.time()
+    ident=uuid.uuid4().hex
     with closing(sqlite3.connect(DB,timeout=20)) as db,db:
         db.execute('begin immediate')
+        now,day,month=periods(); ts=time.time()
         settings=budget_settings(db)
         n=db.execute('select count(*) from usage where ts>?',(ts-86400,)).fetchone()[0]
         if n>=settings['calls']: raise RuntimeError('Daily API request budget reached')
         linked=incident or db.execute('select 1 from incidents where session=? limit 1',(session,)).fetchone() is not None
-        checks=[('daily','where ts>=?',(day,),settings['prior_today_usd']),('monthly','where ts>=?',(month,),settings['prior_month_usd'])]
+        exposure="where ts>=? or state='reserved'"
+        checks=[('daily',exposure,(day,),settings['prior_today_usd']),('monthly',exposure,(month,),settings['prior_month_usd'])]
         if linked: checks.append(('incident',"where session=? and kind='incident'",(session,),0))
         for k,w,args,baseline in checks:
             if cost_sum(db,w,args)+baseline+estimate>settings[k]+1e-12: raise RuntimeError('AI budget blocked: '+k)
@@ -605,11 +607,15 @@ def settle_cost(ident,response):
         return 'measured'
 
 def cost_overview():
-    s=budget_settings(); now,day,month=periods(); tz=LOCAL_TZ
+    from contextlib import closing
+    now,day,month=periods(); tz=LOCAL_TZ
     days=calendar.monthrange(now.year,now.month)[1]
     month_elapsed=max(0,(now.timestamp()-month)/86400)
-    with sqlite3.connect(DB) as db:
-        ledger_month=cost_sum(db,'where ts>=?',(month,)); ledger_day=cost_sum(db,'where ts>=?',(day,)); measured=cost_sum(db,"where ts>=? and state='measured'",(month,)); total=cost_sum(db)
+    with closing(sqlite3.connect(DB)) as db,db:
+        db.execute('begin')
+        s=budget_settings(db)
+        ledger_month=cost_sum(db,"where ts>=? or state='reserved'",(month,)); ledger_day=cost_sum(db,"where ts>=? or state='reserved'",(day,)); measured=cost_sum(db,"where ts>=? and state='measured'",(month,)); total=cost_sum(db)
+        carried_month=cost_sum(db,"where ts<? and state='reserved'",(month,)); carried_day=cost_sum(db,"where ts<? and state='reserved'",(day,))
         started=db.execute('select started from ai_cost_meta where id=1').fetchone()[0]
         week=cost_sum(db,'where ts>=?',(now.timestamp()-7*86400,))
         tokens=db.execute('select coalesce(sum(input),0),coalesce(sum(cached),0),coalesce(sum(output),0),count(*) from ai_cost where ts>=?',(month,)).fetchone()
@@ -623,7 +629,7 @@ def cost_overview():
     daily_rows={}
     for ts,usd,state in raw:
         key=datetime.datetime.fromtimestamp(ts,tz).strftime('%Y-%m-%d'); v=daily_rows.setdefault(key,[0.0,0.0]);v[0 if state=='measured' else 1]+=usd
-    return dict(settings=s,timezone=str(LOCAL_TZ),model=MODEL,tariff=RATES.get(MODEL),daily=d,weekly=week,monthly=m,measured=measured,reserved=max(0,ledger_month-measured),total=total,remaining=max(0,s['monthly']-m),forecast=m+rate*max(0,days-month_elapsed),calls=calls,tokens=tokens,groups=groups,recent=recent,days=daily_rows,started=started,history_note='Evidencia od V2.17; bez DPH a iných aplikácií. Rezervácie neznámej spotreby sa účtujú konzervatívne do limitu. Staršiu spotrebu zadaj ručne z OpenAI Usage.')
+    return dict(settings=s,timezone=str(LOCAL_TZ),model=MODEL,tariff=RATES.get(MODEL),daily=d,weekly=week,monthly=m,measured=measured,reserved=max(0,ledger_month-measured),carried_reservations={'daily':carried_day,'monthly':carried_month},total=total,remaining=max(0,s['monthly']-m),forecast=m+rate*max(0,days-month_elapsed),calls=calls,tokens=tokens,groups=groups,recent=recent,days=daily_rows,started=started,history_note='Evidencia od V2.17; bez DPH a iných aplikácií. Nevyriešené rezervácie sa započítavajú do limitu aj po zmene obdobia. Staršiu spotrebu zadaj ručne z OpenAI Usage.')
 
 def heal_record(ident,status,detail,attempts,delay):
     now=time.time(); detail=str(detail)[:500]

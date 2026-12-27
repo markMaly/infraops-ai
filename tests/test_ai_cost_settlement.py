@@ -1,5 +1,7 @@
 """Atomic and idempotent settlement of the existing ai_cost ledger."""
 import ast
+import calendar
+import datetime
 import json
 import math
 import sqlite3
@@ -139,9 +141,13 @@ class AiCostReservationTests(unittest.TestCase):
 		sources = {'source': (ROOT / 'source' / 'app.py').read_text(encoding='utf-8'),
 				   'generated': generate_release_agent_v238()['agent']}
 		cls.nodes = {}
+		cls.overviews = {}
+		cls.settlements = {}
 		for name, source in sources.items():
 			tree = ast.parse(source)
 			cls.nodes[name] = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'reserve_cost'][-1]
+			cls.overviews[name] = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'cost_overview'][-1]
+			cls.settlements[name] = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'settle_cost'][-1]
 
 	def setUp(self):
 		temp = tempfile.TemporaryDirectory()
@@ -152,13 +158,14 @@ class AiCostReservationTests(unittest.TestCase):
 			db.execute('CREATE TABLE usage (ts REAL)')
 			db.execute('CREATE TABLE incidents (session TEXT)')
 
-	def reserve_function(self, name, limit=1.0):
+	def reserve_function(self, name, limit=1.0, *, day=0, month=0, settings_override=None):
 		settings = {'calls': 500, 'daily': limit, 'monthly': limit, 'incident': limit, 'prior_today_usd': 0, 'prior_month_usd': 0}
+		settings.update(settings_override or {})
 		def cost_sum(db, where='', args=()):
 			return db.execute('SELECT COALESCE(SUM(usd),0) FROM ai_cost ' + where, args).fetchone()[0]
 		namespace = {'sqlite3':sqlite3, 'DB':self.database, 'RATES':{'model':(1,0.1,2)},
 					 'json':json, 'math':math, 'uuid':uuid, 'time':time,
-					 'periods':lambda: (None, 0, 0), 'budget_settings':lambda db:settings, 'cost_sum':cost_sum}
+					 'periods':lambda: (None, day, month), 'budget_settings':lambda db:settings, 'cost_sum':cost_sum}
 		exec(compile(ast.Module(body=[self.nodes[name]], type_ignores=[]), '<reservation>', 'exec'), namespace)
 		return namespace['reserve_cost']
 
@@ -195,6 +202,54 @@ class AiCostReservationTests(unittest.TestCase):
 					self.assertEqual(db.execute('SELECT COUNT(*) FROM usage').fetchone()[0], 1)
 					db.execute('DELETE FROM ai_cost')
 					db.execute('DELETE FROM usage')
+
+	def test_unresolved_reservations_remain_budgeted_across_periods(self):
+		for name in self.nodes:
+			for expected, settings in (('daily', {'daily':0.005, 'monthly':1.0}), ('monthly', {'daily':1.0, 'monthly':0.005})):
+				with self.subTest(runtime=name, limit=expected):
+					reserve = self.reserve_function(name, day=200, month=100, settings_override=settings)
+					with closing(sqlite3.connect(self.database)) as db, db:
+						db.execute('INSERT INTO ai_cost VALUES (?,?,?,?,?,?,?,?,?,?)', ('old', 1, 'other', 'chat', 'model', 0, 0, 0, 0.003, 'reserved'))
+					namespace = {'sqlite3':sqlite3, 'DB':self.database, 'RATES':{'model':(1,0.1,2)}}
+					exec(compile(ast.Module(body=[self.settlements[name]],type_ignores=[]),'<settlement>','exec'),namespace)
+					self.assertEqual(namespace['settle_cost']('old', {}), 'reconciliation_required')
+					with self.assertRaisesRegex(RuntimeError, 'AI budget blocked: '+expected):
+						reserve({'model':'model', 'max_output_tokens':100}, 'session', True)
+					with closing(sqlite3.connect(self.database)) as db:
+						self.assertEqual(db.execute('SELECT COUNT(*) FROM usage').fetchone()[0], 0)
+					self.assertEqual(namespace['settle_cost']('old', {'usage':{'input_tokens':2,'output_tokens':1}}), 'measured')
+					reserve({'model':'model', 'max_output_tokens':100}, 'session', True)
+					with closing(sqlite3.connect(self.database)) as db, db:
+						db.execute('DELETE FROM ai_cost')
+						db.execute('DELETE FROM usage')
+
+	def test_overview_discloses_carry_without_double_counting(self):
+		now = datetime.datetime(2026, 12, 15, 12, tzinfo=datetime.timezone.utc)
+		day = now.replace(hour=0).timestamp()
+		month = now.replace(day=1, hour=0).timestamp()
+		with closing(sqlite3.connect(self.database)) as db, db:
+			db.execute('CREATE TABLE ai_cost_meta (id INTEGER PRIMARY KEY, started REAL)')
+			db.execute('INSERT INTO ai_cost_meta VALUES (1,?)', (month,))
+			for ident, ts, usd, state in (('old',month-1,2.0,'reserved'), ('earlier',day-1,3.0,'reserved'),
+					('today',day+1,4.0,'reserved'), ('measured',day+2,1.0,'measured'), ('past',month-2,8.0,'measured')):
+				db.execute('INSERT INTO ai_cost VALUES (?,?,?,?,?,?,?,?,?,?)', (ident,ts,'session','chat','model',0,0,0,usd,state))
+		settings = {'monthly':20.0, 'prior_today_usd':0.0, 'prior_month_usd':0.0}
+		def cost_sum(db, where='', args=()):
+			return db.execute('SELECT COALESCE(SUM(usd),0) FROM ai_cost ' + where, args).fetchone()[0]
+		for name, node in self.overviews.items():
+			with self.subTest(runtime=name):
+				namespace = {'sqlite3':sqlite3, 'DB':self.database, 'budget_settings':lambda db:settings,
+							 'periods':lambda:(now,day,month), 'LOCAL_TZ':datetime.timezone.utc, 'datetime':datetime,
+							 'calendar':calendar, 'time':time, 'MODEL':'model', 'RATES':{}, 'cost_sum':cost_sum}
+				exec(compile(ast.Module(body=[node],type_ignores=[]),'<overview>','exec'),namespace)
+				result = namespace['cost_overview']()
+				self.assertEqual(result['daily'], 10.0)
+				self.assertEqual(result['monthly'], 10.0)
+				self.assertEqual(result['reserved'], 9.0)
+				self.assertEqual(result['measured'], 1.0)
+				self.assertEqual(result['remaining'], 10.0)
+				self.assertEqual(result['carried_reservations'], {'daily':5.0, 'monthly':2.0})
+				self.assertEqual(result['total'], 18.0)
 
 	def test_write_failure_rolls_back_and_closes_connection(self):
 		with closing(sqlite3.connect(self.database)) as db, db:

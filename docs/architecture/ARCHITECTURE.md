@@ -144,4 +144,10 @@ mode. The configured local provider must be Ollama and its explicitly configured
 slash); missing or mismatched configuration fails closed. Matching an origin does
 not prove an immutable deployment identity or bind acceptance to that deployment.
 
+The `ai_cost` ledger includes every unresolved reservation in both current daily
+and monthly budget exposure, including reservations from earlier periods. The
+budget response reports carried exposure separately; historical measured usage
+remains attributed to its original period. This does not implement dispatch
+idempotency or reconciliation: unresolved reservations still require investigation.
+
 V2.38 first wave (Hybrid AI Engine, Intelligent Discovery, Command Center, Infrastructure Assistant) is documented in `docs/architecture/v238-intelligent-infrastructure.md`.
