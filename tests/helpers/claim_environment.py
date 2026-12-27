@@ -1,11 +1,7 @@
-"""Hermetic mutation/claim env for Phase XXI unit fixtures.
+"""Hermetic environment for mutation and execution-claim tests.
 
-Earlier suite modules may pop or set ``INFRAOPS_DEPLOYMENT`` (e.g. to
-``production`` then ``pop``), leaving ambient env non-hermetic. Claim policy then
-fail-closes with ``policy:budget_exhausted`` before fence CAS runs.
-
-These helpers pin hermetic claim evidence for the test lifetime without deleting
-or weakening Phase XXI checks.
+The claim policy requires a test deployment environment; restore the caller's
+original deployment and staging settings after each test or context.
 """
 from __future__ import annotations
 

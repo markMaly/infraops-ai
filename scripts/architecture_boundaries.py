@@ -26,7 +26,6 @@ LEGACY_OPERATIONAL_MODULES = frozenset({
 # Exact existing test paths are migration debt. Remove each exception when its
 # consumers and historical references have been migrated; never add new tests.
 LEGACY_TEST_MODULES = frozenset({
-    "tests/helpers/phase21_hermetic.py",
     "tests/test_aud04_codex_generated_runtime.py",
     "tests/test_aud_001_028_remediation.py",
     "tests/test_aud_r2_02_production_image_scan.py",

@@ -14,7 +14,7 @@ import resolver.execution_admission as admission
 import resolver.production_device_adapters as adapters
 from resolver.multi_step_repair import PRODUCTION_MULTI_STEP_PLANS
 from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
-from tests.helpers.phase21_hermetic import hermetic_claim_env, install_hermetic_claim_env
+from tests.helpers.claim_environment import hermetic_claim_env, install_hermetic_claim_env
 
 
 class Phase21PostMutationFinalizeTests(unittest.TestCase):
