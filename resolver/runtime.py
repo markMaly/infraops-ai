@@ -676,7 +676,8 @@ def resolver_ai(case, stage, prompt, session, jira_references=None):
 				result=transport.openai(config, projected)
 		except ProviderTransportError as exc:
 			raise RuntimeError(str(exc)) from exc
-		settle_cost(reservation, {'usage': {'input_tokens': result.input_tokens, 'output_tokens': result.output_tokens}})
+		if result.input_tokens is not None and result.output_tokens is not None:
+			settle_cost(reservation, {'usage': {'input_tokens': result.input_tokens, 'output_tokens': result.output_tokens}})
 		if not result.text.strip():
 			raise RuntimeError('Cloud analysis incomplete')
 		return result.text

@@ -15,7 +15,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .ai_providers import ProviderResponse, classify_provider_error
+from .ai_providers import ProviderResponse, classify_provider_error, normalize_provider_usage
 
 
 @dataclass(frozen=True)
@@ -110,16 +110,17 @@ class HttpProviderTransport:
 		payload = {"model": config.model, "messages": [{"role": "user", "content": prompt}], "stream": False, "options": {"num_predict": 1000}}
 		data, _ = self._request("ollama", (config.endpoint or "http://127.0.0.1:11434").rstrip("/") + "/api/chat", payload, {}, config)
 		message = data.get("message") if isinstance(data.get("message"), dict) else {}
-		usage = {"prompt_tokens": data.get("prompt_eval_count", 0), "completion_tokens": data.get("eval_count", 0)}
-		return ProviderResponse(str(message.get("content") or ""), int(usage["prompt_tokens"]), int(usage["completion_tokens"]), str(data.get("model") or config.model), str(data.get("created_at") or ""))
+		usage = data if "prompt_eval_count" in data or "eval_count" in data else None
+		input_tokens, output_tokens = _transport_usage("ollama", usage, "prompt_eval_count", "eval_count")
+		return ProviderResponse(str(message.get("content") or ""), input_tokens, output_tokens, str(data.get("model") or config.model), str(data.get("created_at") or ""))
 
 	def anthropic(self, config: ProviderTransportConfig, prompt: str) -> ProviderResponse:
 		payload = {"model": config.model, "max_tokens": 1000, "messages": [{"role": "user", "content": prompt}]}
 		data, _ = self._request("anthropic", config.endpoint or "https://api.anthropic.com/v1/messages", payload, {"x-api-key": config.api_key, "anthropic-version": "2023-06-01"}, config)
 		content = data.get("content") if isinstance(data.get("content"), list) else []
 		text = "".join(str(item.get("text", "")) for item in content if isinstance(item, dict) and item.get("type") == "text")
-		usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-		return ProviderResponse(text, int(usage.get("input_tokens", 0)), int(usage.get("output_tokens", 0)), str(data.get("model") or config.model), str(data.get("id") or ""))
+		input_tokens, output_tokens = _transport_usage("anthropic", data.get("usage"), "input_tokens", "output_tokens", provided="usage" in data)
+		return ProviderResponse(text, input_tokens, output_tokens, str(data.get("model") or config.model), str(data.get("id") or ""))
 
 	def gemini(self, config: ProviderTransportConfig, prompt: str) -> ProviderResponse:
 		if not isinstance(config.model, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", config.model):
@@ -133,8 +134,8 @@ class HttpProviderTransport:
 		content = candidates[0].get("content", {}) if candidates and isinstance(candidates[0], dict) else {}
 		parts = content.get("parts", []) if isinstance(content, dict) else []
 		text = "".join(str(part.get("text", "")) for part in parts if isinstance(part, dict))
-		usage = data.get("usageMetadata") if isinstance(data.get("usageMetadata"), dict) else {}
-		return ProviderResponse(text, int(usage.get("promptTokenCount", 0)), int(usage.get("candidatesTokenCount", 0)), config.model, "")
+		input_tokens, output_tokens = _transport_usage("gemini", data.get("usageMetadata"), "promptTokenCount", "candidatesTokenCount", provided="usageMetadata" in data)
+		return ProviderResponse(text, input_tokens, output_tokens, config.model, "")
 
 	def discover_ollama(self, endpoint: str = "http://127.0.0.1:11434", timeout: float = 5.0) -> list[dict[str, Any]]:
 		request = urllib.request.Request(endpoint.rstrip("/") + "/api/tags", method="GET")
@@ -147,14 +148,23 @@ class HttpProviderTransport:
 		return [item for item in models if isinstance(item, dict) and item.get("name")]
 
 
+def _transport_usage(provider: str, usage: Any, input_key: str, output_key: str, *, provided: bool = False) -> tuple[int | None, int | None]:
+	try:
+		if provided and usage is None:
+			raise ValueError("provider_usage_invalid")
+		return normalize_provider_usage(usage, input_key, output_key)
+	except ValueError as exc:
+		raise ProviderTransportError(provider, {"kind": "invalid_provider_usage", "retryable": False}) from exc
+
+
 def _parse_chat_completion(data: dict[str, Any], provider: str) -> ProviderResponse:
 	choices = data.get("choices") if isinstance(data.get("choices"), list) else []
 	message = choices[0].get("message", {}) if choices and isinstance(choices[0], dict) else {}
 	text = message.get("content") if isinstance(message, dict) else None
 	if not isinstance(text, str) or not text:
 		raise ProviderTransportError(provider, {"kind": "response_text_unavailable", "retryable": False})
-	usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-	return ProviderResponse(text, int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0)), str(data.get("model") or ""), str(data.get("id") or ""))
+	input_tokens, output_tokens = _transport_usage(provider, data.get("usage"), "prompt_tokens", "completion_tokens", provided="usage" in data)
+	return ProviderResponse(text, input_tokens, output_tokens, str(data.get("model") or ""), str(data.get("id") or ""))
 
 
 def _parse_openai(data: dict[str, Any]) -> ProviderResponse:
@@ -164,5 +174,5 @@ def _parse_openai(data: dict[str, Any]) -> ProviderResponse:
 		text = "".join(str(part.get("text", "")) for item in output if isinstance(item, dict) for part in (item.get("content") or []) if isinstance(part, dict))
 	if not text:
 		raise ProviderTransportError("openai", {"kind": "response_text_unavailable", "retryable": False})
-	usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-	return ProviderResponse(text, int(usage.get("input_tokens", 0)), int(usage.get("output_tokens", 0)), str(data.get("model") or ""), str(data.get("id") or ""))
+	input_tokens, output_tokens = _transport_usage("openai", data.get("usage"), "input_tokens", "output_tokens", provided="usage" in data)
+	return ProviderResponse(text, input_tokens, output_tokens, str(data.get("model") or ""), str(data.get("id") or ""))

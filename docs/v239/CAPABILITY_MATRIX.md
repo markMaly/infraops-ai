@@ -62,6 +62,8 @@ Gemini transport uses the `x-goog-api-key` header and currently accepts only the
 
 Cloud secret-file configuration is provider-specific: `INFRAOPS_AI_CLOUD_OPENAI_SECRET_FILE`, `INFRAOPS_AI_CLOUD_ANTHROPIC_SECRET_FILE`, or `INFRAOPS_AI_CLOUD_GEMINI_SECRET_FILE`. The ambiguous legacy `INFRAOPS_AI_CLOUD_SECRET_FILE` is rejected; operators must remove it and configure the intended provider's file explicitly. Default paths remain `/run/secrets/openai`, `/run/secrets/anthropic`, and `/run/secrets/gemini`.
 
+Provider response token counts are `None` when usage is absent, rather than fabricated zeroes. A successful cloud response with unknown usage leaves its existing reservation outstanding; malformed counts fail closed. Durable reconciliation and idempotent settlement are not yet implemented and remain release blockers.
+
 ---
 
 ## Cross-cutting loops (what “functional” means)

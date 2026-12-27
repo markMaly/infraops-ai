@@ -32,21 +32,35 @@ class ProviderResponse:
     """Normalized provider result; transport code supplies the raw response."""
 
     text: str
-    input_tokens: int = 0
-    output_tokens: int = 0
+    input_tokens: int | None = None
+    output_tokens: int | None = None
     model: str = ""
     request_id: str = ""
+
+
+def normalize_provider_usage(usage: Any, input_key: str, output_key: str) -> tuple[int | None, int | None]:
+    if usage is None:
+        return None, None
+    if not isinstance(usage, dict):
+        raise ValueError("provider_usage_invalid")
+    input_tokens, output_tokens = usage.get(input_key), usage.get(output_key)
+    if (type(input_tokens) is not int or input_tokens < 0
+            or type(output_tokens) is not int or output_tokens < 0):
+        raise ValueError("provider_usage_invalid")
+    return input_tokens, output_tokens
 
 
 def normalize_provider_response(payload: dict[str, Any], *, provider: str) -> ProviderResponse:
     """Normalize documented response usage fields without inventing missing data."""
     if not isinstance(payload, dict):
         raise ValueError("provider_response_must_be_object")
-    usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
-    input_tokens = usage.get("prompt_tokens", usage.get("input_tokens", 0))
-    output_tokens = usage.get("completion_tokens", usage.get("output_tokens", 0))
-    if not isinstance(input_tokens, int) or input_tokens < 0 or not isinstance(output_tokens, int) or output_tokens < 0:
+    usage = payload.get("usage")
+    if "usage" in payload and usage is None:
         raise ValueError("provider_usage_invalid")
+    if isinstance(usage, dict) and ("prompt_tokens" in usage or "completion_tokens" in usage):
+        input_tokens, output_tokens = normalize_provider_usage(usage, "prompt_tokens", "completion_tokens")
+    else:
+        input_tokens, output_tokens = normalize_provider_usage(usage, "input_tokens", "output_tokens")
     text = payload.get("output_text") or payload.get("text")
     if not text and isinstance(payload.get("content"), list):
         text = "".join(str(item.get("text", "")) for item in payload["content"] if isinstance(item, dict))
