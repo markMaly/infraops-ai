@@ -30,13 +30,17 @@ directory is for isolated exercises, not production authorization.
   remediation waves, temporary fixes or arbitrary replacement versions.
   Established migration, protocol, compatibility and release artifact versions
   are permitted when required by their contracts. The CI architecture gate
-  checks selected remediation-style production module and package names under
-  `resolver`, including abbreviated round/finding identifiers and workaround names
-  and namespace package directories containing Python files; tests and scripts are
-  not yet covered by this naming gate. Its remaining `bootstrap/phase2_wiring.py`
-  exception is legacy debt pending
-  consumer migration, not a pattern permitted for new modules. The gate is not
-  a complete semantic naming validator.
+  checks selected remediation-style module and package names under `resolver`,
+  `source` and `scripts`, including abbreviated round/finding identifiers and
+  workaround names, and checks Python snake_case under `source` and `scripts`.
+  Tests are not yet covered by this gate. The exact exceptions are
+  `resolver/bootstrap/phase2_wiring.py`, `scripts/aud_r2_02_production_image_scan.py`,
+  `scripts/aud_r4_02_image_evidence_integrity.py`,
+  `scripts/aud_r4_08_prod_staging_accept.py`, `scripts/p2h_prod_candidate_smoke.py`,
+  `scripts/stage-watchdog.py` and `source/infraops-executor-v24.py`: these existing
+  release or operational entrypoints require consumer-aware migration or historical
+  compatibility. They are not precedents for new modules. The gate is not a complete
+  semantic naming validator.
 - Preserve transaction boundaries, atomic outbox publication, durable execution
   fencing, idempotency and recovery. Do not replace durable state with in-memory
   flags or assume a transaction can revoke an already transmitted request.

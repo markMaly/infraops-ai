@@ -61,6 +61,30 @@ class ArchitectureEnforcementTests(unittest.TestCase):
                 "prohibited_production_package_name:wave_36",
             })
 
+    def test_operational_naming_gate_checks_paths_and_exact_exceptions(self):
+        import tempfile
+        from scripts.architecture_boundaries import check_operational_module_names
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            names = ("source/r11_adapter.py", "source/wave36/pipeline.py",
+                     "scripts/aud_r4_09_scan.py", "scripts/temporary_tool.py",
+                     "scripts/BadName.py", "scripts/hotfix/service.py")
+            for name in (*names, "scripts/aud_r4_08_prod_staging_accept.py",
+                         "scripts/stage-watchdog.py", "source/infraops-executor-v24.py",
+                         "scripts/audit_retention.py", "source/runtime_v233.py"):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            self.assertEqual(set(check_operational_module_names(root)), {
+                "prohibited_operational_module_name:source/r11_adapter.py",
+                "prohibited_operational_module_name:scripts/aud_r4_09_scan.py",
+                "prohibited_operational_module_name:scripts/temporary_tool.py",
+                "prohibited_operational_module_name:scripts/BadName.py",
+                "prohibited_operational_package_name:source/wave36",
+                "prohibited_operational_package_name:scripts/hotfix",
+            })
+
     def test_migrated_phase9_paths_are_no_longer_exempt(self):
         import tempfile
         from scripts.architecture_boundaries import check_production_module_names

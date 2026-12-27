@@ -13,6 +13,15 @@ RESOLVER = ROOT / "resolver"
 LEGACY_PHASE_MODULES = frozenset({
     "bootstrap/phase2_wiring.py",
 })
+# Active historical release tooling retains these exact paths until callers migrate.
+LEGACY_OPERATIONAL_MODULES = frozenset({
+    "scripts/aud_r2_02_production_image_scan.py",
+    "scripts/aud_r4_02_image_evidence_integrity.py",
+    "scripts/aud_r4_08_prod_staging_accept.py",
+    "scripts/p2h_prod_candidate_smoke.py",
+    "scripts/stage-watchdog.py",
+    "source/infraops-executor-v24.py",
+})
 PROHIBITED_MODULE_NAME = re.compile(
     r"(?:^|_)(?:(?:phase|round|wave|audit|aud)_?r?\d+|r\d+|p\d+[a-z]?|hotfix|temporary|temp|final|fix|workaround)(?:_|$)"
     r"|(?:^|_)new$"
@@ -160,6 +169,28 @@ def check_production_module_names(resolver: Path = RESOLVER) -> list[str]:
     return errors
 
 
+def check_operational_module_names(root: Path = ROOT) -> list[str]:
+    errors = []
+    packages: set[Path] = set()
+    for directory in ("source", "scripts"):
+        base = root / directory
+        for path in sorted(base.rglob("*.py")):
+            if "__pycache__" in path.parts:
+                continue
+            relative = path.relative_to(root)
+            name = relative.as_posix()
+            packages.update(parent for parent in relative.parents if parent not in (Path('.'), Path(directory)))
+            if name not in LEGACY_OPERATIONAL_MODULES and (
+                PROHIBITED_MODULE_NAME.search(path.stem)
+                or not re.fullmatch(r"[a-z_][a-z0-9_]*", path.stem)
+            ):
+                errors.append(f"prohibited_operational_module_name:{name}")
+    for package in sorted(packages):
+        if PROHIBITED_MODULE_NAME.search(package.name) or not re.fullmatch(r"[a-z_][a-z0-9_]*", package.name):
+            errors.append(f"prohibited_operational_package_name:{package.as_posix()}")
+    return errors
+
+
 def main() -> int:
     errors: list[str] = []
     errors.extend(check_dependency_graph())
@@ -167,6 +198,7 @@ def main() -> int:
     errors.extend(check_lifecycle())
     errors.extend(check_phase_named_modules_removed())
     errors.extend(check_production_module_names())
+    errors.extend(check_operational_module_names())
     # de-dupe preserve order
     seen = set()
     uniq = []
