@@ -2,6 +2,7 @@
 """Repository-wide architecture boundary gate (Phase XXXVII)."""
 from __future__ import annotations
 
+import ast
 import re
 import sys
 from pathlib import Path
@@ -191,6 +192,35 @@ def check_operational_module_names(root: Path = ROOT) -> list[str]:
     return errors
 
 
+def check_provider_ownership(resolver: Path = RESOLVER) -> list[str]:
+    owners = {
+        "HttpProviderTransport": "infrastructure/transports/provider_http.py",
+        "ProviderTransportConfig": "infrastructure/transports/provider_http.py",
+        "ProviderTransportError": "infrastructure/transports/provider_http.py",
+        "ProviderResponse": "domain/contracts/provider_inference.py",
+        "normalize_provider_usage": "domain/contracts/provider_inference.py",
+        "classify_provider_error": "domain/contracts/provider_inference.py",
+    }
+    found = {name: [] for name in owners}
+    errors = []
+    for path in sorted(resolver.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        relative = path.relative_to(resolver).as_posix()
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except (SyntaxError, UnicodeError) as exc:
+            errors.append(f"provider_ownership_parse_error:{relative}:{exc}")
+            continue
+        for node in tree.body:
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in found:
+                found[node.name].append(relative)
+    for name, owner in owners.items():
+        if found[name] != [owner]:
+            errors.append(f"provider_ownership:{name}:expected={owner}:found={','.join(found[name])}")
+    return errors
+
+
 def main() -> int:
     errors: list[str] = []
     errors.extend(check_dependency_graph())
@@ -199,6 +229,7 @@ def main() -> int:
     errors.extend(check_phase_named_modules_removed())
     errors.extend(check_production_module_names())
     errors.extend(check_operational_module_names())
+    errors.extend(check_provider_ownership())
     # de-dupe preserve order
     seen = set()
     uniq = []

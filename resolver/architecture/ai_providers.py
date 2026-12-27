@@ -3,10 +3,8 @@
 Recommendations never bypass deterministic safety validation.
 Synthetic evidence must not be classified as production evidence.
 
-Transport note: OpenAI cloud and OpenAI-compatible local HTTP remain owned by
-`resolver.runtime.resolver_ai`. This module names provider profiles (openai,
-openai_compat, ollama, vllm, null/deterministic) and builds thin adapters so
-operators can configure hybrid routing without a parallel recommendation engine.
+This module names provider profiles and builds thin adapters; concrete HTTP
+transports live in the infrastructure boundary.
 """
 from __future__ import annotations
 
@@ -15,6 +13,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+
+from ..domain.contracts.provider_inference import ProviderResponse, classify_provider_error, normalize_provider_usage
 
 
 # Local GPU idle / WoL lifecycle default (ai_power). Not the mutation deadline.
@@ -25,29 +25,6 @@ DEFAULT_AI_ADVISORY_DEADLINE_SECONDS = 1800
 LOCAL_PROVIDER_KINDS = frozenset({"openai_compat", "ollama", "vllm", "null", "deterministic"})
 CLOUD_PROVIDER_KINDS = frozenset({"openai", "anthropic", "gemini", "null", "deterministic"})
 ALL_PROVIDER_KINDS = frozenset(LOCAL_PROVIDER_KINDS | CLOUD_PROVIDER_KINDS)
-
-
-@dataclass(frozen=True)
-class ProviderResponse:
-    """Normalized provider result; transport code supplies the raw response."""
-
-    text: str
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-    model: str = ""
-    request_id: str = ""
-
-
-def normalize_provider_usage(usage: Any, input_key: str, output_key: str) -> tuple[int | None, int | None]:
-    if usage is None:
-        return None, None
-    if not isinstance(usage, dict):
-        raise ValueError("provider_usage_invalid")
-    input_tokens, output_tokens = usage.get(input_key), usage.get(output_key)
-    if (type(input_tokens) is not int or input_tokens < 0
-            or type(output_tokens) is not int or output_tokens < 0):
-        raise ValueError("provider_usage_invalid")
-    return input_tokens, output_tokens
 
 
 def normalize_provider_response(payload: dict[str, Any], *, provider: str) -> ProviderResponse:
@@ -73,19 +50,6 @@ def normalize_provider_response(payload: dict[str, Any], *, provider: str) -> Pr
         model=str(payload.get("model") or ""),
         request_id=str(payload.get("id") or payload.get("request_id") or ""),
     )
-
-
-def classify_provider_error(status: int | None, *, retry_after: str | None = None) -> dict[str, Any]:
-    """Classify transport failures for bounded retry/fallback decisions."""
-    if status == 429:
-        return {"kind": "rate_limited", "retryable": True, "retry_after": retry_after}
-    if status is not None and status >= 500:
-        return {"kind": "provider_unavailable", "retryable": True, "retry_after": retry_after}
-    if status in (401, 403):
-        return {"kind": "provider_not_authorized", "retryable": False, "retry_after": None}
-    if status is not None and 400 <= status < 500:
-        return {"kind": "provider_request_rejected", "retryable": False, "retry_after": None}
-    return {"kind": "provider_transport_error", "retryable": True, "retry_after": retry_after}
 
 
 @dataclass(frozen=True)

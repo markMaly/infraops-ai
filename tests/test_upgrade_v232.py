@@ -58,6 +58,25 @@ class StagingTests(unittest.TestCase):
 		with self.assertRaises(ValueError):
 			UPGRADE.patch_agent(agent.replace('"version":"2.31"', '"version":"2.29"'))
 
+	def test_embedded_provider_bundle_executes_without_package_imports(self):
+		dependencies = UPGRADE.RUNTIME_DEPENDENCIES[:3]
+		with mock.patch.object(UPGRADE, 'RUNTIME_DEPENDENCIES', dependencies):
+			source = UPGRADE.embedded_runtime()
+		runtime = (ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8').expandtabs(4)
+		self.assertTrue(source.endswith(runtime))
+		bundle = source[:-len(runtime)]
+		self.assertNotIn('from ..', bundle)
+		namespace = {'__name__': __name__}
+		exec(compile(bundle, '<embedded-provider-bundle>', 'exec'), namespace)
+		opener = mock.MagicMock()
+		response = opener.open.return_value.__enter__.return_value
+		response.status = 200
+		response.read.return_value = b'{"status":"completed","output_text":"ok","model":"snapshot"}'
+		transport = namespace['HttpProviderTransport'](opener=opener)
+		result = transport.openai(namespace['ProviderTransportConfig']('model', api_key='key'), 'prompt')
+		self.assertEqual((result.text, result.model), ('ok', 'snapshot'))
+		self.assertIsInstance(result, namespace['ProviderResponse'])
+
 	def test_embedded_dependencies_reject_unsupported_relative_imports(self):
 		with tempfile.TemporaryDirectory() as folder:
 			root = Path(folder)

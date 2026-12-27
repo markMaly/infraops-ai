@@ -3,6 +3,8 @@ from pathlib import Path
 import ast
 import builtins
 import json
+import subprocess
+import sys
 import threading
 import traceback
 import unittest
@@ -18,8 +20,8 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		generator235 = (ROOT / "upgrades" / "upgrade-infraops-v235.py").read_text(encoding="utf-8")
 		generator238 = (ROOT / "upgrades" / "upgrade-infraops-v238.py").read_text(encoding="utf-8")
 		runtime = (ROOT / "resolver" / "runtime.py").read_text(encoding="utf-8")
-		self.assertIn('"architecture/provider_transports"', generator235)
-		self.assertIn('"architecture/provider_transports"', generator238)
+		self.assertIn('"infrastructure/transports/provider_http"', generator235)
+		self.assertIn('"infrastructure/transports/provider_http"', generator238)
 		self.assertIn("globals().get('HttpProviderTransport')", runtime)
 		self.assertNotIn("from resolver.architecture import HttpProviderTransport", runtime)
 		tree = ast.parse(runtime)
@@ -30,12 +32,29 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 
 	def test_runtime_and_transport_parse(self):
 		ast.parse((ROOT / "resolver" / "runtime.py").read_text(encoding="utf-8"))
-		ast.parse((ROOT / "resolver" / "architecture" / "provider_transports.py").read_text(encoding="utf-8"))
+		ast.parse((ROOT / "resolver" / "infrastructure" / "transports" / "provider_http.py").read_text(encoding="utf-8"))
+
+	def test_package_import_orders_share_canonical_transport(self):
+		for first in ('resolver.infrastructure.transports.provider_http', 'resolver.architecture'):
+			code = (
+				'import importlib; importlib.import_module(' + repr(first) + '); '
+				'from resolver.infrastructure.transports.provider_http import HttpProviderTransport as canonical; '
+				'from resolver.architecture.provider_transports import HttpProviderTransport as facade; '
+				'from resolver.architecture import HttpProviderTransport as exported; '
+				'assert canonical is facade is exported; '
+				'assert canonical.__module__ == "resolver.infrastructure.transports.provider_http"'
+			)
+			with self.subTest(first=first):
+				result = subprocess.run([sys.executable, '-c', code], cwd=ROOT, capture_output=True, text=True)
+				self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 	def test_release_agent_with_provider_modules_compiles(self):
 		from scripts.release_agent_artifact import generate_release_agent_v238
 
 		artifact = generate_release_agent_v238()
+		repeated = generate_release_agent_v238()
+		self.assertTrue(artifact['agent'] == repeated['agent'])
+		self.assertTrue(artifact['executor'] == repeated['executor'])
 		compile(artifact["agent"], "app.py", "exec", dont_inherit=True)
 		self.assertIn(b"class HttpProviderTransport", artifact["agent"])
 		self.assertIn(b"def resolve_provider_config", artifact["agent"])
@@ -50,7 +69,7 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		exec(compile(ast.Module(body=[registry_requests[-1]], type_ignores=[]), '<registry>', 'exec'), namespace)
 		with self.assertRaisesRegex(ValueError, 'provider_discovery_requires_server_side_observation'):
 			namespace['model_registry_request']('unused', {'action': 'discover', 'providers': []})
-		from resolver.architecture import provider_transports
+		from resolver.infrastructure.transports import provider_http as provider_transports
 		classes = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'HttpProviderTransport']
 		self.assertTrue(classes)
 		transport_globals = dict(vars(provider_transports))

@@ -7,8 +7,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_DEPENDENCIES = (
+	('domain', 'contracts', 'provider_inference.py'),
 	('architecture', 'ai_providers.py'),
-	('architecture', 'provider_transports.py'),
+	('infrastructure', 'transports', 'provider_http.py'),
 	('local_ai_benchmark.py',),
 	('continuous_learning.py',),
 	('model_registry.py',),

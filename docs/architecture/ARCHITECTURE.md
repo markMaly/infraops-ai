@@ -24,6 +24,11 @@ directory is for isolated exercises, not production authorization.
   and bootstrap constructs and connects concrete dependencies.
 - Reuse the established registry, routing, budget ledger, event bus and durable
   execution contracts. Do not introduce parallel authoritative components.
+- Provider HTTP is implemented in `resolver/infrastructure/transports/provider_http.py`;
+  its shared response and failure contracts live in `resolver/domain/contracts/provider_inference.py`.
+  `resolver/architecture/provider_transports.py` is an explicit compatibility
+  facade, removable only after supported external consumers migrate. Generated
+  runtimes embed the contract before the concrete transport.
 - Name Python modules and packages with `snake_case`, classes with `PascalCase`,
   functions and methods with `snake_case`, and constants with `UPPER_SNAKE_CASE`.
   Production names describe responsibilities, not audit rounds, findings,

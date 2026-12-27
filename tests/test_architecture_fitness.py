@@ -112,6 +112,28 @@ class ArchitectureEnforcementTests(unittest.TestCase):
             self.assertEqual(assert_import_boundaries(["sqlite3"], module=module),
                              [f"{module}:forbidden_import:sqlite3"])
 
+    def test_provider_ownership_gate_rejects_misplacement_and_duplicates(self):
+        import tempfile
+        from scripts.architecture_boundaries import check_provider_ownership
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            domain = root / "domain" / "contracts" / "provider_inference.py"
+            transport = root / "infrastructure" / "transports" / "provider_http.py"
+            domain.parent.mkdir(parents=True)
+            transport.parent.mkdir(parents=True)
+            domain.write_text("class ProviderResponse: pass\ndef normalize_provider_usage(): pass\ndef classify_provider_error(): pass\n", encoding="utf-8")
+            transport.write_text("class HttpProviderTransport: pass\nclass ProviderTransportConfig: pass\nclass ProviderTransportError: pass\n", encoding="utf-8")
+            self.assertEqual(check_provider_ownership(root), [])
+            misplaced = root / "provider_copy.py"
+            misplaced.write_text("class HttpProviderTransport: pass\n", encoding="utf-8")
+            errors = check_provider_ownership(root)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("provider_ownership:HttpProviderTransport:", errors[0])
+            self.assertIn("provider_copy.py", errors[0])
+            transport.unlink()
+            self.assertTrue(any("ProviderTransportConfig" in item for item in check_provider_ownership(root)))
+
     def test_domain_catalog_has_no_infra_imports(self):
         forbidden = {"sqlite3", "flask", "requests", "httpx", "paramiko", "docker"}
         for rel in (
