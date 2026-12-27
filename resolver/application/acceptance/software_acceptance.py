@@ -8,6 +8,7 @@ performing NUC/physical writes.
 """
 from __future__ import annotations
 
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -109,7 +110,7 @@ class MutationJournal:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute(
                 """CREATE TABLE IF NOT EXISTS mutation_journal(
                     dispatch TEXT PRIMARY KEY,
@@ -123,7 +124,7 @@ class MutationJournal:
 
     def begin(self, dispatch: str) -> dict:
         now = time.time()
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             row = db.execute(
                 "SELECT state, outcome FROM mutation_journal WHERE dispatch=?",
                 (dispatch,),
@@ -146,7 +147,7 @@ class MutationJournal:
         return {"allowed": True, "reason": "ok"}
 
     def complete(self, dispatch: str, outcome: str) -> None:
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute(
                 "UPDATE mutation_journal SET state='completed', outcome=?, observed=? WHERE dispatch=?",
                 (outcome, time.time(), dispatch),
@@ -154,7 +155,7 @@ class MutationJournal:
             db.commit()
 
     def count(self) -> int:
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             row = db.execute(
                 "SELECT COUNT(*) FROM mutation_journal WHERE state='completed'"
             ).fetchone()
@@ -199,6 +200,17 @@ class IsolatedExternalApp:
                 self.wfile.write(body)
 
             def do_POST(self):
+                length = self.headers.get("Content-Length", "0")
+                if not length.isascii() or not length.isdecimal() or len(length) > 5:
+                    self.send_error(400, "invalid content length")
+                    return
+                size = int(length)
+                if size > 65536:
+                    self.send_error(413, "request body too large")
+                    return
+                if len(self.rfile.read(size)) != size:
+                    self.send_error(400, "incomplete request body")
+                    return
                 if self.path == "/recover":
                     with parent._lock:
                         parent.mutation_count += 1
@@ -493,7 +505,7 @@ def incident_memory_reuse_decision(
     """Reuse a prior successful resolution for the same fingerprint (no extra mutation)."""
     assert_production_registries_empty()
     path = Path(database)
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute(
             """CREATE TABLE IF NOT EXISTS resolver_memory(
                 id TEXT PRIMARY KEY,
@@ -547,7 +559,7 @@ def record_incident_memory(
     evidence: dict,
 ) -> dict:
     assert_production_registries_empty()
-    with sqlite3.connect(database) as db:
+    with closing(sqlite3.connect(database)) as db, db:
         db.execute(
             """CREATE TABLE IF NOT EXISTS resolver_memory(
                 id TEXT PRIMARY KEY,

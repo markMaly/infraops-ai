@@ -1,6 +1,7 @@
 """Phase XXIII: remaining software acceptance (hermetic; PRODUCTION_* empty)."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -185,7 +186,7 @@ class Phase23AcceptanceTests(unittest.TestCase):
         enroll_db.touch()
         os.chmod(enroll_db, 0o600)
         fence_db = self.base / "fence.sqlite"
-        with sqlite3.connect(fence_db) as db:
+        with closing(sqlite3.connect(fence_db)) as db, db:
             db.execute(
                 """CREATE TABLE platform_fences (
                     token INTEGER PRIMARY KEY, dispatch TEXT, target TEXT, owner TEXT, scope TEXT,
@@ -281,7 +282,7 @@ class Phase23AcceptanceTests(unittest.TestCase):
         db = self.base / "ready.sqlite"
         db.touch()
         os.chmod(db, 0o600)
-        with sqlite3.connect(db) as conn:
+        with closing(sqlite3.connect(db)) as conn, conn:
             conn.executescript(
                 """
                 CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY, data TEXT);

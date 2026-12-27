@@ -1,6 +1,7 @@
 """Phase XXIII: coverage for acceptance + DNS transport + readiness extensions."""
 from __future__ import annotations
 
+from contextlib import closing
 import os
 import tempfile
 import unittest
@@ -26,6 +27,34 @@ class Phase23CoverageTests(unittest.TestCase):
                 transport="sctp",
                 port=53,
             )
+
+    def test_acceptance_database_connections_close_on_all_paths(self):
+        import sqlite3
+
+        real_connect = sqlite3.connect
+        connections = []
+
+        def tracked_connect(*args, **kwargs):
+            connection = real_connect(*args, **kwargs)
+            connections.append(connection)
+            return connection
+
+        with tempfile.TemporaryDirectory() as folder:
+            with patch("resolver.application.acceptance.software_acceptance.sqlite3.connect", side_effect=tracked_connect):
+                journal = p23.MutationJournal(Path(folder) / "journal.sqlite")
+                self.assertTrue(journal.begin("dispatch")["allowed"])
+                self.assertFalse(journal.begin("dispatch")["allowed"])
+                journal.complete("dispatch", "applied")
+                self.assertEqual(journal.count(), 1)
+                database = Path(folder) / "memory.sqlite"
+                self.assertFalse(p23.incident_memory_reuse_decision(database=database, fingerprint="fp", preferred_runbook="a")["reuse"])
+                p23.record_incident_memory(database=database, memory_id="m", incident="i", fingerprint="fp", runbook="a", evidence={})
+                self.assertFalse(p23.incident_memory_reuse_decision(database=database, fingerprint="fp", preferred_runbook="b")["reuse"])
+                self.assertTrue(p23.incident_memory_reuse_decision(database=database, fingerprint="fp", preferred_runbook="a")["reuse"])
+            self.assertEqual(len(connections), 9)
+            for connection in connections:
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    connection.execute("SELECT 1")
 
     def test_isolated_dns_binds_tcp_and_udp_same_port(self):
         import socket
@@ -184,6 +213,21 @@ class Phase23CoverageTests(unittest.TestCase):
             with self.assertRaises(Exception):
                 request.urlopen(app.base_url + "/nope", timeout=2)
 
+    def test_app_post_body_and_invalid_length(self):
+        from http.client import HTTPConnection
+
+        with p23.IsolatedExternalApp() as app:
+            self.assertTrue(app.recover()["recovered"])
+            self.assertTrue(app.rollback()["rolled_back"])
+            self.assertEqual((app.mutation_count, app.rollback_count), (1, 1))
+            connection = HTTPConnection(app.host, app.port, timeout=2)
+            self.addCleanup(connection.close)
+            connection.request("POST", "/recover", headers={"Content-Length": "invalid"})
+            with closing(connection.getresponse()) as response:
+                self.assertEqual(response.status, 400)
+                response.read()
+            self.assertEqual(app.mutation_count, 1)
+
     def test_memory_runbook_mismatch(self):
         with tempfile.TemporaryDirectory() as folder:
             db = Path(folder) / "m.sqlite"
@@ -211,7 +255,7 @@ class Phase23CoverageTests(unittest.TestCase):
             enroll.touch()
             os.chmod(enroll, 0o600)
             fence = base / "f.sqlite"
-            with sqlite3.connect(fence) as db:
+            with closing(sqlite3.connect(fence)) as db, db:
                 db.execute(
                     """CREATE TABLE platform_fences (
                         token INTEGER PRIMARY KEY, dispatch TEXT, target TEXT, owner TEXT,
