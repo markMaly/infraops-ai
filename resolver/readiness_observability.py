@@ -320,7 +320,8 @@ def build_ready_snapshot(
         "emergency_stop": bool(stop_active),
         "openai_secret_present": openai_secret_present,
         "openai_secret_path": "/run/secrets/openai",
-        "cloud_only_ai_ready": ai_mode == "cloud_only" and openai_secret_present is True,
+        "cloud_only_ai_ready": False,
+        "ai_inference_blocker": "deployment_bound_model_acceptance_unavailable",
     }
 
     # Fibaro RO metrics (never enable actuators).

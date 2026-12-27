@@ -141,13 +141,17 @@ returns. Refresh replaces that provider's earlier model observations atomically;
 a duplicate provider or an observation no newer than the stored one fails. A
 transactional append-only history records provider-scoped model-name claims from
 new observations; it does not backfill old snapshots or verify artifact identity.
-A provider omitted from the result is not automatically removed. Both model
-selection checks require a fresh provider observation and matching fresh model
-observation, including when provider filters are omitted. Selection fails closed
-when more than one provider ID matches the supplied filters; the current provider
-argument still denotes kind, not a deployment ID. Discovery is not independent
-proof of an artifact digest or provider deployment identity; trusted verification
-and provider-bound acceptance remain release blockers.
+Discovery no longer writes or deletes the legacy model provider evidence table;
+existing rows and model-wide acceptance remain available for audit but are not
+trusted for inference. A provider omitted from the result is not automatically
+removed. All registry-based AI inference selection currently fails closed, for
+both local and cloud models, including previously accepted models. Operator model
+promotion does not authorize inference. Re-enabling requires a trusted immutable
+deployment identity, verified artifact or cloud identity evidence, and benchmark
+acceptance bound to that deployment; name, kind and endpoint alone are insufficient.
+Readiness reports `deployment_bound_model_acceptance_unavailable` and does not
+claim cloud-only AI is ready merely because a credential exists. The current
+provider argument still denotes kind, not a deployment ID.
 Operator model promotion and rollback requests require a server-side Ollama
 identity lookup against `INFRAOPS_OLLAMA_IDENTITY_ORIGIN`, regardless of managed
 mode. The configured local provider must be Ollama and its explicitly configured

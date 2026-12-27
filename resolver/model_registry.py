@@ -89,11 +89,8 @@ def discover_providers(database, discovery: ProviderDiscoveryPort, *, now=None):
             if previous is not None and observed <= previous[0]:
                 raise ValueError("provider_observation_not_newer")
             db.execute("INSERT INTO ai_provider_registry(provider,kind,backend,endpoint,state,capabilities_json,observed,metadata_json) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(provider) DO UPDATE SET kind=excluded.kind,backend=excluded.backend,endpoint=excluded.endpoint,state='active',capabilities_json=excluded.capabilities_json,observed=excluded.observed,metadata_json=excluded.metadata_json",(provider,kind,backend,endpoint,"active",json.dumps(capabilities),observed,json.dumps(metadata,sort_keys=True)))
-            db.execute("DELETE FROM ai_model_provider_evidence WHERE provider=?", (provider,))
             models = metadata.get("models", ())
             claimed_models = sorted({model for model in models if valid_model_name(model)}) if isinstance(models, (list, tuple)) else []
-            for model in claimed_models:
-                db.execute("INSERT OR REPLACE INTO ai_model_provider_evidence(model,artifact_sha256,provider,provider_kind,endpoint,discovered) SELECT model,artifact_sha256,?,?,?,? FROM ai_model_registry WHERE model=?",(provider,kind,endpoint,observed,model))
             db.execute("INSERT INTO ai_provider_observation_history(provider,kind,backend,endpoint,observed,claimed_models_json) VALUES (?,?,?,?,?,?)",(provider,kind,backend,endpoint,observed,json.dumps(claimed_models)))
     return {"providers": len(normalized), "observed": observed, "authority": "none"}
 
@@ -151,30 +148,12 @@ def select_model_for_capability(database, capability, *, backend=None, provider=
 
 
 def _model_registry_eligible(db, model, *, capability, backend, provider, endpoint, observed, max_age):
-    if not valid_model_name(model) or (capability is not None and capability not in MODEL_CAPABILITIES) or (backend is not None and backend not in ("local", "cloud")):
-        return False
-    model_registry_schema(db)
-    query = """SELECT DISTINCT p.provider
-        FROM ai_model_registry AS r
-        JOIN ai_model_acceptance AS a ON a.model=r.model AND a.artifact_sha256=r.artifact_sha256
-        JOIN ai_model_capabilities AS c ON c.model=r.model
-        JOIN ai_provider_registry AS p
-        JOIN ai_model_provider_evidence AS e ON e.model=r.model AND e.artifact_sha256=r.artifact_sha256 AND e.provider=p.provider AND e.provider_kind=p.kind AND e.endpoint=p.endpoint
-        WHERE r.model=? AND r.state IN ('validated','active') AND p.state='active'
-          AND a.accepted BETWEEN r.registered AND ? AND a.accepted>=?
-          AND p.observed BETWEEN ? AND ? AND e.discovered BETWEEN ? AND ?"""
-    oldest = observed - max_age
-    args = [model, observed, oldest, oldest, observed, oldest, observed]
-    for value, clause in ((capability, " AND c.capability=?"), (backend, " AND p.backend=?"),
-                          (provider, " AND p.kind=?"), (endpoint, " AND p.endpoint=?")):
-        if value is not None:
-            query += clause
-            args.append(value)
-    return len(db.execute(query + ' LIMIT 2', args).fetchall()) == 1
+    # Legacy discovery and model-wide benchmarks do not prove a deployment identity.
+    return False
 
 
 def eligible_model_for_inference(database, model, capability, backend, *, provider=None, endpoint=None, now=None):
-    """Return a model only when acceptance and exact provider evidence are fresh."""
+    """Fail closed until deployment-bound acceptance can be independently verified."""
     if capability not in MODEL_CAPABILITIES or backend not in ("local", "cloud"):
         return None
     observed = time.time() if now is None else float(now)
@@ -336,7 +315,7 @@ def model_registry_request(database,body):
 
 
 def model_registry_selection_allowed(db,model,*,capability=None,backend=None,provider=None,endpoint=None,now=None,max_age=7*86400):
-    """Allow inference only for fresh evidence bound to one provider authority."""
+    """Fail closed until evidence and acceptance are bound to a verified deployment."""
     observed=time.time() if now is None else float(now)
     return _model_registry_eligible(db,model,capability=capability,backend=backend,provider=provider,
                                     endpoint=endpoint,observed=observed,max_age=max_age)

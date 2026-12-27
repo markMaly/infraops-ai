@@ -74,6 +74,27 @@ class Phase21ReadinessMetricsTests(unittest.TestCase):
         self.assertEqual(set(labels.split('{', 1)[1].split(',')), {'backend="local"', 'provider="local"'})
         self.assertEqual(value, '1')
 
+    def test_cloud_only_not_ready_without_deployment_bound_acceptance(self):
+        from unittest.mock import patch
+
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute('UPDATE resolver_settings SET data=? WHERE id=1', (json.dumps({'ai_mode':'cloud_only'}),))
+        real_is_file = Path.is_file
+        real_stat = Path.stat
+        def is_file(path):
+            return True if str(path).replace('\\', '/') == '/run/secrets/openai' else real_is_file(path)
+        def stat(path, *args, **kwargs):
+            if str(path).replace('\\', '/') == '/run/secrets/openai':
+                from types import SimpleNamespace
+                return SimpleNamespace(st_size=1)
+            return real_stat(path, *args, **kwargs)
+        with patch.object(Path, 'is_file', is_file), patch.object(Path, 'stat', stat):
+            snap = build_ready_snapshot(database=self.db, stop_active=False, trusted_database=True)
+        self.assertTrue(snap['effective_runtime']['openai_secret_present'])
+        self.assertFalse(snap['effective_runtime']['cloud_only_ai_ready'])
+        self.assertEqual(snap['effective_runtime']['ai_inference_blocker'], 'deployment_bound_model_acceptance_unavailable')
+        self.assertFalse(snap['safety']['CLOUD_ONLY_AI_READY'])
+
     def test_verifying_and_jira_backlog_surface(self):
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(

@@ -192,7 +192,8 @@ class ModelRegistryTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("INSERT INTO ai_model_acceptance VALUES ('diagnoser',?,?,?)",(self.digest,"b"*64,time.time()))
         selected=select_model_for_capability(self.db,"diagnosis",backend="local")
-        self.assertEqual(selected["model"],"diagnoser")
+        self.assertIsNone(selected["model"])
+        self.assertEqual(selected["fallback"],"deterministic")
         self.assertEqual(select_model_for_capability(self.db,"diagnosis",backend="cloud")["fallback"],"deterministic")
         self.assertEqual(local_model_registry_snapshot(self.db)["feature"],"JI-12.1")
 
@@ -295,9 +296,69 @@ class ModelRegistryTests(unittest.TestCase):
             model_registry_request(self.db,{"action":"discover","providers":[malicious]})
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT endpoint FROM ai_provider_registry WHERE provider='local'").fetchone()[0],"https://ai.example")
-            self.assertEqual(db.execute("SELECT endpoint FROM ai_model_provider_evidence").fetchone()[0],"https://ai.example")
+            self.assertEqual(db.execute("SELECT count(*) FROM ai_model_provider_evidence").fetchone()[0],0)
+            self.assertEqual(json.loads(db.execute("SELECT claimed_models_json FROM ai_provider_observation_history").fetchone()[0]), ['candidate'])
 
-    def test_discovery_replaces_evidence_and_rejects_stale_or_conflicting_snapshots(self):
+    def test_legacy_evidence_survives_discovery_but_never_authorizes_inference(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree = ast.parse(generate_release_agent_v238()['agent'])
+        names = ('discover_providers', '_model_registry_eligible', 'eligible_model_for_inference', 'model_registry_selection_allowed')
+        nodes = [[node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name][-1] for name in names]
+        namespace = dict(vars(model_registry))
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), '<generated-registry>', 'exec'), namespace)
+        for runtime, discover, check in (('package', discover_providers, eligible_model_for_inference),
+                                         ('generated', namespace['discover_providers'], namespace['eligible_model_for_inference'])):
+            with self.subTest(runtime=runtime):
+                model, provider = 'model-' + runtime, 'provider-' + runtime
+                register_local_model(self.db, model, self.digest, capabilities=['diagnosis'])
+                now = time.time()
+                transition_model(self.db, model, 'validated', now=now)
+                legacy = (model, self.digest, provider, 'ollama', 'https://old.example', now)
+                with closing(sqlite3.connect(self.db)) as db, db:
+                    db.execute('INSERT INTO ai_model_acceptance VALUES (?,?,?,?)', (model, self.digest, 'b'*64, now))
+                    db.execute('INSERT INTO ai_model_provider_evidence VALUES (?,?,?,?,?,?)', legacy)
+                rows = [{'provider':provider, 'kind':'ollama', 'backend':'local', 'endpoint':'https://new.example',
+                         'capabilities':['diagnosis'], 'metadata':{'models':[model], 'artifact_sha256':self.digest}},
+                        {'provider':provider+'-other', 'kind':'ollama', 'backend':'local', 'endpoint':'https://old.example',
+                         'capabilities':['diagnosis'], 'metadata':{'models':[model], 'artifact_sha256':'c'*64}}]
+                discover(self.db, Mock(discover=Mock(return_value=rows)), now=now+1)
+                for endpoint in ('https://old.example', 'https://new.example'):
+                    self.assertIsNone(check(self.db, model, 'diagnosis', 'local', provider='ollama', endpoint=endpoint, now=now+2))
+                    self.assertIsNone(eligible_replacement_for_inference(self.db, 'diagnosis', 'local', provider='ollama', endpoint=endpoint, now=now+2))
+                with closing(sqlite3.connect(self.db)) as db:
+                    self.assertEqual(db.execute('SELECT * FROM ai_model_provider_evidence WHERE model=?', (model,)).fetchall(), [legacy])
+                    self.assertEqual(db.execute('SELECT artifact_sha256 FROM ai_model_acceptance WHERE model=?', (model,)).fetchone()[0], self.digest)
+                    self.assertEqual(db.execute('SELECT COUNT(*) FROM ai_provider_observation_history WHERE provider IN (?,?)', (provider,provider+'-other')).fetchone()[0], 2)
+
+    def test_providerless_legacy_schema_migrates_without_authorizing_or_losing_rows(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree = ast.parse(generate_release_agent_v238()['agent'])
+        nodes = [[node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name][-1]
+                 for name in ('model_registry_schema', 'discover_providers', '_model_registry_eligible', 'eligible_model_for_inference')]
+        namespace = dict(vars(model_registry))
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), '<generated-registry>', 'exec'), namespace)
+        for runtime, discover, check in (('package', discover_providers, eligible_model_for_inference),
+                                         ('generated', namespace['discover_providers'], namespace['eligible_model_for_inference'])):
+            with self.subTest(runtime=runtime), tempfile.TemporaryDirectory() as folder:
+                database = Path(folder) / 'legacy.sqlite'
+                with closing(sqlite3.connect(database)) as db, db:
+                    db.execute('CREATE TABLE ai_model_provider_evidence (model TEXT, artifact_sha256 TEXT, discovered REAL)')
+                    db.execute('INSERT INTO ai_model_provider_evidence VALUES (?,?,?)', ('model',self.digest,1.0))
+                row = {'provider':'local', 'kind':'ollama', 'backend':'local', 'endpoint':'https://ai.example',
+                       'capabilities':['diagnosis'], 'metadata':{'models':['model']}}
+                discover(database, Mock(discover=Mock(return_value=[row])), now=2.0)
+                discover(database, Mock(discover=Mock(return_value=[row])), now=3.0)
+                self.assertIsNone(check(database, 'model', 'diagnosis', 'local', provider='ollama', endpoint='https://ai.example', now=3.0))
+                with closing(sqlite3.connect(database)) as db:
+                    self.assertEqual(db.execute('SELECT * FROM ai_model_provider_evidence_ambiguous').fetchall(), [('model',self.digest,1.0)])
+                    self.assertEqual(db.execute('SELECT count(*) FROM ai_model_provider_evidence').fetchone()[0], 0)
+                    self.assertEqual(db.execute('SELECT count(*) FROM ai_provider_observation_history').fetchone()[0], 2)
+
+    def test_discovery_replaces_claims_and_rejects_stale_or_conflicting_snapshots(self):
         from resolver import model_registry
         from scripts.release_agent_artifact import generate_release_agent_v238
 
@@ -319,7 +380,7 @@ class ModelRegistryTests(unittest.TestCase):
                 reader.discover.return_value = [row]
                 discover(self.db, reader, now=now)
                 check = lambda: eligible_model_for_inference(self.db, model, 'diagnosis', 'local', provider='ollama', endpoint='https://ai.example', now=now+3)
-                self.assertEqual(check(), model)
+                self.assertIsNone(check())
                 reader.discover.return_value = [{**row, 'metadata':{'models':[]}}]
                 discover(self.db, reader, now=now+2)
                 self.assertIsNone(check())
@@ -432,6 +493,7 @@ class ModelRegistryTests(unittest.TestCase):
         transition_model(self.db,"candidate","validated",now=now)
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("INSERT INTO ai_model_acceptance VALUES (?,?,?,?)",("candidate",self.digest,"b"*64,now))
+            db.execute("INSERT INTO ai_model_provider_evidence VALUES (?,?,?,?,?,?)", ('candidate',self.digest,'local','ollama','https://ai.example',now))
         def check(fn):
             return fn(self.db,"candidate","diagnosis","local",provider="ollama",endpoint="https://ai.example",now=now)
         def selection_allowed(fn, **kwargs):
@@ -439,10 +501,10 @@ class ModelRegistryTests(unittest.TestCase):
                 return fn(db,"candidate",now=now,**kwargs)
         selectors=(model_registry.model_registry_selection_allowed,namespace["model_registry_selection_allowed"])
         for fn in (eligible_model_for_inference,generated_check):
-            self.assertEqual(check(fn),"candidate")
+            self.assertIsNone(check(fn))
         for fn in selectors:
-            self.assertTrue(selection_allowed(fn,capability="diagnosis",backend="local",provider="ollama",endpoint="https://ai.example"))
-            self.assertTrue(selection_allowed(fn))
+            self.assertFalse(selection_allowed(fn,capability="diagnosis",backend="local",provider="ollama",endpoint="https://ai.example"))
+            self.assertFalse(selection_allowed(fn))
             self.assertFalse(selection_allowed(fn,backend="cloud"))
             self.assertFalse(selection_allowed(fn,provider="vllm"))
             self.assertFalse(selection_allowed(fn,endpoint="https://other.example"))
@@ -486,9 +548,9 @@ class ModelRegistryTests(unittest.TestCase):
         discover_providers(self.db, reader, now=now)
         checks = (eligible_model_for_inference, namespace['eligible_model_for_inference'])
         for check in checks:
-            self.assertEqual(check(self.db, 'model', 'diagnosis', 'local', provider='ollama', endpoint='https://ai.example', now=now+3), 'model')
+            self.assertIsNone(check(self.db, 'model', 'diagnosis', 'local', provider='ollama', endpoint='https://ai.example', now=now+3))
         with closing(sqlite3.connect(self.db)) as db:
-            self.assertTrue(model_registry.model_registry_selection_allowed(db, 'model', now=now+3))
+            self.assertFalse(model_registry.model_registry_selection_allowed(db, 'model', now=now+3))
         reader.discover.return_value = [{**row, 'provider':'second'}]
         discover_providers(self.db, reader, now=now+1)
         for check in checks:
@@ -500,7 +562,7 @@ class ModelRegistryTests(unittest.TestCase):
         reader.discover.return_value = [{**row, 'provider':'second', 'endpoint':'https://other.example'}]
         discover_providers(self.db, reader, now=now+2)
         for check in checks:
-            self.assertEqual(check(self.db, 'model', 'diagnosis', 'local', provider='ollama', endpoint='https://ai.example', now=now+3), 'model')
+            self.assertIsNone(check(self.db, 'model', 'diagnosis', 'local', provider='ollama', endpoint='https://ai.example', now=now+3))
             self.assertIsNone(check(self.db, 'model', 'diagnosis', 'local', provider='ollama', now=now+3))
 
     def test_inference_eligibility_rejects_retired_stale_missing_acceptance_and_invalid_digest(self):
@@ -514,7 +576,7 @@ class ModelRegistryTests(unittest.TestCase):
         self.assertIsNone(eligible_model_for_inference(self.db,"replacement","diagnosis","local",now=now))
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("INSERT INTO ai_model_acceptance VALUES ('replacement',?,?,?)",(self.digest,"b"*64,now))
-        self.assertEqual(eligible_model_for_inference(self.db,"replacement","diagnosis","local",now=now),"replacement")
+        self.assertIsNone(eligible_model_for_inference(self.db,"replacement","diagnosis","local",now=now))
         self.assertIsNone(eligible_model_for_inference(self.db,"replacement","diagnosis","local",provider="vllm",now=now))
         self.assertIsNone(eligible_model_for_inference(self.db,"replacement","diagnosis","local",endpoint="https://other.example",now=now))
         self.assertIsNone(eligible_model_for_inference(self.db,"replacement","diagnosis","local",now=now+8*86400))
