@@ -83,6 +83,25 @@ class ProductionStagingAcceptanceTests(unittest.TestCase):
         self.assertFalse(report.get("overwrites_f98a2ed9"))
         self.assertTrue(str(report.get("agent_sha256") or "").startswith("b838674e"))
 
+    def test_exact_evidence_survives_windows_style_checkout(self):
+        evidence = pathlib.Path("docs") / "evidence" / "exact-f98a2ed9"
+        identity = json.loads((ROOT / evidence / "identity.json").read_text(encoding="utf-8"))
+        blobs = identity["oci"]["in_tree_blobs"]
+        expected = {
+            evidence / "oci-manifest.json": blobs["oci_manifest_json_sha256"].removeprefix("sha256:"),
+            evidence / "oci-config.json": blobs["oci_config_json_sha256"].removeprefix("sha256:"),
+            pathlib.Path("docs") / "aud-r2-02-production-image-sbom.json": identity["identities"]["sbom_sha256"],
+        }
+        with tempfile.TemporaryDirectory(prefix="exact-checkout-") as tmp:
+            subprocess.run(
+                ["git", "-c", "core.autocrlf=true", "checkout-index", "--force",
+                 "--prefix=" + tmp + os.sep, "--", *(str(path) for path in expected)],
+                cwd=ROOT, check=True, capture_output=True,
+            )
+            for path, digest in expected.items():
+                with self.subTest(blob=path):
+                    self.assertEqual(hashlib.sha256((pathlib.Path(tmp) / path).read_bytes()).hexdigest(), digest)
+
     def test_v2381_candidate_bind_not_exact(self):
         bind = json.loads(
             (ROOT / "docs" / "v2381" / "aud-r4-08-v2381-candidate-bind.json").read_text(
