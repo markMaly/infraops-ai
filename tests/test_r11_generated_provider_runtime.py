@@ -20,6 +20,14 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		ast.parse((ROOT / "resolver" / "runtime.py").read_text(encoding="utf-8"))
 		ast.parse((ROOT / "resolver" / "architecture" / "provider_transports.py").read_text(encoding="utf-8"))
 
+	def test_release_agent_with_provider_modules_compiles(self):
+		from scripts.release_agent_artifact import generate_release_agent_v238
+
+		artifact = generate_release_agent_v238()
+		compile(artifact["agent"], "app.py", "exec", dont_inherit=True)
+		self.assertIn(b"class HttpProviderTransport", artifact["agent"])
+		self.assertIn(b"def resolve_provider_config", artifact["agent"])
+
 
 if __name__ == "__main__":
 	unittest.main()

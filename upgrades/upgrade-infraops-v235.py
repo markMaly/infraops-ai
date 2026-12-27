@@ -177,6 +177,8 @@ def flatten_module(block):
     """
     out=[]
     for line in block.splitlines():
+        if line.lstrip().startswith('from __future__'):
+            continue
         if line.lstrip().startswith('from .'):
             indent=line[:len(line)-len(line.lstrip())]
             if indent:
