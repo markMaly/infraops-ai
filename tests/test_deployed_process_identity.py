@@ -1,15 +1,18 @@
-"""Phase XXI: process discovery identity beyond cmdline (UID/exe/artifact/generation)."""
+"""Deployed process identity binds executable, UID, artifact and generation."""
 from __future__ import annotations
 
 import hashlib
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import scripts.production_readiness as ready
 
 
-class Phase21ProcessIdentityTests(unittest.TestCase):
+class DeployedProcessIdentityTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "requires POSIX proc-style symlink semantics")
     def test_read_process_identity_includes_uid_and_cgroup(self):
         with tempfile.TemporaryDirectory() as folder:
             proc = Path(folder) / "proc" / "42"
@@ -30,17 +33,26 @@ class Phase21ProcessIdentityTests(unittest.TestCase):
             executor = base / "executor.py"
             agent.write_bytes(b"agent-body\n")
             executor.write_bytes(b"exec-body\n")
-            agent_hash = hashlib.sha256(agent.read_bytes()).hexdigest()
-            exec_hash = hashlib.sha256(executor.read_bytes()).hexdigest()
+            agent_bytes = agent.read_bytes()
+            exec_bytes = executor.read_bytes()
+            agent_hash = hashlib.sha256(agent_bytes).hexdigest()
+            exec_hash = hashlib.sha256(exec_bytes).hexdigest()
+            agent_path, executor_path = str(agent), str(executor)
+            if os.name == "nt":
+                agent_path, executor_path = "/test-artifacts/app.py", "/test-artifacts/executor.py"
+                contents = {Path(agent_path): agent_bytes, Path(executor_path): exec_bytes}
+                read_bytes = patch.object(Path, "read_bytes", autospec=True, side_effect=contents.__getitem__)
+                read_bytes.start()
+                self.addCleanup(read_bytes.stop)
             specs = [
                 {
                     "role": "agent",
                     "pid": 1,
                     "exe": "/usr/bin/python3",
-                    "cmdline_argv": ["/usr/bin/python3", str(agent)],
+                    "cmdline_argv": ["/usr/bin/python3", agent_path],
                     "uid": 0,
                     "cgroup_contains": "infraops",
-                    "artifact_path": str(agent),
+                    "artifact_path": agent_path,
                     "artifact_sha256": agent_hash,
                     "deploy_generation": "gen-21",
                 },
@@ -48,10 +60,10 @@ class Phase21ProcessIdentityTests(unittest.TestCase):
                     "role": "executor",
                     "pid": 2,
                     "exe": "/usr/bin/python3",
-                    "cmdline_argv": ["/usr/bin/python3", str(executor)],
+                    "cmdline_argv": ["/usr/bin/python3", executor_path],
                     "uid": 0,
                     "cgroup_contains": "infraops",
-                    "artifact_path": str(executor),
+                    "artifact_path": executor_path,
                     "artifact_sha256": exec_hash,
                     "deploy_generation": "gen-21",
                 },
@@ -92,6 +104,15 @@ class Phase21ProcessIdentityTests(unittest.TestCase):
                     process_specs=specs,
                     identity_reader=reader,
                     expected_deploy_generation="other",
+                )
+
+            bad = list(specs)
+            bad[0] = {**specs[0], "artifact_sha256": "0" * 64}
+            with self.assertRaisesRegex(ValueError, "artifact_digest_mismatch"):
+                ready.verify_running_process_identity(
+                    process_specs=bad,
+                    identity_reader=reader,
+                    expected_deploy_generation="gen-21",
                 )
 
 

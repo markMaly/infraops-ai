@@ -71,6 +71,9 @@ directory is for isolated exercises, not production authorization.
   trust run on Linux, not Windows; other generated-runtime checks remain portable.
   Mixed Docker/systemd deployment tests that exercise Unix paths, process ownership
   or POSIX lifecycle commands also run in the Ubuntu Resolver discovery job.
+  Process identity tests exercise real POSIX-style artifact paths and proc symlinks
+  there; Windows tests simulate artifact reads for the identity policy and do not
+  establish equivalent filesystem or process identity guarantees.
 
 Existing violations and exceptions are migration debt, not precedents for new
 code. In particular, `scripts/architecture_boundaries.py` enforces only the
