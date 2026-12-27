@@ -246,7 +246,11 @@ class ProductionStagingAcceptanceTests(unittest.TestCase):
                 with mock.patch.object(accept, "_generate_candidate_for_bind", return_value={"agent_sha256": "b" * 64}):
                     self.assertEqual(accept._discover_tip_local_v2381_bind(), paths[1])
                 with mock.patch.object(accept, "_generate_candidate_for_bind", return_value={"agent_sha256": "c" * 64}):
-                    self.assertEqual(accept._discover_tip_local_v2381_bind(), paths[0])
+                    with self.assertRaisesRegex(SystemExit, "no_tip_local_bind_matches_generated_agent_sha256:" + "c" * 64):
+                        accept._discover_tip_local_v2381_bind()
+                with mock.patch.object(accept, "_generate_candidate_for_bind", return_value={}):
+                    with self.assertRaisesRegex(SystemExit, "generated_tip_local_agent_sha256_unavailable"):
+                        accept._discover_tip_local_v2381_bind()
                 with mock.patch.object(accept, "_generate_candidate_for_bind", side_effect=RuntimeError("generation_failed")):
                     self.assertEqual(accept._discover_tip_local_v2381_bind(match_generated=False), paths[0])
                     with self.assertRaisesRegex(RuntimeError, "generation_failed"):
@@ -280,9 +284,13 @@ class ProductionStagingAcceptanceTests(unittest.TestCase):
         self.assertFalse(tip.get("overwrites_f98a2ed9"))
         self.assertEqual(tip.get("exact_image_frozen"), auth.get("exact_image_frozen"))
 
-        # Default discovery prefers the tip-local matching the tip generator
-        # (Integration stack may have several). Auth file on disk stays BUILD-003.
-        default_bind = accept._load_v2381_bind()
+        # Default discovery requires the current generated digest; interpreter
+        # differences in this test environment must not select a stale tip-local.
+        current_path = ROOT / "docs" / "v2381" / "current-candidate-tip-local" / "aud-r4-08-v2381-candidate-bind.json"
+        current = json.loads(current_path.read_text(encoding="utf-8"))
+        current_agent = (current.get("build_inputs") or {}).get("app_py_sha256")
+        with mock.patch.object(accept, "_generate_candidate_for_bind", return_value={"agent_sha256": current_agent}):
+            default_bind = accept._load_v2381_bind()
         default_agent = (default_bind.get("build_inputs") or {}).get("app_py_sha256")
         self.assertNotEqual(default_agent, auth_agent)
         self.assertTrue(default_bind.get("tip_local_only") is True)

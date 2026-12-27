@@ -567,13 +567,7 @@ def _release_identity_error(inputs: dict, release: dict) -> str | None:
 
 
 def _discover_tip_local_v2381_bind(*, match_generated: bool = True) -> Path | None:
-    """Pick a tip-local bind under docs/v2381/*-tip-local/ declaring tip_local_only.
-
-    When multiple feature tips are stacked (Integration candidate), prefer the
-    tip-local whose ``build_inputs.app_py_sha256`` matches the current tip
-    generator digest. Fall back to the first tip_local_only bind. Never rewrites
-    the authoritative release bind.
-    """
+    """Pick only a tip-local bind whose agent digest matches the current generator."""
     candidates: list[tuple[Path, dict]] = []
     for path in sorted(ROOT.glob("docs/v2381/*-tip-local/aud-r4-08-v2381-candidate-bind.json")):
         try:
@@ -590,12 +584,13 @@ def _discover_tip_local_v2381_bind(*, match_generated: bool = True) -> Path | No
         return candidates[0][0]
     generated = _generate_candidate_for_bind()
     want = str(generated.get("agent_sha256") or "")
-    if want:
-        for path, data in candidates:
-            app = str((data.get("build_inputs") or {}).get("app_py_sha256") or "")
-            if app == want:
-                return path
-    return candidates[0][0]
+    if not re.fullmatch(r"[0-9a-f]{64}", want):
+        raise SystemExit("generated_tip_local_agent_sha256_unavailable")
+    for path, data in candidates:
+        app = str((data.get("build_inputs") or {}).get("app_py_sha256") or "")
+        if app == want:
+            return path
+    raise SystemExit(f"no_tip_local_bind_matches_generated_agent_sha256:{want}")
 
 
 def _resolve_v2381_bind_path(*, match_generated: bool = True) -> Path:
@@ -1470,6 +1465,7 @@ def run_acceptance(
             bind_executor = str(inputs.get("executor_sha256") or "")
         build_fingerprints = {
             "lane": lane,
+            "bind_path": bind.get("_bind_path"),
             "bind_image_id": expected_id,
             "dockerfile_sha256": inputs.get("dockerfile_sha256"),
             "requirements_sha256": inputs.get("requirements_sha256"),
