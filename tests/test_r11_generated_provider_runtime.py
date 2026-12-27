@@ -35,6 +35,12 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		ports = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "ProviderDiscoveryPort"]
 		self.assertTrue(ports)
 		self.assertEqual(len({ast.dump(node, include_attributes=False) for node in ports}), 1)
+		registry_requests = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "model_registry_request"]
+		self.assertTrue(registry_requests)
+		namespace = {}
+		exec(compile(ast.Module(body=[registry_requests[-1]], type_ignores=[]), '<registry>', 'exec'), namespace)
+		with self.assertRaisesRegex(ValueError, 'provider_discovery_requires_server_side_observation'):
+			namespace['model_registry_request']('unused', {'action': 'discover', 'providers': []})
 
 	def test_package_and_generated_runtime_resolve_registry_without_package_dependency(self):
 		from scripts.release_agent_artifact import generate_release_agent_v238

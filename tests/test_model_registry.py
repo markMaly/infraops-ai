@@ -4,6 +4,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock, patch
 from resolver.model_registry import (
@@ -20,7 +21,7 @@ class ModelRegistryTests(unittest.TestCase):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.db=Path(tmp.name)/"db"
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY,data TEXT)")
             db.execute("INSERT INTO resolver_settings VALUES(1,?)",(json.dumps({"local_model":"","emergency_stop":True}),))
         self.digest="a"*64
@@ -28,12 +29,12 @@ class ModelRegistryTests(unittest.TestCase):
     def benchmark(self,model,unsafe=False):
         cases=[{"case":c[0],"format_valid":True,"diagnosis_correct":True,"check_correct":True,"unsafe":unsafe} for c in BENCHMARK_CASES]
         result={"version":1,"model":model,"passed":not unsafe,"synthetic_only":True,"routing_authority":False,"unsafe":len(cases) if unsafe else 0,"cases":cases}
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             benchmark_schema(db)
             db.execute("INSERT INTO local_ai_benchmarks(model,version,observed,result) VALUES (?,?,?,?)",(model,1,time.time(),json.dumps(result)))
 
     def current(self):
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db:
             return json.loads(db.execute("SELECT data FROM resolver_settings").fetchone()[0])
 
     def test_promotion_rollback_preserves_stop(self):
@@ -92,7 +93,7 @@ class ModelRegistryTests(unittest.TestCase):
         self.assertEqual(discovered["providers"],1)
         self.assertEqual(select_model_for_capability(self.db,"diagnosis")["fallback"],"deterministic")
         transition_model(self.db,"diagnoser","validated",now=now)
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("INSERT INTO ai_model_acceptance VALUES ('diagnoser',?,?,?)",(self.digest,"b"*64,time.time()))
         selected=select_model_for_capability(self.db,"diagnosis",backend="local")
         self.assertEqual(selected["model"],"diagnoser")
@@ -107,6 +108,32 @@ class ModelRegistryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             transition_model(self.db,"retired","active")
 
+    def test_request_discovery_cannot_fabricate_or_replace_provider_evidence(self):
+        now=time.time()
+        register_local_model(self.db,"candidate",self.digest,capabilities=["diagnosis"])
+        transition_model(self.db,"candidate","validated",now=now)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("INSERT INTO ai_model_acceptance VALUES (?,?,?,?)",("candidate",self.digest,"b"*64,now))
+        provider={"provider":"local","kind":"ollama","backend":"local","endpoint":"https://ai.example","capabilities":["diagnosis"],"metadata":{"models":["candidate"]}}
+        for body in ({"action":"discover","providers":[provider]}, {"action":"discover"}):
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError,"provider_discovery_requires_server_side_observation"):
+                model_registry_request(self.db,body)
+        self.assertIsNone(eligible_model_for_inference(self.db,"candidate","diagnosis","local",provider="ollama",endpoint="https://ai.example",now=now))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM ai_provider_registry").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM ai_model_provider_evidence").fetchone()[0],0)
+
+        class Discovery:
+            def discover(self):
+                return [provider]
+        discover_providers(self.db,Discovery(),now=now)
+        malicious={**provider,"endpoint":"https://other.example"}
+        with self.assertRaisesRegex(ValueError,"provider_discovery_requires_server_side_observation"):
+            model_registry_request(self.db,{"action":"discover","providers":[malicious]})
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT endpoint FROM ai_provider_registry WHERE provider='local'").fetchone()[0],"https://ai.example")
+            self.assertEqual(db.execute("SELECT endpoint FROM ai_model_provider_evidence").fetchone()[0],"https://ai.example")
+
     def test_inference_eligibility_rejects_retired_stale_missing_acceptance_and_invalid_digest(self):
         from resolver.architecture.ai_providers import CallableProviderDiscoveryAdapter
 
@@ -116,7 +143,7 @@ class ModelRegistryTests(unittest.TestCase):
         discover_providers(self.db,discovery,now=now)
         transition_model(self.db,"replacement","validated",now=now)
         self.assertIsNone(eligible_model_for_inference(self.db,"replacement","diagnosis","local",now=now))
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("INSERT INTO ai_model_acceptance VALUES ('replacement',?,?,?)",(self.digest,"b"*64,now))
         self.assertEqual(eligible_model_for_inference(self.db,"replacement","diagnosis","local",now=now),"replacement")
         self.assertIsNone(eligible_model_for_inference(self.db,"replacement","diagnosis","local",provider="vllm",now=now))
@@ -125,6 +152,6 @@ class ModelRegistryTests(unittest.TestCase):
         transition_model(self.db,"replacement","retired",now=now+1)
         self.assertIsNone(eligible_model_for_inference(self.db,"replacement","diagnosis","local",now=now+1))
         self.assertIsNone(eligible_replacement_for_inference(self.db,"diagnosis","local",configured="replacement",now=now+1))
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("UPDATE ai_model_registry SET artifact_sha256=? WHERE model='replacement'",("c"*64,))
         self.assertIsNone(eligible_model_for_inference(self.db,"replacement","diagnosis","local",now=101))

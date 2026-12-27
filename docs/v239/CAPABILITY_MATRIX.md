@@ -56,6 +56,8 @@ JI-01…15 façades are NOT complete. -->
 
 Strongest shipped surfaces: JI-01 (homepage-honest compose), JI-12 (deterministic fallback policy), JI-15 POST fail-closed when a graph is supplied, JI-14 overnight copy. **None** of those are the original engine.
 
+The model registry rejects request-supplied `discover` records: authenticated input is not provider observation. Server-side discovery still requires a trustworthy observation adapter; automatic discovery is not yet wired. Existing discovery rows have no source provenance and may include records submitted before this restriction. They are not automatically invalidated by this change; do not rely on them for production authorization until a provenance-aware migration and independent re-observation are implemented.
+
 ---
 
 ## Cross-cutting loops (what “functional” means)

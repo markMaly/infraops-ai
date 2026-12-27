@@ -294,11 +294,8 @@ def model_registry_request(database,body):
         if not set(body).issubset(allowed):
             raise ValueError("Invalid model registry action")
         return register_local_model(database,body["model"],body["artifact_sha256"],capabilities=body.get("capabilities",()),priority=body.get("priority",0))
-    if action=="discover" and set(body)=={"action","providers"}:
-        class RequestDiscovery:
-            def discover(self):
-                return body["providers"]
-        return discover_providers(database,RequestDiscovery())
+    if action=="discover":
+        raise ValueError("provider_discovery_requires_server_side_observation")
     if action=="lifecycle" and set(body).issuperset({"action","model","state"}) and set(body).issubset({"action","model","state","reason"}):
         return transition_model(database,body["model"],body["state"],reason=body.get("reason","operator"))
     if action=="select" and set(body).issuperset({"action","capability"}) and set(body).issubset({"action","capability","backend","provider","endpoint"}):
