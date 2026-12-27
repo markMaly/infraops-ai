@@ -163,10 +163,13 @@ Linux suite. Windows mode bits do not describe access-control lists; Windows exp
 ACL privacy has not been verified and must not be inferred from this POSIX test.
 
 The `ai_cost` ledger includes every unresolved reservation in both current daily
-and monthly budget exposure, including reservations from earlier periods. The
-budget response reports carried exposure and the oldest 50 unresolved reservations,
-with the total count and truncation status; historical measured usage remains
-attributed to its original period. This read-only inventory does not implement
+and monthly budget exposure, including reservations from earlier periods. Cloud
+resolver reservations estimate the privacy-projected prompt sent to the provider;
+the prompt itself is not stored in the ledger. This byte-based estimate is not a
+provider-guaranteed token or cost upper bound. The budget response reports carried
+exposure and the oldest 50 unresolved reservations, with the total count and
+truncation status; historical measured usage remains attributed to its original
+period. This read-only inventory does not implement
 dispatch idempotency or reconciliation, and never retries or releases a reservation.
 
 V2.38 first wave (Hybrid AI Engine, Intelligent Discovery, Command Center, Infrastructure Assistant) is documented in `docs/architecture/v238-intelligent-infrastructure.md`.

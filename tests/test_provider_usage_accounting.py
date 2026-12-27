@@ -1,10 +1,13 @@
 """Provider usage must never silently erase a paid reservation."""
 import ast
 import json
+import math
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
+import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -118,11 +121,65 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 					}
 					cloud_call = compile_cloud(cloud, namespace)
 					self.assertEqual(cloud_call(), 'verified advisory')
-					reserve.assert_called_once()
+					reserve.assert_called_once_with({'model': 'model-x', 'input': 'safe', 'max_output_tokens': 1000}, 'session', True)
+					transport.openai.assert_called_once()
+					self.assertEqual(transport.openai.call_args.args[1], 'safe')
 					if input_tokens is None:
 						settle.assert_not_called()
 					else:
 						settle.assert_called_once_with('reservation-id', {'usage': {'input_tokens': 3, 'output_tokens': 5}})
+
+	def test_projected_prompt_is_budgeted_before_cloud_dispatch(self):
+		from scripts.release_agent_artifact import generate_release_agent_v238
+
+		sources = (('package', (ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8'), (ROOT / 'source' / 'app.py').read_text(encoding='utf-8')),
+				   ('generated', generate_release_agent_v238()['agent'], None))
+		for name, runtime_source, app_source in sources:
+			with self.subTest(runtime=name), tempfile.TemporaryDirectory() as directory:
+				tree = ast.parse(runtime_source)
+				runtime = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'resolver_ai'][-1]
+				cloud = next(node for node in runtime.body if isinstance(node, ast.FunctionDef) and node.name == 'cloud')
+				app_tree = ast.parse(app_source if app_source is not None else runtime_source)
+				reserve = [node for node in app_tree.body if isinstance(node, ast.FunctionDef) and node.name == 'reserve_cost'][-1]
+				database = str(Path(directory) / 'ledger.sqlite')
+				with closing(sqlite3.connect(database)) as db, db:
+					db.execute('CREATE TABLE ai_cost (id TEXT PRIMARY KEY, ts REAL, session TEXT, kind TEXT, model TEXT, input INTEGER, cached INTEGER, output INTEGER, usd REAL, state TEXT)')
+					db.execute('CREATE TABLE usage (ts REAL)')
+					db.execute('CREATE TABLE incidents (session TEXT)')
+				settings = {'calls':500, 'daily':0.01, 'monthly':0.01, 'incident':0.01, 'prior_today_usd':0, 'prior_month_usd':0}
+				def cost_sum(db, where='', args=()):
+					return db.execute('SELECT COALESCE(SUM(usd),0) FROM ai_cost ' + where, args).fetchone()[0]
+				ledger = {'sqlite3':sqlite3, 'DB':database, 'RATES':{'model-x':(1,0.1,2)}, 'json':json, 'math':math,
+						  'uuid':uuid, 'time':time, 'periods':lambda:(None,0,0), 'budget_settings':lambda db:settings, 'cost_sum':cost_sum}
+				exec(compile(ast.Module(body=[reserve], type_ignores=[]), '<reservation>', 'exec'), ledger)
+				transport = SimpleNamespace(openai=Mock(return_value=ProviderResponse('advisory')))
+				@contextmanager
+				def connect(_):
+					yield SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchall=lambda: []))
+				projected = 'safe-projection-' + 'x'*15000
+				namespace = {'mode':'cloud_only', 'resolver_settings':lambda:{'ai_mode':'cloud_only'},
+					'resolver_database':SimpleNamespace(connect=connect), 'DB':database,
+					'case':{'fingerprint':'fp', 'event':'{}'}, 'json':json, 'cloud_diagnostic_prompt':lambda *_:projected,
+					'stage':'analysis', 'HttpProviderTransport':lambda:transport, 'ProviderTransportConfig':ProviderTransportConfig,
+					'ProviderTransportError':ProviderTransportError, 'cloud_config':SimpleNamespace(provider='openai', credential='fixture', model='model-x', endpoint='https://api.openai.com/v1/responses'),
+					'cloud_model':'model-x', 'session':'session', 'reserve_cost':ledger['reserve_cost'], 'settle_cost':Mock(), 'check_model_eligibility':Mock()}
+				with self.assertRaisesRegex(RuntimeError, 'AI budget blocked'):
+					compile_cloud(cloud, namespace)()
+				transport.openai.assert_not_called()
+				with closing(sqlite3.connect(database)) as db:
+					self.assertEqual(db.execute('SELECT count(*) FROM ai_cost').fetchone()[0], 0)
+					self.assertEqual(db.execute('SELECT count(*) FROM usage').fetchone()[0], 0)
+				settings.update(daily=1, monthly=1, incident=1)
+				self.assertEqual(compile_cloud(cloud, namespace)(), 'advisory')
+				transport.openai.assert_called_once()
+				self.assertEqual(transport.openai.call_args.args[1], projected)
+				expected = ((len(json.dumps({'model':'model-x', 'input':projected, 'max_output_tokens':1000}, ensure_ascii=True, allow_nan=False).encode())+4096)+2000)/1000000
+				with closing(sqlite3.connect(database)) as db:
+					row = db.execute('SELECT usd,state FROM ai_cost').fetchone()
+					self.assertAlmostEqual(row[0], expected)
+					self.assertEqual(row[1], 'reserved')
+					self.assertNotIn(projected, repr(db.execute('SELECT * FROM ai_cost').fetchall()))
+				namespace['settle_cost'].assert_not_called()
 
 	def test_unknown_usage_retains_persisted_ai_cost_reservation(self):
 		tree = ast.parse((ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8'))
