@@ -20,6 +20,7 @@ class RuntimeTransportTests(unittest.TestCase):
             self.env[fn.__name__]=fn
         self.env.update(cloud_diagnostic_prompt=cloud_diagnostic_prompt,adaptive_route=adaptive_route,adaptive_report_valid=adaptive_report_valid,runbook_performance=runbook_performance,KEY="fake-key",reserve_cost=Mock(return_value="reservation"),settle_cost=Mock())
         self.env['eligible_replacement_for_inference']=Mock(side_effect=lambda _db, _capability, _backend, **kwargs: kwargs['configured'])
+        self.env['eligible_model_for_inference']=Mock(side_effect=lambda _db, model, _capability, _backend, **kwargs: model)
         self.fixture.event()
         self.case={"id":"alert-1","fingerprint":"fp-1","event":json.dumps({"labels":{"alertname":"private-label"}})}
         self.ai=self.env["resolver_ai"]
@@ -45,6 +46,27 @@ class RuntimeTransportTests(unittest.TestCase):
             self.assertEqual(payload["model"],"replacement")
             self.assertEqual(registry.call_args_list[0].kwargs['provider'], 'openai_compat')
             self.assertEqual(registry.call_args_list[0].kwargs['endpoint'], 'http://localhost:11434/v1')
+
+    def test_revoked_model_is_not_dispatched(self):
+        self.settings['ai_mode']='local_only'
+        self.env['eligible_model_for_inference'].return_value=None
+        self.env['eligible_model_for_inference'].side_effect=None
+        with self.assertRaises(RuntimeError):
+            self.ai(self.case,'analysis','private','session')
+        self.opener.open.assert_not_called()
+        self.env['reserve_cost'].assert_not_called()
+        self.env['eligible_model_for_inference'].assert_called_once_with(
+            self.env['DB'],'test-model','diagnosis','local',provider='openai_compat',endpoint='http://localhost:11434/v1')
+
+    def test_cloud_revocation_during_reservation_prevents_dispatch(self):
+        self.settings['ai_mode']='cloud_only'
+        self.env['eligible_model_for_inference'].side_effect=[self.settings['analysis_model'],None]
+        with self.assertRaises(RuntimeError):
+            self.ai(self.case,'analysis','private','session')
+        self.env['reserve_cost'].assert_called_once()
+        self.env['settle_cost'].assert_not_called()
+        self.opener.open.assert_not_called()
+        self.assertEqual(self.env['eligible_model_for_inference'].call_count,2)
 
     def test_local_only_no_cloud_or_budget(self):
         self.settings["ai_mode"]="local_only"

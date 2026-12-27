@@ -133,6 +133,7 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 					'__package__': 'resolver' if name == 'package' else '',
 					'resolver_settings': lambda: {'ai_mode': 'offline', 'analysis_model': 'cloud-model'},
 					'resolve_provider_config': config,
+					'eligible_model_for_inference': lambda *_args, **_kwargs: None,
 					'HttpProviderTransport': object,
 					'ProviderTransportConfig': object,
 					'ProviderTransportError': Exception,

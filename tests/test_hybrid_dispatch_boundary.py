@@ -31,7 +31,7 @@ class HybridDispatchBoundaryTests(unittest.TestCase):
 			tree = ast.parse(source)
 			cls.functions[name] = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'resolver_ai'][-1]
 
-	def runtime(self, name, hybrid, response=None):
+	def runtime(self, name, hybrid, response=None, eligibility=None):
 		transport = SimpleNamespace(openai=Mock(return_value=response or ProviderResponse('valid diagnostic report', 2, 3)))
 		reserve = Mock(return_value='reservation')
 		settle = Mock()
@@ -49,6 +49,7 @@ class HybridDispatchBoundaryTests(unittest.TestCase):
 		env = {
 			'resolver_settings': lambda: dict(settings), 'resolve_provider_config': config,
 			'eligible_replacement_for_inference': lambda _db, _capability, backend, **kwargs: kwargs['configured'] if backend == 'cloud' else '',
+			'eligible_model_for_inference': eligibility or (lambda _db, model, _capability, _backend, **kwargs: model),
 			'HttpProviderTransport': lambda: transport, 'ProviderTransportConfig': ProviderTransportConfig,
 			'ProviderTransportError': ProviderTransportError, 'resolver_database': SimpleNamespace(connect=connect),
 			'resolver_threading': threading, 'RESOLVER_BACKEND_LOCK': threading.Lock(), 'RESOLVER_BACKEND_FAILURES': {},
@@ -88,6 +89,19 @@ class HybridDispatchBoundaryTests(unittest.TestCase):
 				transport.openai.assert_called_once()
 				reserve.assert_called_once()
 				settle.assert_called_once()
+
+	def test_model_revoked_during_reservation_is_not_dispatched(self):
+		for name in self.functions:
+			with self.subTest(runtime=name):
+				hybrid = lambda **kwargs: SimpleNamespace(ok=True, report=kwargs['cloud_call']('sanitized'))
+				check = Mock(side_effect=['cloud-model', None])
+				invoke, transport, reserve, settle = self.runtime(name, hybrid, eligibility=check)
+				with self.assertRaises(RuntimeError):
+					invoke()
+				reserve.assert_called_once()
+				transport.openai.assert_not_called()
+				settle.assert_not_called()
+				self.assertEqual(check.call_count, 2)
 
 	def test_budget_denial_is_not_retried_by_legacy(self):
 		for name in self.functions:

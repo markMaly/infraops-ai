@@ -27,6 +27,7 @@ class SocketIntegrationTests(unittest.TestCase):
             self.env[fn.__name__]=fn
         self.env.update(adaptive_route=adaptive_route,adaptive_report_valid=adaptive_report_valid,runbook_performance=runbook_performance,cloud_diagnostic_prompt=cloud_diagnostic_prompt,KEY="synthetic",reserve_cost=Mock(),settle_cost=Mock())
         self.env['eligible_replacement_for_inference']=Mock(side_effect=lambda _db, _capability, _backend, **kwargs: kwargs['configured'])
+        self.env['eligible_model_for_inference']=Mock(side_effect=lambda _db, model, _capability, _backend, **kwargs: model)
         calls=self.calls=[]
         issues=self.issues=[]
         class Handler(BaseHTTPRequestHandler):

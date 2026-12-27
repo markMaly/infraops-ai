@@ -114,7 +114,7 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 						'HttpProviderTransport': lambda: transport, 'ProviderTransportConfig': ProviderTransportConfig,
 						'ProviderTransportError': ProviderTransportError, 'cloud_config': provider,
 						'cloud_model': 'model-x', 'session': 'session', 'reserve_cost': reserve,
-						'settle_cost': settle,
+						'settle_cost': settle, 'check_model_eligibility': Mock(),
 					}
 					cloud_call = compile_cloud(cloud, namespace)
 					self.assertEqual(cloud_call(), 'verified advisory')
@@ -151,7 +151,7 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 				'ProviderTransportError': ProviderTransportError,
 				'cloud_config': SimpleNamespace(provider='openai', credential='fixture', model='model-x', endpoint='https://api.openai.com/v1/responses'),
 				'cloud_model': 'model-x', 'session': 'session', 'reserve_cost': lambda *_: 'reservation-id',
-				'settle_cost': settle_globals['settle_cost'],
+				'settle_cost': settle_globals['settle_cost'], 'check_model_eligibility': Mock(),
 			}
 			cloud_call = compile_cloud(cloud, namespace)
 			self.assertEqual(cloud_call(), 'advisory')

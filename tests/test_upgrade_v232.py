@@ -439,6 +439,7 @@ class ResolverTests(unittest.TestCase):
 		self.env['reserve_cost']=mock.Mock(side_effect=RuntimeError('AI budget blocked'))
 		self.env['settle_cost']=mock.Mock()
 		self.env['eligible_replacement_for_inference']=mock.Mock(side_effect=lambda _db, _capability, _backend, **kwargs: kwargs['configured'])
+		self.env['eligible_model_for_inference']=mock.Mock(side_effect=lambda _db, model, _capability, _backend, **kwargs: model)
 		with mock.patch.dict(os.environ,{'INFRAOPS_LOCAL_AI_URL':'','INFRAOPS_LOCAL_AI_MODEL':'','INFRAOPS_AI_CLOUD_PROVIDER':'openai','INFRAOPS_AI_CLOUD_SECRET_FILE':'','OPENAI_API_KEY':'test-only'}), mock.patch('urllib.request.OpenerDirector.open') as request:
 			# Call the actual router, not the regression fixture's model stub.
 			namespace=dict(self.env)
