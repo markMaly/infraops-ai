@@ -1,6 +1,7 @@
-"""Phase XXI: Incident Memory reuse for the same fingerprint / type twice."""
+"""Reuse verified incident memory across matching incidents."""
 from __future__ import annotations
 
+from contextlib import closing, nullcontext
 import json
 import os
 import sqlite3
@@ -18,10 +19,10 @@ from resolver.runbook_learning import runbook_performance
 from tests.helpers.phase21_hermetic import hermetic_claim_env, install_hermetic_claim_env
 
 
-class Phase21IncidentMemoryReuseTests(unittest.TestCase):
+class VerifiedIncidentMemoryReuseTests(unittest.TestCase):
     def setUp(self):
         install_hermetic_claim_env(self)
-        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-p21-mem-")
+        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-memory-")
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         os.chmod(self.base, 0o700)
@@ -32,7 +33,7 @@ class Phase21IncidentMemoryReuseTests(unittest.TestCase):
         self.device = "app1"
         self.dispatch1 = "1" * 64
         self.dispatch2 = "2" * 64
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("PRAGMA journal_mode=DELETE")
             db.executescript(
                 """
@@ -71,10 +72,12 @@ class Phase21IncidentMemoryReuseTests(unittest.TestCase):
                 "INSERT INTO resolver_settings VALUES (1,?)",
                 (json.dumps({"emergency_stop": False, "auto_mode": "full"}),),
             )
-        admission.ensure_execution_schema(self.db)
+        trust = patch.object(admission, "trusted_agent_database", return_value=True) if os.name == "nt" else nullcontext()
+        with trust:
+            admission.ensure_execution_schema(self.db)
 
     def _seed_case(self, incident, generation, dispatch, fence_token):
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 """INSERT INTO resolver_cases
                    (id,generation,phase,grafana,attempts,operation,detail,fingerprint)
@@ -154,7 +157,7 @@ class Phase21IncidentMemoryReuseTests(unittest.TestCase):
         self._finalize_verified("INC-MEM-1", 1, self.dispatch1, 21, "mem-exec:1")
 
         now = time.time()
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             row = db.execute(
                 "SELECT fingerprint,runbook,created FROM resolver_memory WHERE incident=?",
                 ("INC-MEM-1",),
@@ -231,7 +234,7 @@ class Phase21IncidentMemoryReuseTests(unittest.TestCase):
         self.assertGreaterEqual(len(knowledge.get("verified_repairs") or []), 1)
 
         # Second occurrence of the same type reuses fingerprint memory and records again.
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             prior_memory = db.execute(
                 "SELECT COUNT(*) FROM resolver_memory WHERE fingerprint=?",
                 (self.fingerprint,),
@@ -241,7 +244,7 @@ class Phase21IncidentMemoryReuseTests(unittest.TestCase):
         self._seed_case("INC-MEM-2", 1, self.dispatch2, 22)
         self._finalize_verified("INC-MEM-2", 1, self.dispatch2, 22, "mem-exec:2")
 
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             mem_incidents = {
                 r[0]
                 for r in db.execute(

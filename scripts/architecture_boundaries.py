@@ -57,7 +57,6 @@ LEGACY_TEST_MODULES = frozenset({
     "tests/test_phase21_coverage_gaps.py",
     "tests/test_phase21_crash_restart_boundaries.py",
     "tests/test_phase21_generated_runtime_worker_e2e.py",
-    "tests/test_phase21_incident_memory_reuse.py",
     "tests/test_phase21_mode1_runtime_rollback.py",
     "tests/test_phase21_mode2_mode3.py",
     "tests/test_phase21_multi_step_enrollment.py",
