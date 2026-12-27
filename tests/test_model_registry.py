@@ -207,6 +207,17 @@ class ModelRegistryTests(unittest.TestCase):
                 history=[row for row in local_model_registry_snapshot(self.db)["deployment_acceptance_history"] if row["model"]==model]
                 self.assertEqual(len(history),1)
                 self.assertEqual(history[0]["deployment_id"],deployment)
+                refresh={**body,"action":"revalidate","expected_current":model}
+                with patch.dict("os.environ",env,clear=True):
+                    verifier.verify_artifact_digest.return_value="c"*64
+                    with self.assertRaises(ValueError):
+                        request(self.db,refresh,artifact_verifier=verifier)
+                    verifier.verify_artifact_digest.return_value=self.digest
+                    renewed=request(self.db,refresh,artifact_verifier=verifier)
+                self.assertTrue(renewed["inference_eligible"])
+                self.assertEqual(self.current()["local_model"],model)
+                with closing(sqlite3.connect(self.db)) as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM ai_model_deployment_acceptance_history WHERE model=?",(model,)).fetchone()[0],2)
 
     def test_provider_discovery_lifecycle_capability_selection_and_fallback(self):
         class Discovery:
