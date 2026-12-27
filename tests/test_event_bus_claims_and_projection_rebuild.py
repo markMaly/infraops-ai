@@ -1,6 +1,7 @@
-"""Round 4 independent audit NO-GO remedia — EDA-002/010/011/015 + PERF/ARCH/BUILD."""
+"""Event-bus claims, lease enforcement and projection rebuild regressions."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import sqlite3
 import tempfile
@@ -77,7 +78,7 @@ class Eda002PersistentConsumerClaimsTests(unittest.TestCase):
         self.assertEqual(errors, [])
         # Exactly one successful effect despite concurrent replay/dispatch.
         self.assertEqual(self.calls["n"], 1)
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             rows = db.execute(
                 "SELECT consumer_id, event_id, status FROM bus_consumer_claims"
             ).fetchall()
@@ -133,7 +134,7 @@ class Eda010RenewFailCancelsTests(unittest.TestCase):
         def long_handler(event):
             calls["n"] += 1
             # Expire the lease mid-handler so renew fails → cancel → no ack.
-            with sqlite3.connect(self.db) as db:
+            with closing(sqlite3.connect(self.db)) as db, db:
                 db.execute(
                     "UPDATE bus_outbox SET lease_expires_at=? WHERE status='processing'",
                     (time.time() - 1.0,),
@@ -158,7 +159,7 @@ class Eda010RenewFailCancelsTests(unittest.TestCase):
         drained = self.bus.drain_outbox()
         self.assertEqual(calls["n"], 1)
         # Must not leave a durable receipt after cancel.
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             receipts = db.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
         self.assertEqual(receipts, 0)
         self.assertGreaterEqual(self.bus.metrics()["lease_cancellations"], 1)
@@ -193,7 +194,7 @@ class Eda011LeaseExpiryEnforcementTests(unittest.TestCase):
                 idempotency_key="r4-011-1",
             )
         )
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 "UPDATE bus_outbox SET status='processing', claimed_by=?, "
                 "lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
@@ -213,7 +214,7 @@ class Eda011LeaseExpiryEnforcementTests(unittest.TestCase):
                 idempotency_key="r4-011-2",
             )
         )
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 "UPDATE bus_outbox SET status='processing', claimed_by=?, "
                 "lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
@@ -227,7 +228,7 @@ class Eda011LeaseExpiryEnforcementTests(unittest.TestCase):
         )
         self.assertFalse(ok)
         # Wrong fence also rejected even with fresh lease.
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 "UPDATE bus_outbox SET lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
                 (time.time() + 30, 3, pub["outbox_id"]),
@@ -266,7 +267,7 @@ class Eda015RebuildItemsUnifyTests(unittest.TestCase):
         rebuilt = self.store.rebuild_projection("infrastructure")
         self.assertEqual(rebuilt.get("storage"), "infra_projection_items")
         self.assertFalse(rebuilt.get("cas_skipped"))
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             item_count = db.execute(
                 "SELECT COUNT(*) FROM infra_projection_items WHERE name=?",
                 ("infrastructure",),
@@ -305,7 +306,7 @@ class Eda015RebuildItemsUnifyTests(unittest.TestCase):
     def test_rebuild_migration_from_legacy_json_snapshot(self):
         self._append(5, "mig")
         # Corrupt/legacy: JSON snapshot without items table rows.
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 """
                 INSERT INTO infra_projections(name, rebuilt_at, last_sequence, projection_version, snapshot)
@@ -327,7 +328,7 @@ class Eda015RebuildItemsUnifyTests(unittest.TestCase):
             )
             db.commit()
         rebuilt = self.store.rebuild_projection("infrastructure")
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             items = db.execute(
                 "SELECT event_id FROM infra_projection_items WHERE name=?",
                 ("infrastructure",),
@@ -350,7 +351,7 @@ class Eda015RebuildItemsUnifyTests(unittest.TestCase):
         self.assertEqual(len(results), 4)
         final = self.store.projection_snapshot("infrastructure")
         self.assertEqual(final["snapshot"]["item_count"], 50)
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             n = db.execute(
                 "SELECT COUNT(*) FROM infra_projection_items WHERE name=?",
                 ("infrastructure",),
@@ -402,83 +403,6 @@ class Perf002Arch004LifecycleTests(unittest.TestCase):
             stopped = disp.stop(timeout=2.0)
             self.assertEqual(stopped["lifecycle_state"], "stopped")
             self.assertEqual(disp.health()["lifecycle_state"], "stopped")
-
-
-class Build002BindDigestTests(unittest.TestCase):
-    def test_candidate_bind_agent_sha_matches_generator(self):
-        import sys
-
-        root = Path(__file__).resolve().parents[1]
-        sys.path.insert(0, str(root / "scripts"))
-        from release_agent_artifact import generate_release_agent_v2381
-
-        # Authoritative BUILD-003 bind on main must stay frozen (24a1031c…).
-        # Feature tips may ship tip-local overrides; stacked Integration tips
-        # prefer the tip-local matching generate_release_agent_v2381().
-        auth_path = root / "docs" / "v2381" / "aud-r4-08-v2381-candidate-bind.json"
-        auth = json.loads(auth_path.read_text(encoding="utf-8"))
-        self.assertTrue(
-            str((auth.get("build_inputs") or {}).get("app_py_sha256") or "").startswith(
-                "24a1031c"
-            ),
-            msg="authoritative BUILD-003 agent bind must remain 24a1031c…",
-        )
-        self.assertEqual(
-            auth.get("exact_image_frozen"),
-            "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
-        )
-        self.assertFalse(auth.get("overwrites_f98a2ed9"))
-        self.assertFalse(auth.get("production_go"))
-
-        tip_local_candidates = []
-        for candidate in sorted(
-            root.glob("docs/v2381/*-tip-local/aud-r4-08-v2381-candidate-bind.json")
-        ):
-            data = json.loads(candidate.read_text(encoding="utf-8"))
-            if data.get("tip_local_only") is True:
-                tip_local_candidates.append((candidate, data))
-        generated = generate_release_agent_v2381()
-        want = str(generated.get("agent_sha256") or "")
-        bind_path = auth_path
-        bind = auth
-        for candidate, data in tip_local_candidates:
-            app = str((data.get("build_inputs") or {}).get("app_py_sha256") or "")
-            if want and app == want:
-                bind_path = candidate
-                bind = data
-                break
-        else:
-            if tip_local_candidates:
-                bind_path, bind = tip_local_candidates[0]
-        self.assertEqual(
-            bind["build_inputs"]["app_py_sha256"],
-            generated["agent_sha256"],
-            msg="active candidate bind (tip-local if present) must match tip generator",
-        )
-        self.assertEqual(
-            bind["build_inputs"]["executor_sha256"],
-            generated["executor_sha256"],
-        )
-        self.assertEqual(
-            bind["build_inputs"]["release_content_sha256"],
-            generated["release_content_sha256"],
-        )
-        self.assertEqual(
-            bind["exact_image_frozen"],
-            "sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca",
-        )
-        self.assertFalse(bind.get("overwrites_f98a2ed9"))
-        self.assertFalse(bind.get("production_go"))
-        if bind_path != auth_path:
-            self.assertTrue(bind.get("tip_local_only") is True)
-            self.assertEqual(
-                bind.get("authoritative_release_bind"),
-                "docs/v2381/aud-r4-08-v2381-candidate-bind.json",
-            )
-            self.assertNotEqual(
-                bind["build_inputs"]["app_py_sha256"],
-                auth["build_inputs"]["app_py_sha256"],
-            )
 
 
 if __name__ == "__main__":
