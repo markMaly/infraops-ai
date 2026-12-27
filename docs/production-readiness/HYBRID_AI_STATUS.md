@@ -36,7 +36,10 @@ configured HTTPS endpoint, live manifest digest, registered artifact digest and 
 fresh passing benchmark. Other local providers and cloud providers stay fail-closed.
 Reported provider model identities must match the requested model or an explicit
 provider alias; omitted claims remain unknown. No cloud artifact digest or unverified
-tariff is invented.
+tariff is invented. The source application has an OpenAI-only versioned tariff catalog
+and snapshots new reservations, but the generated V2.38 release runtime has not yet
+been upgraded to use it. Anthropic and Gemini remain blocked, and actual provider billing
+verification remains a release limitation.
 
 ## SLA
 

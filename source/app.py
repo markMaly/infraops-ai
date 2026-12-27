@@ -504,7 +504,17 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 try: LOCAL_TZ=ZoneInfo('Europe/Bratislava')
 except ZoneInfoNotFoundError: LOCAL_TZ=datetime.timezone.utc
 BUDGET_DEFAULT={'monthly':10.0,'daily':1.0,'incident':0.25,'calls':500,'attempts':5,'interval':5,'steps':30,'reasoning_mode':1,'eur_per_usd':0.0,'prior_month_usd':0.0,'prior_today_usd':0.0}
-RATES={'gpt-4.1-mini':(.4,.1,1.6),'gpt-4.1-mini-2025-04-14':(.4,.1,1.6),'gpt-5.4-mini':(.75,.075,4.5)}
+TARIFF_SOURCE_URL='https://developers.openai.com/api/docs/pricing/'
+TARIFF_CATALOG={
+    ('openai','openai-standard-v1','gpt-4.1-mini'):(0.4,0.1,1.6,TARIFF_SOURCE_URL),
+    ('openai','openai-standard-v1','gpt-4.1-mini-2025-04-14'):(0.4,0.1,1.6,TARIFF_SOURCE_URL),
+    ('openai','openai-standard-v1','gpt-5.4-mini'):(0.75,0.075,4.5,TARIFF_SOURCE_URL),
+}
+ACTIVE_PROVIDER_TARIFFS={
+    ('openai','gpt-4.1-mini'):'openai-standard-v1',
+    ('openai','gpt-4.1-mini-2025-04-14'):'openai-standard-v1',
+    ('openai','gpt-5.4-mini'):'openai-standard-v1',
+}
 with sqlite3.connect(DB) as db:
     db.execute('create table if not exists ai_budget (id integer primary key check(id=1), settings text not null)')
     db.execute('create table if not exists ai_cost_meta (id integer primary key check(id=1), started real not null)')
@@ -559,10 +569,14 @@ def reserve_cost(payload,session,incident,*,provider='openai',operation_id=None)
     maximum=payload.get('max_output_tokens')
     if type(maximum) is not int or maximum<=0: raise ValueError('invalid_cost_output_limit')
     model=payload['model']
-    if model not in RATES: raise RuntimeError('Model has no verified local tariff; paid calls blocked')
-    a,b,c=RATES[model]; raw=json.dumps(payload,ensure_ascii=True,allow_nan=False).encode()
-    if any(type(rate) not in (int,float) or not math.isfinite(rate) or rate<0 for rate in (a,b,c)): raise ValueError('invalid_cost_tariff')
-    tariff=json.dumps(['legacy-openai-standard-unversioned',model,a,b,c],allow_nan=False,separators=(',',':'))
+    version=ACTIVE_PROVIDER_TARIFFS.get((provider,model))
+    record=TARIFF_CATALOG.get((provider,version,model))
+    if record is None: raise RuntimeError('Model has no verified provider tariff; paid calls blocked')
+    if not isinstance(record,(tuple,list)) or len(record)!=4: raise ValueError('invalid_cost_tariff')
+    a,b,c,source=record
+    if any(type(rate) not in (int,float) or not math.isfinite(rate) or rate<0 for rate in (a,b,c)) or source!=TARIFF_SOURCE_URL: raise ValueError('invalid_cost_tariff')
+    raw=json.dumps(payload,ensure_ascii=True,allow_nan=False).encode()
+    tariff=json.dumps(['provider-tariff-v1',provider,version,model,a,b,c,source],allow_nan=False,separators=(',',':'))
     # Conservative local estimate, not a provider-guaranteed token upper bound.
     try: estimate=((len(raw)+4096)*a+maximum*c)/1000000
     except OverflowError: raise ValueError('invalid_cost_estimate') from None
@@ -570,14 +584,14 @@ def reserve_cost(payload,session,incident,*,provider='openai',operation_id=None)
     ident=uuid.uuid4().hex
     with closing(sqlite3.connect(DB,timeout=20)) as db,db:
         db.execute('begin immediate')
+        columns_present={row[1] for row in db.execute('pragma table_info(ai_cost)')}
+        if 'tariff_snapshot' not in columns_present:
+            db.execute('alter table ai_cost add column tariff_snapshot text')
         if operation_id is not None:
-            columns_present={row[1] for row in db.execute('pragma table_info(ai_cost)')}
             if 'operation_id' not in columns_present:
                 db.execute('alter table ai_cost add column operation_id text')
             if 'dispatch_state' not in columns_present:
                 db.execute('alter table ai_cost add column dispatch_state text')
-            if 'tariff_snapshot' not in columns_present:
-                db.execute('alter table ai_cost add column tariff_snapshot text')
             db.execute('create unique index if not exists ai_cost_operation_id on ai_cost(operation_id)')
             if db.execute('select 1 from ai_cost where operation_id=?',(operation_id,)).fetchone():
                 raise RuntimeError('AI operation already reserved; reconciliation required')
@@ -598,7 +612,7 @@ def reserve_cost(payload,session,incident,*,provider='openai',operation_id=None)
         if operation_id is not None:
             db.execute('insert into ai_cost ('+columns+',operation_id,dispatch_state,tariff_snapshot) values (?,?,?,?,?,?,?,?,?,?,?,?,?)',(*values,operation_id,'reserved',tariff))
         else:
-            db.execute('insert into ai_cost ('+columns+') values (?,?,?,?,?,?,?,?,?,?)',values)
+            db.execute('insert into ai_cost ('+columns+',tariff_snapshot) values (?,?,?,?,?,?,?,?,?,?,?)',(*values,tariff))
         db.execute('insert into usage values (?)',(ts,))
     return ident
 
@@ -612,6 +626,23 @@ def transition_cost_dispatch(ident,target):
         if target=='started':
             columns={column[1] for column in db.execute('pragma table_info(ai_cost)')}
             if 'tariff_snapshot' not in columns: raise RuntimeError('AI dispatch tariff snapshot unavailable')
+            row=db.execute('select model,tariff_snapshot from ai_cost where id=? and state=\'reserved\'',(ident,)).fetchone()
+            if not row: raise RuntimeError('AI dispatch reservation is not available')
+            try:
+                snapshot=json.loads(row[1])
+                if (not isinstance(snapshot,list) or len(snapshot)!=8 or snapshot[:2]!=['provider-tariff-v1','openai']
+                        or snapshot[3]!=row[0] or not isinstance(snapshot[2],str)):
+                    raise ValueError('invalid tariff snapshot')
+                if (any(type(rate) not in (int,float) or not math.isfinite(rate) or rate<0 for rate in snapshot[4:7])
+                        or not isinstance(snapshot[7],str)):
+                    raise ValueError('invalid tariff snapshot')
+                record=TARIFF_CATALOG.get(('openai',snapshot[2],row[0]))
+                if (not isinstance(record,(tuple,list)) or len(record)!=4
+                        or any(type(rate) not in (int,float) or not math.isfinite(rate) or rate<0 for rate in record[:3])
+                        or record[3]!=TARIFF_SOURCE_URL or snapshot[4:]!=list(record)):
+                    raise ValueError('invalid tariff catalog record')
+            except (TypeError,ValueError,OverflowError):
+                raise RuntimeError('AI dispatch tariff snapshot unavailable') from None
             condition=' and tariff_snapshot is not null'
         previous='started' if target=='completed_unknown' else 'reserved'
         changed=db.execute("update ai_cost set dispatch_state=? where id=? and operation_id is not null and state='reserved' and dispatch_state=?"+condition,(target,ident,previous)).rowcount
@@ -691,17 +722,22 @@ def settle_cost(ident,response):
             if (i,k,o)!=(previous_input,previous_cached,previous_output): raise ValueError('cost_settlement_conflict')
             return 'measured'
         if state!='reserved': raise ValueError('invalid_cost_reservation_state')
-        if operation_id is not None:
-            try:
-                snapshot=json.loads(tariff_snapshot)
-                if not isinstance(snapshot,list) or len(snapshot)!=5 or snapshot[:2]!=['legacy-openai-standard-unversioned',model]: raise ValueError('invalid snapshot')
-                a,b,c=snapshot[2:]
-                if any(type(rate) not in (int,float) or not math.isfinite(rate) or rate<0 for rate in (a,b,c)): raise ValueError('invalid rates')
-            except (ValueError,TypeError,OverflowError):
-                raise ValueError('cost_tariff_snapshot_unavailable') from None
-        else:
-            if model not in RATES: raise ValueError('cost_tariff_unavailable')
-            a,b,c=RATES[model]
+        try:
+            snapshot=json.loads(tariff_snapshot)
+            if (not isinstance(snapshot,list) or len(snapshot)!=8 or snapshot[:2]!=['provider-tariff-v1','openai']
+                    or snapshot[3]!=model or not isinstance(snapshot[2],str)):
+                raise ValueError('invalid tariff snapshot')
+            if (any(type(rate) not in (int,float) or not math.isfinite(rate) or rate<0 for rate in snapshot[4:7])
+                    or not isinstance(snapshot[7],str)):
+                raise ValueError('invalid tariff snapshot')
+            record=TARIFF_CATALOG.get(('openai',snapshot[2],model))
+            if (not isinstance(record,(tuple,list)) or len(record)!=4
+                    or any(type(rate) not in (int,float) or not math.isfinite(rate) or rate<0 for rate in record[:3])
+                    or record[3]!=TARIFF_SOURCE_URL or snapshot[4:]!=list(record)):
+                raise ValueError('invalid tariff catalog record')
+            a,b,c,_source=record
+        except (ValueError,TypeError,OverflowError):
+            raise ValueError('cost_tariff_snapshot_unavailable') from None
         usd=((i-k)*a+k*b+o*c)/1000000
         if not math.isfinite(usd): raise ValueError('invalid_cost_amount')
         db.execute("update ai_cost set input=?,cached=?,output=?,usd=?,state='measured' where id=? and state='reserved'",(i,k,o,usd,ident))
@@ -734,7 +770,10 @@ def cost_overview():
     for ts,usd,state in raw:
         key=datetime.datetime.fromtimestamp(ts,tz).strftime('%Y-%m-%d'); v=daily_rows.setdefault(key,[0.0,0.0]);v[0 if state=='measured' else 1]+=usd
     unresolved={'count':unresolved_count,'truncated':unresolved_count>len(unresolved_rows),'items':[dict(zip(('id','created','model','kind','usd','dispatch_state'),row)) for row in unresolved_rows]}
-    return dict(settings=s,timezone=str(LOCAL_TZ),model=MODEL,tariff=RATES.get(MODEL),daily=d,weekly=week,monthly=m,measured=measured,reserved=max(0,ledger_month-measured),carried_reservations={'daily':carried_day,'monthly':carried_month},unresolved_reservations=unresolved,total=total,remaining=max(0,s['monthly']-m),forecast=m+rate*max(0,days-month_elapsed),calls=calls,tokens=tokens,groups=groups,recent=recent,days=daily_rows,started=started,history_note='Evidencia od V2.17; bez DPH a iných aplikácií. Nevyriešené rezervácie sa započítavajú do limitu aj po zmene obdobia. Staršiu spotrebu zadaj ručne z OpenAI Usage.')
+    tariff_version=ACTIVE_PROVIDER_TARIFFS.get(('openai',MODEL))
+    tariff_record=TARIFF_CATALOG.get(('openai',tariff_version,MODEL))
+    tariff=tariff_record[:3] if tariff_record else None
+    return dict(settings=s,timezone=str(LOCAL_TZ),model=MODEL,tariff=tariff,daily=d,weekly=week,monthly=m,measured=measured,reserved=max(0,ledger_month-measured),carried_reservations={'daily':carried_day,'monthly':carried_month},unresolved_reservations=unresolved,total=total,remaining=max(0,s['monthly']-m),forecast=m+rate*max(0,days-month_elapsed),calls=calls,tokens=tokens,groups=groups,recent=recent,days=daily_rows,started=started,history_note='Evidencia od V2.17; bez DPH a iných aplikácií. Nevyriešené rezervácie sa započítavajú do limitu aj po zmene obdobia. Staršiu spotrebu zadaj ručne z OpenAI Usage.')
 
 def heal_record(ident,status,detail,attempts,delay):
     now=time.time(); detail=str(detail)[:500]

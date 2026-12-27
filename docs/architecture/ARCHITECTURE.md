@@ -235,25 +235,26 @@ Ubuntu Resolver CI; Windows symlink coverage requires OS permission to create li
 The `ai_cost` ledger includes every unresolved reservation in both current daily
 and monthly budget exposure, including reservations from earlier periods. Cloud
 resolver reservations estimate the privacy-projected prompt sent to the provider;
-the prompt itself is not stored in the ledger. The existing tariffs are OpenAI-only:
-other cloud providers fail closed even if they report an OpenAI model name, until
-provider-specific verified tariffs and settlement are implemented. Resolver OpenAI
-requests explicitly select the default service tier assumed by the existing rates.
-If an OpenAI response explicitly reports another tier, settlement is rejected and
-exposure is retained; an omitted tier remains accepted for historical compatibility
-and is not evidence that the actual billing tier was verified. New keyed reservations
-persist their exact OpenAI rate snapshot for settlement; keyed reservations created
-before this snapshot exists cannot begin dispatch or be settled automatically and
-retain their exposure. Proven non-dispatch may still be reconciled. Legacy unkeyed
-settlement continues to use current rates. This does not account for
-all potential premiums or make the rates provider-verified or versioned; tariff
-verification and version management remain production blockers. Resolver
-cloud calls require a reservation keyed by incident ID, generation and stage. The key is
-stored atomically in the existing ledger and remains claimed even after settlement;
-replays, concurrent calls, and subsequent attempts in the same episode stage are
-blocked. This conservative policy can prevent legitimate repeated planning within an
-episode. Legacy reservations in the same session cannot be attributed safely and
-block new keyed calls. Hosts with only the old reservation contract fail closed;
+the prompt itself is not stored in the ledger. The source application defines an
+OpenAI-only, versioned tariff catalog and records the official pricing source. New
+keyed and unkeyed source reservations persist the provider, version, model, rates and
+source in a snapshot; settlement validates that snapshot against the retained catalog
+rather than the currently active rate. Catalog changes must add a new version and
+retain old entries. Anthropic and Gemini remain fail-closed. This source change does
+not independently verify actual billing tier or account for all possible premiums:
+resolver OpenAI requests select the default service tier assumed by the catalog, and
+an explicitly reported different tier is rejected while retaining exposure. An omitted
+tier is not evidence that actual billing was verified. Historical reservations without
+a tariff snapshot cannot be settled automatically and retain their exposure. The
+currently generated V2.38 release runtime still uses legacy unversioned settlement;
+a forward upgrade is required before this source behavior can be treated as deployed.
+
+Resolver cloud calls require a reservation keyed by incident ID, generation and stage.
+The key is stored atomically in the existing ledger and remains claimed even after
+settlement; replays, concurrent calls, and subsequent attempts in the same episode
+stage are blocked. This conservative policy can prevent legitimate repeated planning
+within an episode. Legacy reservations in the same session cannot be attributed safely
+and block new keyed calls. Hosts with only the old reservation contract fail closed;
 upgrades must quiesce older processes before admitting work. The separate legacy chat
 path is not covered by this resolver operation claim. This byte-based estimate is
 not a provider-guaranteed token or cost upper bound. The budget response reports
@@ -263,26 +264,26 @@ period. Keyed resolver reservations record `reserved`, `started`, or
 `not_dispatched` before external HTTP. A returned response without usage advances
 `started` to `completed_unknown` while retaining the full reservation; a crash before
 that update remains ambiguous. Keyed settlement requires `started` or
-`completed_unknown`; missing or non-dispatch evidence cannot erase exposure.
-Legacy unkeyed settlement retains its existing behavior. A started request is treated as
-potentially billed even if the process fails before sending it. The bounded unresolved
-inventory reports the persisted dispatch state; legacy rows report null because they
-have no reliable dispatch state. Operators can POST to `/budget` with the existing
-integration-admin bearer token, an allowed Host and Origin, `Content-Type:
-application/json`, and JSON fields `action` (`release_proven_not_dispatched`), `id`,
-and `reason` (1-500 printable characters; do not include secrets). Generated runtimes
-also enforce their existing administrator and request-framing gates. The ledger
-atomically releases only a keyed reservation still in `reserved` or
-`not_dispatched` dispatch state, fences any competing start, and records the decision,
-reason, prior state, released estimate, model and authenticated `integration_admin`
-role. Earlier audit rows lack the released estimate and model; they are not backfilled.
-The shared token does
-
-not identify an individual operator. Repeating the same decision is idempotent; a
-different reason conflicts. The same authenticated POST with only
-`{"action":"reconciliation_history"}` returns the newest 50 audit decisions, total
-count and truncation flag. Started, legacy and unknown cases remain reserved; no
-operation claim is removed and no request is retried. Usage reconciliation, individual
-operator attribution and disaster-recovery fencing remain required.
+`completed_unknown`; missing or non-dispatch evidence cannot erase exposure. Legacy
+unkeyed reservations created before snapshot migration fail closed in the source
+application; the generated V2.38 runtime retains its historical behavior. A started
+request is treated as potentially billed even if the process fails before sending it.
+The bounded unresolved inventory reports the persisted dispatch state; legacy rows
+report null because they have no reliable dispatch state. Operators can POST to
+`/budget` with the existing integration-admin bearer token, an allowed Host and
+Origin, `Content-Type: application/json`, and JSON fields `action`
+(`release_proven_not_dispatched`), `id`, and `reason` (1-500 printable characters; do
+not include secrets). Generated runtimes also enforce their existing administrator
+and request-framing gates. The ledger atomically releases only a keyed reservation
+still in `reserved` or `not_dispatched` dispatch state, fences any competing start,
+and records the decision, reason, prior state, released estimate, model and
+authenticated `integration_admin` role. Earlier audit rows lack the released estimate
+and model; they are not backfilled. The shared token does not identify an individual
+operator. Repeating the same decision is idempotent; a different reason conflicts.
+The same authenticated POST with only `{"action":"reconciliation_history"}` returns
+the newest 50 audit decisions, total count and truncation flag. Started, legacy and
+unknown cases remain reserved; no operation claim is removed and no request is
+retried. Usage reconciliation, individual operator attribution and disaster-recovery
+fencing remain required.
 
 V2.38 first wave (Hybrid AI Engine, Intelligent Discovery, Command Center, Infrastructure Assistant) is documented in `docs/architecture/v238-intelligent-infrastructure.md`.

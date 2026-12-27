@@ -18,6 +18,17 @@ from resolver.architecture import HttpProviderTransport, ProviderTransportConfig
 from resolver.architecture.ai_providers import ProviderResponse, normalize_provider_response
 
 ROOT = Path(__file__).resolve().parents[1]
+TEST_TARIFF_SOURCE = 'https://pricing.example.test/openai'
+
+
+def test_tariff_policy(model, rates=(1, 0.1, 2)):
+	version = 'openai-test-v1'
+	return {
+		'RATES': {model: rates},
+		'TARIFF_SOURCE_URL': TEST_TARIFF_SOURCE,
+		'TARIFF_CATALOG': {('openai', version, model): (*rates, TEST_TARIFF_SOURCE)},
+		'ACTIVE_PROVIDER_TARIFFS': {('openai', model): version},
+	}
 
 
 def compile_cloud(node, namespace):
@@ -161,7 +172,7 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 				settings = {'calls':500, 'daily':0.01, 'monthly':0.01, 'incident':0.01, 'prior_today_usd':0, 'prior_month_usd':0}
 				def cost_sum(db, where='', args=()):
 					return db.execute('SELECT COALESCE(SUM(usd),0) FROM ai_cost ' + where, args).fetchone()[0]
-				ledger = {'sqlite3':sqlite3, 'DB':database, 'RATES':{'model-x':(1,0.1,2)}, 'json':json, 'math':math,
+				ledger = {'sqlite3':sqlite3, 'DB':database, **test_tariff_policy('model-x'), 'json':json, 'math':math,
 						  'uuid':uuid, 'time':time, 'periods':lambda:(None,0,0), 'budget_settings':lambda db:settings, 'cost_sum':cost_sum}
 				exec(compile(ast.Module(body=[reserve], type_ignores=[]), '<reservation>', 'exec'), ledger)
 				transport = SimpleNamespace(openai=Mock(return_value=ProviderResponse('advisory')), anthropic=Mock(), gemini=Mock())
@@ -241,7 +252,7 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 				settings={'calls':500,'daily':1,'monthly':1,'incident':1,'prior_today_usd':0,'prior_month_usd':0}
 				def cost_sum(db, where='', args=()):
 					return db.execute('SELECT COALESCE(SUM(usd),0) FROM ai_cost '+where,args).fetchone()[0]
-				ledger={'sqlite3':sqlite3,'DB':database,'RATES':{'model-x':(1,0.1,2)},'json':json,'math':math,
+				ledger={'sqlite3':sqlite3,'DB':database,**test_tariff_policy('model-x'),'json':json,'math':math,
 					'uuid':uuid,'time':time,'periods':lambda:(None,0,0),'budget_settings':lambda db:settings,'cost_sum':cost_sum}
 				exec(compile(ast.Module(body=[reserve,transition],type_ignores=[]),'<reservation>','exec'),ledger)
 				def ambiguous(*_):
@@ -328,7 +339,7 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 				settings={'calls':500,'daily':1,'monthly':1,'incident':1,'prior_today_usd':0,'prior_month_usd':0}
 				def cost_sum(db,where='',args=()):
 					return db.execute('SELECT COALESCE(SUM(usd),0) FROM ai_cost '+where,args).fetchone()[0]
-				ledger={'sqlite3':sqlite3,'DB':database,'RATES':{'model-x':(1,0.1,2)},'json':json,'math':math,
+				ledger={'sqlite3':sqlite3,'DB':database,**test_tariff_policy('model-x'),'json':json,'math':math,
 					'uuid':uuid,'time':time,'periods':lambda:(None,0,0),'budget_settings':lambda db:settings,'cost_sum':cost_sum}
 				exec(compile(ast.Module(body=nodes,type_ignores=[]),'<ledger>','exec'),ledger)
 				opener=Mock()
@@ -386,7 +397,7 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 			with closing(sqlite3.connect(database)) as db, db:
 				db.execute('CREATE TABLE ai_cost (id TEXT PRIMARY KEY, model TEXT, input INTEGER, cached INTEGER, output INTEGER, usd REAL, state TEXT)')
 				db.execute("INSERT INTO ai_cost VALUES ('reservation-id','model-x',0,0,0,0.5,'reserved')")
-			settle_globals = {'sqlite3': sqlite3, 'DB': database, 'RATES': {'model-x': (1, 1, 1)}}
+			settle_globals = {'sqlite3': sqlite3, 'DB': database, **test_tariff_policy('model-x', (1, 1, 1)), 'json': json, 'math': math}
 			exec(compile(ast.Module(body=[settle], type_ignores=[]), '<settlement>', 'exec'), settle_globals)
 			transport = SimpleNamespace(openai=Mock(return_value=ProviderResponse('advisory')))
 			db = SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchall=lambda: []))

@@ -20,6 +20,16 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
+TEST_TARIFF_SOURCE = 'https://pricing.example.test/openai'
+
+
+def test_tariff_policy(model, rates=(1, 0.1, 2), version='openai-test-v1'):
+	return {
+		'RATES': {model: rates},
+		'TARIFF_SOURCE_URL': TEST_TARIFF_SOURCE,
+		'TARIFF_CATALOG': {('openai', version, model): (*rates, TEST_TARIFF_SOURCE)},
+		'ACTIVE_PROVIDER_TARIFFS': {('openai', model): version},
+	}
 
 
 class AiCostSettlementTests(unittest.TestCase):
@@ -41,14 +51,15 @@ class AiCostSettlementTests(unittest.TestCase):
 		self.addCleanup(temp.cleanup)
 		self.database = str(Path(temp.name) / 'cost.sqlite')
 		with closing(sqlite3.connect(self.database)) as db, db:
-			db.execute('CREATE TABLE ai_cost (id TEXT PRIMARY KEY, model TEXT, input INTEGER, cached INTEGER, output INTEGER, usd REAL, state TEXT)')
+			db.execute('CREATE TABLE ai_cost (id TEXT PRIMARY KEY, model TEXT, input INTEGER, cached INTEGER, output INTEGER, usd REAL, state TEXT, tariff_snapshot TEXT)')
 
 	def insert_reservation(self, ident):
+		snapshot=json.dumps(['provider-tariff-v1','openai','openai-test-v1','model',1,0.1,2,TEST_TARIFF_SOURCE],separators=(',',':'))
 		with closing(sqlite3.connect(self.database)) as db, db:
-			db.execute('INSERT INTO ai_cost VALUES (?,?,0,0,0,?,?)', (ident, 'model', 0.5, 'reserved'))
+			db.execute('INSERT INTO ai_cost VALUES (?,?,0,0,0,?,?,?)', (ident, 'model', 0.5, 'reserved', snapshot))
 
 	def settle_function(self, name):
-		namespace = {'sqlite3': sqlite3, 'DB': self.database, 'RATES': {'model': (1, 0.1, 2)}}
+		namespace = {'sqlite3': sqlite3, 'DB': self.database, **test_tariff_policy('model')}
 		exec(compile(ast.Module(body=[self.nodes[name]], type_ignores=[]), '<settlement>', 'exec'), namespace)
 		return namespace['settle_cost']
 
@@ -101,7 +112,7 @@ class AiCostSettlementTests(unittest.TestCase):
 				usage = {'usage': {'input_tokens': 2, 'output_tokens': 3}}
 				with closing(sqlite3.connect(self.database)) as db, db:
 					db.execute('UPDATE ai_cost SET model=? WHERE id=?', ('unknown', ident))
-				with self.assertRaisesRegex(ValueError, 'cost_tariff_unavailable'):
+				with self.assertRaisesRegex(ValueError, 'cost_tariff_(?:snapshot_)?unavailable'):
 					settle(ident, usage)
 				self.assertEqual(self.row(ident), (0, 0, 0, 0.5, 'reserved'))
 				with closing(sqlite3.connect(self.database)) as db, db:
@@ -199,7 +210,7 @@ class AiCostReservationTests(unittest.TestCase):
 		settings.update(settings_override or {})
 		def cost_sum(db, where='', args=()):
 			return db.execute('SELECT COALESCE(SUM(usd),0) FROM ai_cost ' + where, args).fetchone()[0]
-		namespace = {'sqlite3':sqlite3, 'DB':self.database, 'RATES':{'model':(1,0.1,2)},
+		namespace = {'sqlite3':sqlite3, 'DB':self.database, **test_tariff_policy('model'),
 					 'json':json, 'math':math, 'uuid':uuid, 'time':time,
 					 'periods':lambda: (None, day, month), 'budget_settings':lambda db:settings, 'cost_sum':cost_sum}
 		exec(compile(ast.Module(body=[self.nodes[name]], type_ignores=[]), '<reservation>', 'exec'), namespace)
@@ -250,7 +261,7 @@ class AiCostReservationTests(unittest.TestCase):
 					outcomes = list(pool.map(lambda _: attempt(), range(2)))
 				self.assertEqual(outcomes.count('AI operation already reserved; reconciliation required'), 1)
 				reservation = next(value for value in outcomes if value != 'AI operation already reserved; reconciliation required')
-				settle_env = {'sqlite3':sqlite3, 'DB':self.database, 'RATES':{'model':(1,0.1,2)}}
+				settle_env = {'sqlite3':sqlite3, 'DB':self.database, **test_tariff_policy('model'), 'json':json, 'math':math}
 				exec(compile(ast.Module(body=[self.settlements[name],self.transitions[name]],type_ignores=[]),'<settlement>','exec'),settle_env)
 				settle_env['transition_cost_dispatch'](reservation,'started')
 				self.assertEqual(settle_env['settle_cost'](reservation, {'usage':{'input_tokens':2,'output_tokens':1}}), 'measured')
@@ -281,7 +292,7 @@ class AiCostReservationTests(unittest.TestCase):
 			with self.subTest(runtime=name):
 				reserve=self.reserve_function(name)
 				ident=reserve({'model':'model','max_output_tokens':100},name,True,operation_id='resolver:'+'a'*64)
-				env={'sqlite3':sqlite3,'DB':self.database,'RATES':{'model':(1,0.1,2)}}
+				env={'sqlite3':sqlite3,'DB':self.database,**test_tariff_policy('model'),'json':json,'math':math}
 				exec(compile(ast.Module(body=[self.settlements[name],self.transitions[name]],type_ignores=[]),'<settlement>','exec'),env)
 				for dispatch in ('reserved','not_dispatched',None):
 					with closing(sqlite3.connect(self.database)) as db,db:
@@ -308,7 +319,7 @@ class AiCostReservationTests(unittest.TestCase):
 				reserve=self.reserve_function(name)
 				key='resolver:'+'a'*64
 				ident=reserve({'model':'model','max_output_tokens':100},name,True,operation_id=key)
-				env={'sqlite3':sqlite3,'DB':self.database,'RATES':{'model':(1,0.1,2)},'time':time,'math':math}
+				env={'sqlite3':sqlite3,'DB':self.database,**test_tariff_policy('model'),'json':json,'time':time,'math':math}
 				exec(compile(ast.Module(body=[self.transitions[name],self.settlements[name],self.reconciliations[name]],type_ignores=[]),'<ledger>','exec'),env)
 				transition=env['transition_cost_dispatch']
 				with self.assertRaisesRegex(RuntimeError,'reservation is not available'):
@@ -338,7 +349,7 @@ class AiCostReservationTests(unittest.TestCase):
 		for name in self.nodes:
 			with self.subTest(runtime=name):
 				ident=self.reserve_function(name)({'model':'model','max_output_tokens':100},name,True,operation_id='resolver:'+'a'*64)
-				env={'sqlite3':sqlite3,'DB':self.database,'RATES':{'model':(1,0.1,2)}}
+				env={'sqlite3':sqlite3,'DB':self.database,**test_tariff_policy('model'),'json':json,'math':math}
 				exec(compile(ast.Module(body=[self.transitions[name],self.settlements[name]],type_ignores=[]),'<ledger>','exec'),env)
 				env['transition_cost_dispatch'](ident,'started')
 				barrier=threading.Barrier(2)
@@ -359,31 +370,44 @@ class AiCostReservationTests(unittest.TestCase):
 					db.execute('DELETE FROM ai_cost')
 					db.execute('DELETE FROM usage')
 
-	def test_keyed_tariff_snapshot_survives_rate_changes_and_invalid_history(self):
+	def test_versioned_tariff_snapshot_survives_rate_changes_and_rejects_tampering(self):
 		usage={'usage':{'input_tokens':10,'input_tokens_details':{'cached_tokens':2},'output_tokens':3}}
-		for name in self.nodes:
+		for name in ('source',):
 			with self.subTest(runtime=name):
 				reserve=self.reserve_function(name)
 				ident=reserve({'model':'model','max_output_tokens':100},name,True,operation_id='resolver:'+'a'*64)
-				env={'sqlite3':sqlite3,'DB':self.database,'RATES':{'model':(99,99,99)}}
+				env={'sqlite3':sqlite3,'DB':self.database,**test_tariff_policy('model'),'json':json,'math':math}
 				exec(compile(ast.Module(body=[self.settlements[name],self.transitions[name]],type_ignores=[]),'<settlement>','exec'),env)
 				env['transition_cost_dispatch'](ident,'started')
 				with closing(sqlite3.connect(self.database)) as db:
 					snapshot,amount=db.execute('SELECT tariff_snapshot,usd FROM ai_cost WHERE id=?',(ident,)).fetchone()
-				self.assertEqual(json.loads(snapshot),['legacy-openai-standard-unversioned','model',1,0.1,2])
-				for invalid in (None,'not json','[]',json.dumps(['legacy-openai-standard-unversioned','other',1,0.1,2]),
-								json.dumps(['unknown','model',1,0.1,2]),json.dumps(['legacy-openai-standard-unversioned','model',-1,0.1,2]),
-								json.dumps(['legacy-openai-standard-unversioned','model',True,0.1,2]),
-								json.dumps(['legacy-openai-standard-unversioned','model',float('nan'),0.1,2])):
+				expected=['provider-tariff-v1','openai','openai-test-v1','model',1,0.1,2,TEST_TARIFF_SOURCE]
+				self.assertEqual(json.loads(snapshot),expected)
+				invalid_snapshots=(
+					None,'not json','[]',
+					json.dumps(['provider-tariff-v1','anthropic','openai-test-v1','model',1,0.1,2,TEST_TARIFF_SOURCE]),
+					json.dumps(['provider-tariff-v1','openai','openai-test-v1','other',1,0.1,2,TEST_TARIFF_SOURCE]),
+					json.dumps(['provider-tariff-v1','openai','unknown-version','model',1,0.1,2,TEST_TARIFF_SOURCE]),
+					json.dumps(['provider-tariff-v1','openai','openai-test-v1','model',9,0.1,2,TEST_TARIFF_SOURCE]),
+					json.dumps(['provider-tariff-v1','openai','openai-test-v1','model',True,0.1,2,TEST_TARIFF_SOURCE]),
+					json.dumps(['provider-tariff-v1','openai','openai-test-v1','model',1,0.1,2,'https://attacker.invalid']),
+					json.dumps(['provider-tariff-v1','openai','openai-test-v1','model',float('nan'),0.1,2,TEST_TARIFF_SOURCE]),
+				)
+				for invalid in invalid_snapshots:
 					with closing(sqlite3.connect(self.database)) as db,db:
-						db.execute('UPDATE ai_cost SET tariff_snapshot=? WHERE id=?',(invalid,ident))
+						db.execute("UPDATE ai_cost SET tariff_snapshot=?,dispatch_state='reserved',state='reserved',input=0,cached=0,output=0 WHERE id=?",(invalid,ident))
+					with self.assertRaisesRegex(RuntimeError,'AI dispatch tariff snapshot unavailable'):
+						env['transition_cost_dispatch'](ident,'started')
+					with closing(sqlite3.connect(self.database)) as db,db:
+						db.execute("UPDATE ai_cost SET dispatch_state='started' WHERE id=?",(ident,))
 					with self.assertRaisesRegex(ValueError,'cost_tariff_snapshot_unavailable'):
 						env['settle_cost'](ident,usage)
 					with closing(sqlite3.connect(self.database)) as db:
 						self.assertEqual(db.execute('SELECT state,usd FROM ai_cost WHERE id=?',(ident,)).fetchone(),('reserved',amount))
 				with closing(sqlite3.connect(self.database)) as db,db:
 					db.execute('UPDATE ai_cost SET tariff_snapshot=? WHERE id=?',(snapshot,ident))
-				env['RATES'].clear()
+				env['ACTIVE_PROVIDER_TARIFFS'][('openai','model')]='openai-test-v2'
+				env['TARIFF_CATALOG'][('openai','openai-test-v2','model')]=(99,99,99,TEST_TARIFF_SOURCE)
 				self.assertEqual(env['settle_cost'](ident,usage),'measured')
 				self.assertEqual(env['settle_cost'](ident,usage),'measured')
 				with closing(sqlite3.connect(self.database)) as db,db:
@@ -391,15 +415,38 @@ class AiCostReservationTests(unittest.TestCase):
 					db.execute('DELETE FROM ai_cost')
 					db.execute('DELETE FROM usage')
 
+	def test_unkeyed_tariff_snapshot_is_immutable_and_legacy_missing_snapshot_fails_closed(self):
+		name='source'
+		reserve=self.reserve_function(name)
+		ident=reserve({'model':'model','max_output_tokens':100},'session',True)
+		with closing(sqlite3.connect(self.database)) as db:
+			columns={row[1] for row in db.execute('PRAGMA table_info(ai_cost)')}
+			self.assertIn('tariff_snapshot',columns)
+			self.assertNotIn('operation_id',columns)
+			snapshot,estimate=db.execute('SELECT tariff_snapshot,usd FROM ai_cost WHERE id=?',(ident,)).fetchone()
+		env={'sqlite3':sqlite3,'DB':self.database,**test_tariff_policy('model'),'json':json,'math':math}
+		exec(compile(ast.Module(body=[self.settlements[name]],type_ignores=[]),'<settlement>','exec'),env)
+		env['ACTIVE_PROVIDER_TARIFFS'][('openai','model')]='openai-test-v2'
+		env['TARIFF_CATALOG'][('openai','openai-test-v2','model')]=(99,99,99,TEST_TARIFF_SOURCE)
+		usage={'usage':{'input_tokens':4,'output_tokens':2}}
+		self.assertEqual(env['settle_cost'](ident,usage),'measured')
+		with closing(sqlite3.connect(self.database)) as db,db:
+			self.assertAlmostEqual(db.execute('SELECT usd FROM ai_cost WHERE id=?',(ident,)).fetchone()[0],8/1000000)
+			db.execute("UPDATE ai_cost SET state='reserved',input=0,cached=0,output=0,usd=?,tariff_snapshot=NULL WHERE id=?",(estimate,ident))
+		with self.assertRaisesRegex(ValueError,'cost_tariff_snapshot_unavailable'):
+			env['settle_cost'](ident,usage)
+		with closing(sqlite3.connect(self.database)) as db:
+			self.assertEqual(db.execute('SELECT state,usd FROM ai_cost WHERE id=?',(ident,)).fetchone(),('reserved',estimate))
+
 	def test_missing_snapshot_prevents_dispatch_but_allows_non_dispatch(self):
-		for name in self.nodes:
+		for name in ('source',):
 			with self.subTest(runtime=name):
 				ident=self.reserve_function(name)({'model':'model','max_output_tokens':100},name,True,operation_id='resolver:'+'a'*64)
-				env={'sqlite3':sqlite3,'DB':self.database}
+				env={'sqlite3':sqlite3,'DB':self.database,**test_tariff_policy('model'),'json':json,'math':math}
 				exec(compile(ast.Module(body=[self.transitions[name]],type_ignores=[]),'<transition>','exec'),env)
 				with closing(sqlite3.connect(self.database)) as db,db:
 					db.execute('UPDATE ai_cost SET tariff_snapshot=NULL WHERE id=?',(ident,))
-				with self.assertRaisesRegex(RuntimeError,'AI dispatch reservation is not available'):
+				with self.assertRaisesRegex(RuntimeError,'AI dispatch tariff snapshot unavailable'):
 					env['transition_cost_dispatch'](ident,'started')
 				self.assertEqual(env['transition_cost_dispatch'](ident,'not_dispatched'),'not_dispatched')
 				with closing(sqlite3.connect(self.database)) as db,db:
@@ -414,7 +461,7 @@ class AiCostReservationTests(unittest.TestCase):
 				with closing(sqlite3.connect(database)) as db,db:
 					db.execute('CREATE TABLE ai_cost (id TEXT PRIMARY KEY, model TEXT, input INTEGER, cached INTEGER, output INTEGER, usd REAL, state TEXT, operation_id TEXT, dispatch_state TEXT)')
 					db.execute('INSERT INTO ai_cost VALUES (?,?,0,0,0,?,?,?,?)',('old','model',0.5,'reserved','resolver:'+'a'*64,'reserved'))
-				env={'sqlite3':sqlite3,'DB':database,'RATES':{'model':(1,0.1,2)}}
+				env={'sqlite3':sqlite3,'DB':database,**test_tariff_policy('model'),'json':json,'math':math}
 				exec(compile(ast.Module(body=[self.transitions[name],self.settlements[name]],type_ignores=[]),'<old-ledger>','exec'),env)
 				with self.assertRaisesRegex(RuntimeError,'AI dispatch tariff snapshot unavailable'):
 					env['transition_cost_dispatch']('old','started')
@@ -430,7 +477,7 @@ class AiCostReservationTests(unittest.TestCase):
 			with self.subTest(runtime=name):
 				reserve=self.reserve_function(name)
 				ident=reserve({'model':'model','max_output_tokens':100},name,True,operation_id='resolver:'+'a'*64)
-				env={'sqlite3':sqlite3,'DB':self.database}
+				env={'sqlite3':sqlite3,'DB':self.database,**test_tariff_policy('model'),'json':json,'math':math}
 				exec(compile(ast.Module(body=[self.transitions[name]],type_ignores=[]),'<dispatch-transition>','exec'),env)
 				transition=env['transition_cost_dispatch']
 				barrier=threading.Barrier(2)
@@ -460,7 +507,7 @@ class AiCostReservationTests(unittest.TestCase):
 				ident=reserve({'model':'model','max_output_tokens':100},name,True,operation_id='resolver:'+'a'*64)
 				with closing(sqlite3.connect(self.database)) as db:
 					original_usd=db.execute('SELECT usd FROM ai_cost WHERE id=?',(ident,)).fetchone()[0]
-				env={'sqlite3':sqlite3,'DB':self.database,'time':time,'math':math}
+				env={'sqlite3':sqlite3,'DB':self.database,**test_tariff_policy('model'),'time':time,'math':math,'json':json}
 				exec(compile(ast.Module(body=[self.transitions[name],self.reconciliations[name]],type_ignores=[]),'<reconcile>','exec'),env)
 				barrier=threading.Barrier(2)
 				def attempt(action):
@@ -541,7 +588,7 @@ class AiCostReservationTests(unittest.TestCase):
 				ident=reserve(payload,name,True,operation_id='resolver:'+'a'*64)
 				legacy=reserve(payload,'legacy',True)
 				started=reserve(payload,'other',True,operation_id='resolver:'+'b'*64)
-				env={'sqlite3':sqlite3,'DB':self.database,'time':time,'math':math,'json':json,'os':os,'KEY':'test-key'}
+				env={'sqlite3':sqlite3,'DB':self.database,**test_tariff_policy('model'),'time':time,'math':math,'json':json,'os':os,'KEY':'test-key'}
 				exec(compile(ast.Module(body=[self.transitions[name],self.reconciliations[name],self.histories[name],self.handlers[name]],type_ignores=[]),'<handler>','exec'),env)
 				env['transition_cost_dispatch'](started,'started')
 				def request(body, token, origin='http://localhost:8090'):
@@ -638,9 +685,13 @@ class AiCostReservationTests(unittest.TestCase):
 			for expected, settings in (('daily', {'daily':0.005, 'monthly':1.0}), ('monthly', {'daily':1.0, 'monthly':0.005})):
 				with self.subTest(runtime=name, limit=expected):
 					reserve = self.reserve_function(name, day=200, month=100, settings_override=settings)
+					snapshot=json.dumps(['provider-tariff-v1','openai','openai-test-v1','model',1,0.1,2,TEST_TARIFF_SOURCE],separators=(',',':'))
 					with closing(sqlite3.connect(self.database)) as db, db:
-						db.execute('INSERT INTO ai_cost VALUES (?,?,?,?,?,?,?,?,?,?)', ('old', 1, 'other', 'chat', 'model', 0, 0, 0, 0.003, 'reserved'))
-					namespace = {'sqlite3':sqlite3, 'DB':self.database, 'RATES':{'model':(1,0.1,2)}}
+						columns={row[1] for row in db.execute('PRAGMA table_info(ai_cost)')}
+						if 'tariff_snapshot' not in columns:
+							db.execute('ALTER TABLE ai_cost ADD COLUMN tariff_snapshot TEXT')
+						db.execute('INSERT INTO ai_cost (id,ts,session,kind,model,input,cached,output,usd,state,tariff_snapshot) VALUES (?,?,?,?,?,?,?,?,?,?,?)', ('old', 1, 'other', 'chat', 'model', 0, 0, 0, 0.003, 'reserved', snapshot))
+					namespace = {'sqlite3':sqlite3, 'DB':self.database, **test_tariff_policy('model'), 'json':json, 'math':math}
 					exec(compile(ast.Module(body=[self.settlements[name]],type_ignores=[]),'<settlement>','exec'),namespace)
 					self.assertEqual(namespace['settle_cost']('old', {}), 'reconciliation_required')
 					with self.assertRaisesRegex(RuntimeError, 'AI budget blocked: '+expected):
@@ -668,9 +719,9 @@ class AiCostReservationTests(unittest.TestCase):
 			return db.execute('SELECT COALESCE(SUM(usd),0) FROM ai_cost ' + where, args).fetchone()[0]
 		for name, node in self.overviews.items():
 			with self.subTest(runtime=name):
-				namespace = {'sqlite3':sqlite3, 'DB':self.database, 'budget_settings':lambda db:settings,
+				namespace = {'sqlite3':sqlite3, 'DB':self.database, **test_tariff_policy('model'), 'budget_settings':lambda db:settings,
 							 'periods':lambda:(now,day,month), 'LOCAL_TZ':datetime.timezone.utc, 'datetime':datetime,
-							 'calendar':calendar, 'time':time, 'MODEL':'model', 'RATES':{}, 'cost_sum':cost_sum}
+							 'calendar':calendar, 'time':time, 'MODEL':'model', 'cost_sum':cost_sum}
 				exec(compile(ast.Module(body=[node],type_ignores=[]),'<overview>','exec'),namespace)
 				result = namespace['cost_overview']()
 				self.assertEqual(result['daily'], 10.0)
@@ -711,12 +762,12 @@ class AiCostReservationTests(unittest.TestCase):
 				first=reserve({'model':'model','max_output_tokens':100},'first',True,operation_id='resolver:'+'a'*64)
 				second=reserve({'model':'model','max_output_tokens':100},'second',True,operation_id='resolver:'+'b'*64)
 				legacy=reserve({'model':'model','max_output_tokens':100},'legacy',True)
-				env={'sqlite3':sqlite3,'DB':self.database}
+				env={'sqlite3':sqlite3,'DB':self.database,**test_tariff_policy('model'),'json':json,'math':math}
 				exec(compile(ast.Module(body=[self.transitions[name]],type_ignores=[]),'<transition>','exec'),env)
 				env['transition_cost_dispatch'](first,'not_dispatched')
 				env['transition_cost_dispatch'](second,'started')
-				env.update(budget_settings=lambda db:settings,periods=lambda:(now,0,0),LOCAL_TZ=datetime.timezone.utc,
-					datetime=datetime,calendar=calendar,time=time,MODEL='model',RATES={},cost_sum=cost_sum)
+				env.update(test_tariff_policy('model'),budget_settings=lambda db:settings,periods=lambda:(now,0,0),LOCAL_TZ=datetime.timezone.utc,
+					datetime=datetime,calendar=calendar,time=time,MODEL='model',cost_sum=cost_sum)
 				exec(compile(ast.Module(body=[node],type_ignores=[]),'<overview>','exec'),env)
 				items=env['cost_overview']()['unresolved_reservations']['items']
 				self.assertEqual({row['id']:row['dispatch_state'] for row in items},{first:'not_dispatched',second:'started',legacy:None})
