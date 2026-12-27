@@ -1,6 +1,6 @@
 # Phase XXVIII status — effective priority, topology evidence, zero-touch stop
 
-Historical test names below are retained for the audited revision. Current suites: `tests/test_software_recovery_acceptance.py` and `tests/test_software_acceptance_guards.py`.
+Historical test names below are retained for the audited revision. Current suites include `tests/test_software_recovery_acceptance.py`, `tests/test_software_acceptance_guards.py` and `tests/test_software_recovery_runtime_integration.py`.
 
 **Audited start HEAD:** `a287aa07328a8a515addc1fc46fdad5db8dde538` (preserve XXVII; branch tip was `0041371`)  
 **Software tip:** `f6a89a1bbd83dfcf97e29d4d4a2f28189b8865e6` (implementation `c99f4f7`)  

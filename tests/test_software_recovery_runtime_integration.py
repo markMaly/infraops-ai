@@ -1,4 +1,4 @@
-"""Phase XXIV/XXV runtime integration tests (fixtures seed authority; production never does)."""
+"""Software recovery integration tests; authority seeding is test-only."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 _TESTS = Path(__file__).resolve().parent
 if str(_TESTS) not in sys.path:
     sys.path.insert(0, str(_TESTS))
-from phase25_test_fixtures import (  # noqa: E402
+from recovery_authority_fixtures import (  # noqa: E402
     lab_enrollment_revalidate,
     real_clear_emergency_stop,
     seed_isolated_claim_prerequisites,
@@ -59,9 +59,9 @@ def _fence_db(path, *, token, dispatch, target, incident, generation, operation=
     return str(path.resolve())
 
 
-class Phase24RuntimeIntegrationTests(unittest.TestCase):
+class SoftwareRecoveryRuntimeIntegrationTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-p24-")
+        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-recovery-")
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         os.chmod(self.base, 0o700)

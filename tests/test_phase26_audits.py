@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 _TESTS = Path(__file__).resolve().parent
 if str(_TESTS) not in sys.path:
     sys.path.insert(0, str(_TESTS))
-from phase25_test_fixtures import (  # noqa: E402
+from recovery_authority_fixtures import (  # noqa: E402
     lab_enrollment_revalidate,
     real_clear_emergency_stop,
     seed_isolated_claim_prerequisites,

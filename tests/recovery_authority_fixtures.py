@@ -1,4 +1,4 @@
-"""Phase XXV isolated test fixtures — never import from production recovery paths.
+"""Isolated recovery authority fixtures — never import from production paths.
 
 Synthetic reservation/fence/case seeding belongs here only. Production code must
 deny missing authority rather than manufacturing it.

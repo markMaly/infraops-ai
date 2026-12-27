@@ -1,6 +1,6 @@
 # Phase XXV status — production runtime consolidation
 
-Historical test names below are retained for the audited revision. Current suites: `tests/test_software_recovery_acceptance.py` and `tests/test_software_acceptance_guards.py`.
+Historical test names below are retained for the audited revision. Current acceptance suites: `tests/test_software_recovery_acceptance.py` and `tests/test_software_acceptance_guards.py`. Current integration suites: `tests/test_software_recovery_runtime_integration.py` and `tests/test_generated_recovery_claim_lifecycle.py`; the fixture is `tests/recovery_authority_fixtures.py`.
 
 **Audited start HEAD:** `e31ad2292a68969a9f636b09df1be8a57fa028e8`  
 **Software tip (implementation):** `14a51885e772bf82f62f192419bcafd6c74a4330`  

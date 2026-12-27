@@ -1,4 +1,4 @@
-"""Phase XXIV/XXV generated artifact + claim lifecycle regressions."""
+"""Generated artifact and recovery claim lifecycle regressions."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 _TESTS = Path(__file__).resolve().parent
 if str(_TESTS) not in sys.path:
     sys.path.insert(0, str(_TESTS))
-from phase25_test_fixtures import (  # noqa: E402
+from recovery_authority_fixtures import (  # noqa: E402
     lab_enrollment_revalidate,
     real_clear_emergency_stop,
     seed_isolated_claim_prerequisites,
@@ -35,7 +35,7 @@ def _private_db(folder: Path, name: str) -> Path:
     return path
 
 
-class Phase24GeneratedRuntimeLifecycleTests(unittest.TestCase):
+class GeneratedRecoveryClaimLifecycleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         tests_dir = str(ROOT / "tests")

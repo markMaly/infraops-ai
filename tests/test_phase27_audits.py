@@ -18,7 +18,7 @@ if str(_TESTS) not in sys.path:
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from phase25_test_fixtures import (  # noqa: E402
+from recovery_authority_fixtures import (  # noqa: E402
     lab_enrollment_revalidate,
     real_clear_emergency_stop,
     seed_isolated_claim_prerequisites,
