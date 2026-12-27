@@ -528,6 +528,33 @@ def _load_bind() -> dict:
     return json.loads(BIND_PATH.read_text(encoding="utf-8"))
 
 
+def _release_identity_error(inputs: dict, release: dict) -> str | None:
+    fields = ("app_py_sha256", "executor_sha256", "release_content_sha256")
+    for field in fields:
+        value = inputs.get(field)
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+            return f"invalid_bind_digest:{field}"
+    agent = release.get("agent")
+    executor = release.get("executor")
+    if not isinstance(agent, bytes) or not isinstance(executor, bytes) or not agent or not executor:
+        return "generated_artifact_bytes_missing"
+    computed = {
+        "agent_sha256": hashlib.sha256(agent).hexdigest(),
+        "executor_sha256": hashlib.sha256(executor).hexdigest(),
+        "release_content_sha256": hashlib.sha256(agent + b"\0" + executor).hexdigest(),
+    }
+    for field, digest in computed.items():
+        if release.get(field) != digest:
+            return f"generated_artifact_digest_mismatch:{field}"
+    if computed["agent_sha256"] != inputs["app_py_sha256"]:
+        return "agent_sha_drift"
+    if computed["executor_sha256"] != inputs["executor_sha256"]:
+        return "executor_sha_drift"
+    if computed["release_content_sha256"] != inputs["release_content_sha256"]:
+        return "release_content_sha_drift"
+    return None
+
+
 def _discover_tip_local_v2381_bind() -> Path | None:
     """Pick a tip-local bind under docs/v2381/*-tip-local/ declaring tip_local_only.
 
@@ -1468,6 +1495,9 @@ def run_acceptance(
                 "verify_agent_executor_shas",
                 f"executor_sha_drift:generated={actual_executor} bind={bind_executor}",
             )
+        identity_error = _release_identity_error(inputs, release)
+        if identity_error:
+            return _fail("verify_agent_executor_shas", identity_error)
         stages.ok()
 
         work = Path(tempfile.mkdtemp(prefix="aud-r4-08-"))

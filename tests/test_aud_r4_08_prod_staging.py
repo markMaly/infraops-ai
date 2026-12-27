@@ -1,6 +1,7 @@
 """AUD-R4-08 / AUD-R5-03: Debian staging kept; prod-equivalent accept + fail diagnostics."""
 from __future__ import annotations
 
+import hashlib
 import json
 import pathlib
 import tempfile
@@ -256,6 +257,67 @@ class AudR408ProdStagingTests(unittest.TestCase):
             accept._write_evidence(evidence_dir, bad)
             loaded = json.loads((evidence_dir / accept.EVIDENCE_NAME).read_text(encoding="utf-8"))
             self.assertEqual(loaded["status"], "FAIL")
+
+    def test_artifact_identity_checks_actual_bytes_and_combined_bind(self):
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        agent, executor = b'agent', b'executor'
+        release = {
+            'agent': agent,
+            'executor': executor,
+            'agent_sha256': hashlib.sha256(agent).hexdigest(),
+            'executor_sha256': hashlib.sha256(executor).hexdigest(),
+            'release_content_sha256': hashlib.sha256(agent + b'\0' + executor).hexdigest(),
+        }
+        inputs = {
+            'app_py_sha256': release['agent_sha256'],
+            'executor_sha256': release['executor_sha256'],
+            'release_content_sha256': release['release_content_sha256'],
+        }
+        self.assertIsNone(accept._release_identity_error(inputs, release))
+        for field in inputs:
+            with self.subTest(field=field):
+                invalid = dict(inputs, **{field: ''})
+                self.assertEqual(accept._release_identity_error(invalid, release), f'invalid_bind_digest:{field}')
+        for field in ('agent', 'executor'):
+            with self.subTest(field=field):
+                tampered = dict(release, **{field: b'tampered'})
+                self.assertEqual(accept._release_identity_error(inputs, tampered), f'generated_artifact_digest_mismatch:{field}_sha256')
+        self.assertEqual(accept._release_identity_error(inputs, dict(release, executor=b'')), 'generated_artifact_bytes_missing')
+        self.assertEqual(accept._release_identity_error(dict(inputs, app_py_sha256='0' * 64), release), 'agent_sha_drift')
+        self.assertEqual(accept._release_identity_error(dict(inputs, executor_sha256='0' * 64), release), 'executor_sha_drift')
+        self.assertEqual(accept._release_identity_error(dict(inputs, release_content_sha256='0' * 64), release), 'release_content_sha_drift')
+
+    def test_combined_digest_mismatch_stops_before_image_build(self):
+        import sys
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        agent, executor = b'agent', b'executor'
+        release = {
+            'agent': agent, 'executor': executor,
+            'agent_sha256': hashlib.sha256(agent).hexdigest(),
+            'executor_sha256': hashlib.sha256(executor).hexdigest(),
+            'release_content_sha256': hashlib.sha256(agent + b'\0' + executor).hexdigest(),
+        }
+        bind = {'image': {'id': 'candidate'}, 'build_inputs': {
+            'app_py_sha256': release['agent_sha256'],
+            'executor_sha256': release['executor_sha256'],
+            'release_content_sha256': '0' * 64,
+        }}
+        generator = mock.MagicMock()
+        generator.generate_release_agent_v2381.return_value = release
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.dict(sys.modules, {'release_agent_artifact': generator}), \
+             mock.patch.object(accept, '_assert_debian_staging_preserved', return_value={}), \
+             mock.patch.object(accept, '_git_checkout_sha', return_value='c' * 40), \
+             mock.patch.object(accept, '_load_v2381_bind', return_value=bind), \
+             mock.patch.object(accept, '_build_managed_image') as build:
+            report = accept.run_acceptance(evidence_dir=pathlib.Path(tmp), lane=accept.LANE_V2381_HOTFIX)
+            self.assertEqual(report['status'], 'FAIL')
+            self.assertEqual(report['failed_stage'], 'verify_agent_executor_shas')
+            self.assertEqual(report['root_cause'], 'release_content_sha_drift')
+            self.assertFalse(report['accept_marked_successful'])
+            build.assert_not_called()
 
     def test_agent_sha_drift_publishes_fail_evidence(self):
         import sys
