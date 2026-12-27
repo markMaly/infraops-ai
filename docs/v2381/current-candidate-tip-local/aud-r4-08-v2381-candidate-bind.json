@@ -9,7 +9,7 @@
   "tip_sha": null,
   "build_003": "NOT IMPLEMENTED",
   "build_003_path": "EXTERNAL_CI_ARTIFACT",
-  "build_003_note": "Isolated candidate acceptance only. Agent and executor digests reproduced in CI run 52164327536; combined digest reported by independent local generation and must be recomputed by acceptance. No trusted release evidence or deployment authorization. Historical and authoritative binds remain unchanged.",
+  "build_003_note": "Isolated candidate source binding only. Agent, executor, and combined-content digests are derived from the current deterministic generator; no current CI image identity, trusted release evidence, or deployment authorization is asserted. Historical and authoritative binds remain unchanged.",
   "external_evidence": {
     "schema": "build003_release_evidence_v1",
     "assembler": "scripts/build003_release_evidence.py",
@@ -52,9 +52,9 @@
     "requirements": "requirements-integrations.lock.txt",
     "requirements_sha256": "a0fa6acf20ca41c55eb9d29226013505036f2a9bfc9f36a70af3c36eb5a80c72",
     "app_py": "generated_upgrade_chain_v2381",
-    "app_py_sha256": "506cc2f54932f3d6f782b0f9da4082e352e32578037fd27ba2d66f0b432a829f",
+    "app_py_sha256": "4ef076c90a54ad8577c4572fbad7eef3b8ba67dd06cee9672ec0c62dd4ae572f",
     "executor_sha256": "41ab43728a1a222170da7f6795396531e3652b5c73e9edf9e5ae8940b56f31aa",
-    "release_content_sha256": "cb50499f7ec67adac39f38dfcd9cc4f18af76cfa621ad1b082659f45cf2ec0f8",
+    "release_content_sha256": "25c2a96d66c997b258c8c80fc055233b20f15d50fd072836b6fa501740ec5cd4",
     "provenance": {
       "kind": "generated_upgrade_chain",
       "route": "Supported V2.38.1 upgrade chain; isolated candidate acceptance",
