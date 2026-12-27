@@ -6,6 +6,8 @@
 **Feature freeze:** no merge · no deploy · no unaccepted physical ops  
 **Updated:** 2026-12-09 Europe/Bratislava
 
+Historical test paths below reflect the audited baseline; the functional suite is now `tests/test_software_recovery_functional.py`.
+
 ## Baseline (audited)
 
 - CI green on `1cefce7` (13/13) including mandatory artifact acceptance

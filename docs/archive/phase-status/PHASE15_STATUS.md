@@ -6,6 +6,8 @@
 **Feature freeze:** no merge · no deploy · no unaccepted physical ops  
 **Release:** V2.37  
 
+Historical test paths below reflect the audited baseline; the integrity suite is now `tests/test_software_recovery_integrity.py`.
+
 ## Baseline CI at Phase XIV tip (`d763db7`)
 
 | Workflow | Conclusion | Notes |

@@ -40,9 +40,9 @@ Phase XXI hermetic suites: `test_phase21_*.py` (verified recovery, generated run
 
 Phase XII: additional CI report gates enrollment + worker diagnostics at ≥95%, and readiness/contracts progress report at ≥70 (global unchanged).
 
-Phase XIV: `tests/test_phase14_recovery_functional.py` must fail against optional-marker / fail-open-verify / string-fence incomplete implementations.
+Phase XIV: `tests/test_software_recovery_functional.py` must fail against optional-marker / fail-open-verify / string-fence incomplete implementations.
 
-Phase XV: `tests/test_phase15_recovery_integrity.py` must fail against transport-as-independent-evidence, fabricated timestamps, false no-op verify, synthetic multi-step fences, revoked enrollment replay, and `applied=True`-only verified finals.
+Phase XV: `tests/test_software_recovery_integrity.py` must fail against transport-as-independent-evidence, fabricated timestamps, false no-op verify, synthetic multi-step fences, revoked enrollment replay, and `applied=True`-only verified finals.
 
 Phase XVIII: `tests/test_incident_closure_ack.py` must reject missing/inconsistent execution claims/journals and dict `expected_state`. `tests/test_nuc_discovery.py` covers schema 2 host inventory without secret leakage.
 

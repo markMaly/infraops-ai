@@ -1,6 +1,7 @@
-"""Phase XV regressions — must fail against audited Phase XIV incomplete behavior."""
+"""Software recovery evidence, enrollment and mutation integrity tests."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -17,7 +18,7 @@ from resolver.software_rollback_contracts import TypedMutationResult
 
 def _fence_db(folder, *, token, dispatch, target, incident="INC-1", generation=1, operation="start", version="v1"):
     path = Path(folder) / f"fences-{token}-{dispatch[:8]}.db"
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute(
             """CREATE TABLE platform_fences (
                 token INTEGER PRIMARY KEY, dispatch TEXT, target TEXT, owner TEXT, scope TEXT,
@@ -54,7 +55,7 @@ def _verifier(read_state, *, mutate_after=None):
 
 class Phase15RecoveryIntegrityTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         os.chmod(self.base, 0o700)
@@ -296,7 +297,7 @@ class Phase15RecoveryIntegrityTests(unittest.TestCase):
         plan = contracts.SOFTWARE_MULTI_STEP_SPECS["dns-then-app-start-v1"]
         fence_path = Path(self.tmp.name) / "ms-fences.db"
         tokens = []
-        with sqlite3.connect(fence_path) as db:
+        with closing(sqlite3.connect(fence_path)) as db, db:
             db.execute(
                 """CREATE TABLE platform_fences (
                     token INTEGER PRIMARY KEY, dispatch TEXT, target TEXT, owner TEXT, scope TEXT,

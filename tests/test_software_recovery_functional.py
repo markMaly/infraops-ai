@@ -1,6 +1,7 @@
-"""Phase XIV mandatory regression tests — must fail against incomplete Phase XII code."""
+"""Functional software recovery and rollback regression tests."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -19,7 +20,7 @@ from resolver.software_rollback_contracts import TypedMutationResult
 
 def _fence_db(folder: str, *, token: int, dispatch: str, target: str, incident: str, generation: int, operation: str, version: str) -> str:
     path = Path(folder) / "fences.db"
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute(
             """CREATE TABLE platform_fences (
                 token INTEGER PRIMARY KEY,
@@ -77,7 +78,7 @@ def _evidence(*, resource, operation, dispatch, incident, generation, observed_s
 
 class Phase14RecoveryFunctionalTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.ledger = str((self.base / "recovery.db").resolve())
