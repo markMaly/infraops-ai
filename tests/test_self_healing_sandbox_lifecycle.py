@@ -307,6 +307,28 @@ class Int003SandboxLifecycleTests(unittest.TestCase):
         self.assertTrue(outcome["rolled_back"])
         self.assertEqual(self.store.list_running(), ())
 
+    def test_expired_worker_cannot_restore_state_before_reconciliation(self):
+        self.store.begin_run(run_id="hsand_expired", subject="svc-expired", correlation_id="c2")
+        self.store.save_sandbox_state(
+            run_id="hsand_expired",
+            phase="pre",
+            state={"applied": False, "health": "failed"},
+        )
+        self.store.save_sandbox_state(
+            run_id="hsand_expired",
+            phase="applied",
+            state={"applied": True, "health": "sandbox_applied"},
+        )
+        self.store.expire_lease("hsand_expired", lease_until=0.0, updated_at=0.0)
+        with self.assertRaisesRegex(RuntimeError, "sandbox_lease_lost"):
+            self.store.restore_sandbox_state(run_id="hsand_expired")
+        self.assertTrue(self.store.get_sandbox_state("hsand_expired")["applied"])
+
+        report = self.store.reconcile_orphaned_runs()
+        self.assertEqual(report["reconciled"], 1)
+        self.assertFalse(self.store.get_sandbox_state("hsand_expired")["applied"])
+        self.assertEqual(self.store.get_run("hsand_expired")["status"], "quarantined")
+
     def test_orphan_reconciliation_rejects_invalid_time_inputs(self):
         for stale_after in (0, -1, float("nan"), float("inf"), True, "30"):
             with self.subTest(stale_after=stale_after):

@@ -402,9 +402,8 @@ class SqliteSelfHealSandboxStore:
         }
 
     def restore_sandbox_state(self, *, run_id: str) -> Mapping[str, object]:
-        now = time.time()
         state = self.get_sandbox_state(run_id)
-        if state is None:
+        if state is None or not state.get("applied"):
             return {
                 "run_id": run_id,
                 "rolled_back": False,
@@ -412,27 +411,42 @@ class SqliteSelfHealSandboxStore:
                 "sandbox_state_restored": False,
                 "physical_rollback": False,
             }
-        if not state.get("applied"):
-            return {
-                "run_id": run_id,
-                "rolled_back": False,
-                "reason": "nothing_to_undo",
-                "sandbox_state_restored": False,
-                "physical_rollback": False,
-            }
-        pre = dict(state.get("pre") or {})
-        body = json.dumps(pre, sort_keys=True, separators=(",", ":"))
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                db.execute(
+                now = time.time()
+                if not db.execute(
+                    "SELECT 1 FROM self_heal_sandbox_runs WHERE run_id=? "
+                    "AND status='running' AND lease_until>?",
+                    (run_id, now),
+                ).fetchone():
+                    raise RuntimeError("sandbox_lease_lost")
+                row = db.execute(
+                    "SELECT pre_json, applied FROM self_heal_sandbox_state "
+                    "WHERE run_id=?",
+                    (run_id,),
+                ).fetchone()
+                if row is None or not row[1]:
+                    raise RuntimeError("sandbox_state_changed")
+                pre = dict(json.loads(row[0]) or {})
+                body = json.dumps(pre, sort_keys=True, separators=(",", ":"))
+                now = time.time()
+                if not db.execute(
+                    "SELECT 1 FROM self_heal_sandbox_runs WHERE run_id=? "
+                    "AND status='running' AND lease_until>?",
+                    (run_id, now),
+                ).fetchone():
+                    raise RuntimeError("sandbox_lease_lost")
+                updated = db.execute(
                     """
                     UPDATE self_heal_sandbox_state
                     SET current_json=?, applied=0, restored=1, updated_at=?
-                    WHERE run_id=?
+                    WHERE run_id=? AND applied=1
                     """,
                     (body, now, run_id),
                 )
+                if updated.rowcount != 1:
+                    raise RuntimeError("sandbox_state_changed")
                 db.execute("COMMIT")
             except Exception:
                 db.execute("ROLLBACK")
