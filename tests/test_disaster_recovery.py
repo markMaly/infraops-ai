@@ -1166,6 +1166,31 @@ class Phase7Int005TransactionalOutboxTests(unittest.TestCase):
             any(e["type"] == "restore_rehearsal.report_emitted" for e in events)
         )
 
+    def test_isolated_rehearsal_requires_durable_backup_identity(self):
+        content = b"unregistered-backup-bytes"
+        with self.assertRaisesRegex(ValueError, "backup_artifact_missing"):
+            self.svc.run_isolated_restore_rehearsal(
+                artifact_id="missing_artifact",
+                content=content,
+                expected_content_sha256=sha256_hex(content),
+            )
+
+        registered = b"registered-backup-bytes"
+        self.svc.record_hashed_backup(
+            artifact_id="art_identity_bound",
+            source_label="agent.sqlite",
+            content=registered,
+            manifest=b"{}",
+        )
+        with self.assertRaisesRegex(ValueError, "backup_checksum_mismatch"):
+            self.svc.run_isolated_restore_rehearsal(
+                artifact_id="art_identity_bound",
+                content=content,
+                expected_content_sha256=sha256_hex(content),
+            )
+        stored = self.store.get_backup("art_identity_bound")
+        self.assertEqual(stored.status, "tampered")
+
     def test_isolated_rehearsal_rejects_tampered_content(self):
         content = b"good"
         digest = sha256_hex(content)

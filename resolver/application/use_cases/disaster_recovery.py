@@ -328,18 +328,19 @@ class DisasterRecoveryService:
         if not isinstance(content, (bytes, bytearray)) or not content:
             raise ValueError("content_required")
         expected = str(expected_content_sha256 or "").strip().lower()
-        actual = sha256_hex(bytes(content))
-        if actual != expected:
-            # Tamper path: record verified-fail via ledger update if artifact exists.
-            existing = self._store.get_backup(artifact_id)
-            if existing is not None:
-                self.verify_backup_integrity(
-                    artifact_id=artifact_id,
-                    content=bytes(content),
-                    expected_manifest_sha256=existing.manifest_sha256,
-                    now=now,
-                    _fail_after_state=_fail_after_state,
-                )
+        existing = self._store.get_backup(artifact_id)
+        if existing is None:
+            raise ValueError("backup_artifact_missing")
+        if existing.status != "verified":
+            raise ValueError("backup_artifact_not_verified")
+        checked = self.verify_backup_integrity(
+            artifact_id=artifact_id,
+            content=bytes(content),
+            expected_manifest_sha256=existing.manifest_sha256,
+            now=now,
+            _fail_after_state=_fail_after_state,
+        )
+        if checked.status != "verified" or expected != checked.content_sha256:
             raise ValueError("backup_checksum_mismatch")
 
         staging_root = Path(
