@@ -53,6 +53,32 @@ boundaries and exceptions it explicitly implements; passing it does not prove
 that all legacy modules follow these rules. See `MODULE_CONSOLIDATION.md` for
 historical moves and known deferred splits.
 
+## Verified structural debt (partial inventory)
+
+This inventory records confirmed examples, not a repository-wide clearance.
+Destinations are proposed, not completed moves; migrate and verify every consumer
+before removing an old path. The current naming-gate unit changed no paths and
+removed no implementations. Top-level trees examined at local `main` `cd2b3cd`,
+RC integration `02864be`, and remediation `499fdc1` have the same major roots,
+except `lab` is present in the latter two; this comparison does not imply their
+contents or behavior are equivalent.
+
+| Existing path | Responsibility and concern | Proposed destination | Known consumers |
+|---|---|---|---|
+| `resolver/bootstrap/phase2_wiring.py` | Event bus, recovery and runtime composition; phase-based name | Semantic bootstrap name reflecting its composed services | `bootstrap/wiring.py`, `bootstrap/integrated_e2e.py`, EDA and disaster recovery tests; `composed_via` is an observed output contract |
+| `resolver/bootstrap/phase9_wiring.py` | Smart-home and incident composition; phase-based name | Semantic integration wiring name | `bootstrap/wiring.py`, smart-home integration tests |
+| `resolver/application/use_cases/phase9_smarthome_observe.py` | Smart-home observation; phase-based name | Semantic smart-home observation use-case name | `bootstrap/phase9_wiring.py`, `scripts/isolated_e2e/runtime.py`, smart-home tests |
+| `resolver/application/use_cases/phase9_incident_intelligence.py` | Incident intelligence; phase-based name | Semantic incident intelligence use-case name | `bootstrap/phase9_wiring.py`, smart-home and incident tests |
+| `resolver/runtime.py` | Embedded incident orchestration and AI dispatch share a legacy host-global namespace; not independently importable as a package module | Incremental extraction into existing application and infrastructure boundaries | `upgrades/upgrade-infraops-v235.py` flattens it; runtime, upgrade and generated-artifact tests execute it |
+| `resolver/application/orchestration/composition.py` | `load_seam` expects to import the legacy runtime, whose standalone import currently fails on missing host globals | Connect a supported package host through existing composition boundaries after its dependencies are explicit | Architecture seam tests; no production call site for `load_seam` identified in the inspected Python sources |
+| `resolver/runtime_slices/` | V2.39 design metadata stubs, not extracted runtime implementations | Retain as documented design contracts until their consumers are migrated or the contract is retired | `runtime_decomposition.py` and V2.39 decomposition tests |
+
+Additional declared dependency exceptions, including legacy cycle and application
+to transport edges, live in `resolver/architecture/layers.py`. They need
+consumer-aware migration; the current gate deliberately does not establish that
+legacy dependencies are clean. Historical compatibility aliases and prior
+removals are inventoried in `MODULE_CONSOLIDATION.md`.
+
 ## Layers
 
 | Layer | Responsibility | Primary locations |
