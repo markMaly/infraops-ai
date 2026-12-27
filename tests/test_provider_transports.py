@@ -89,6 +89,41 @@ class ProviderTransportTests(unittest.TestCase):
 		result = self.call({"model": "model-x", "message": {"content": "ok"}, "prompt_eval_count": 2, "eval_count": 3}, "ollama")
 		self.assertEqual(result.input_tokens, 2)
 
+	def test_transport_enforces_request_response_and_configuration_bounds(self):
+		for timeout in (0, -1, 121, float('nan'), float('inf'), True):
+			with self.subTest(timeout=timeout), self.assertRaises(ValueError):
+				self.transport.openai(ProviderTransportConfig('model-x', timeout=timeout), 'prompt')
+		for size in (0, -1, 1_048_577, True):
+			with self.subTest(size=size), self.assertRaises(ValueError):
+				self.transport.openai(ProviderTransportConfig('model-x', max_response_bytes=size), 'prompt')
+		with self.assertRaises(ProviderTransportError) as error:
+			self.transport.openai(ProviderTransportConfig('model-x'), 'x' * 1_048_576)
+		self.assertEqual(error.exception.classification['kind'], 'request_too_large')
+		self.opener.open.assert_not_called()
+		self.opener.open.return_value = Response({'status': 'completed', 'output_text': 'ok'})
+		with self.assertRaises(ProviderTransportError) as error:
+			self.transport.openai(ProviderTransportConfig('model-x', max_response_bytes=4), 'prompt')
+		self.assertEqual(error.exception.classification['kind'], 'response_too_large')
+
+	def test_local_discovery_is_bounded_and_rejects_malformed_results(self):
+		self.opener.open.return_value = Response({'models': [{'name': 'local-model'}]})
+		self.assertEqual(self.transport.discover_ollama('http://127.0.0.1:11434'), [{'name': 'local-model'}])
+		self.assertEqual(self.opener.open.call_args.args[0].full_url, 'http://127.0.0.1:11434/api/tags')
+		for payload in ({}, {'models': None}, {'models': [{}]}, {'models': [{'name': 1}]}):
+			with self.subTest(payload=payload):
+				self.opener.open.return_value = Response(payload)
+				with self.assertRaises(ProviderTransportError) as error:
+					self.transport.discover_ollama()
+				self.assertEqual(error.exception.classification['kind'], 'invalid_provider_response')
+		self.opener.open.return_value = Response({'models': [], 'padding': 'x' * 1_048_576})
+		with self.assertRaises(ProviderTransportError) as error:
+			self.transport.discover_ollama()
+		self.assertEqual(error.exception.classification['kind'], 'response_too_large')
+		with self.assertRaises(ValueError):
+			self.transport.discover_ollama(timeout=float('nan'))
+		with self.assertRaises(ValueError):
+			self.transport.discover_ollama('file:///etc')
+
 	def test_http_errors_are_classified(self):
 		import urllib.error
 		self.opener.open.side_effect = urllib.error.HTTPError("url", 429, "rate", {"Retry-After": "4"}, None)

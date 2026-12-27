@@ -69,6 +69,10 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 			with self.subTest(provider=provider), self.assertRaisesRegex(ValueError, 'provider_endpoint_not_authorized'):
 				getattr(transport, provider)(provider_transports.ProviderTransportConfig('model', api_key='secret', endpoint='https://evil.test'), 'prompt')
 		opener.open.assert_not_called()
+		with self.assertRaises(provider_transports.ProviderTransportError) as error:
+			transport.openai(provider_transports.ProviderTransportConfig('model', api_key='secret'), 'x' * 1_048_576)
+		self.assertEqual(error.exception.classification['kind'], 'request_too_large')
+		opener.open.assert_not_called()
 		parsers = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_parse_chat_completion']
 		self.assertTrue(parsers)
 		exec(compile(ast.Module(body=[parsers[-1]], type_ignores=[]), '<generated-chat-parser>', 'exec'), transport_globals)

@@ -67,7 +67,8 @@ class HttpProviderTransport:
 			raise ValueError("provider_endpoint_query_not_allowed")
 
 	def _request(self, provider: str, url: str, payload: dict[str, Any], headers: dict[str, str], config: ProviderTransportConfig) -> tuple[dict[str, Any], float]:
-		if not config.model or config.timeout <= 0 or config.timeout > 120:
+		if (not config.model or type(config.timeout) not in (int, float) or not 0 < config.timeout <= 120
+				or type(config.max_response_bytes) is not int or not 0 < config.max_response_bytes <= 1_048_576):
 			raise ValueError("invalid_provider_transport_config")
 		local = provider in ("ollama", "openai_compat", "vllm")
 		if not local:
@@ -80,6 +81,8 @@ class HttpProviderTransport:
 				raise ValueError("provider_endpoint_not_authorized")
 		self._validate_endpoint(url, local=local)
 		body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+		if len(body) > 1_048_576:
+			raise ProviderTransportError(provider, {"kind": "request_too_large", "retryable": False})
 		request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", **headers}, method="POST")
 		started = self._clock()
 		try:
@@ -147,14 +150,26 @@ class HttpProviderTransport:
 		return ProviderResponse(text, input_tokens, output_tokens, config.model, "")
 
 	def discover_ollama(self, endpoint: str = "http://127.0.0.1:11434", timeout: float = 5.0) -> list[dict[str, Any]]:
-		request = urllib.request.Request(endpoint.rstrip("/") + "/api/tags", method="GET")
+		if type(timeout) not in (int, float) or not 0 < timeout <= 120:
+			raise ValueError("invalid_provider_transport_config")
+		url = endpoint.rstrip("/") + "/api/tags"
+		self._validate_endpoint(url, local=True)
+		request = urllib.request.Request(url, method="GET")
 		try:
 			with self._opener.open(request, timeout=timeout) as response:
-				data = json.loads(response.read(1_048_577).decode("utf-8"))
-		except Exception as exc:
-			raise ProviderTransportError("ollama", classify_provider_error(None)) from exc
-		models = data.get("models") if isinstance(data, dict) else []
-		return [item for item in models if isinstance(item, dict) and item.get("name")]
+				raw = response.read(1_048_577)
+		except (urllib.error.URLError, TimeoutError, OSError):
+			raise ProviderTransportError("ollama", classify_provider_error(None)) from None
+		if len(raw) > 1_048_576:
+			raise ProviderTransportError("ollama", {"kind": "response_too_large", "retryable": False})
+		try:
+			data = json.loads(raw.decode("utf-8"))
+		except (UnicodeDecodeError, json.JSONDecodeError):
+			raise ProviderTransportError("ollama", {"kind": "invalid_provider_response", "retryable": False}) from None
+		models = data.get("models") if isinstance(data, dict) else None
+		if not isinstance(models, list) or any(not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"] for item in models):
+			raise ProviderTransportError("ollama", {"kind": "invalid_provider_response", "retryable": False})
+		return models
 
 
 def _transport_usage(provider: str, usage: Any, input_key: str, output_key: str, *, provided: bool = False) -> tuple[int | None, int | None]:
