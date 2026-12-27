@@ -1,4 +1,4 @@
-"""Round 11 generated-runtime provider transport contracts."""
+"""Generated-runtime provider transport contracts."""
 from pathlib import Path
 import ast
 import builtins

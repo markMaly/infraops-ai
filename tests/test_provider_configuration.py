@@ -1,4 +1,4 @@
-"""Focused Round 11 provider configuration contracts."""
+"""Provider configuration and credential isolation contracts."""
 import os
 import tempfile
 import unittest

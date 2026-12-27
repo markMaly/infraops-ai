@@ -1,4 +1,4 @@
-"""Round 11 outbound provider URL, header, model, and redirect contracts."""
+"""Outbound provider URL, header, model, and redirect contracts."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
