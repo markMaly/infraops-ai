@@ -36,10 +36,12 @@ directory is for isolated exercises, not production authorization.
   Established migration, protocol, compatibility and release artifact versions
   are permitted when required by their contracts. The CI architecture gate
   checks selected remediation-style module and package names under `resolver`,
-  `source` and `scripts`, including abbreviated round/finding identifiers and
-  workaround names, and checks Python snake_case in those directories and `tests`.
-  The gate does not yet reject history-based test names; existing test-name debt
-  must be migrated rather than treated as permission for new such names. The exact exceptions are
+  `source`, `scripts` and `tests`, including abbreviated round/finding identifiers and
+  workaround names, and checks Python snake_case in those directories. Existing
+  history-based test module names are enumerated as exact migration-debt paths in
+  `LEGACY_TEST_MODULES` in `scripts/architecture_boundaries.py`; remove each entry
+  when its consumers are migrated. New tests are not permitted to use those names.
+  The exact production and operational exceptions are
   `resolver/bootstrap/phase2_wiring.py`, `scripts/aud_r2_02_production_image_scan.py`,
   `scripts/aud_r4_02_image_evidence_integrity.py`,
   `scripts/aud_r4_08_prod_staging_accept.py`, `scripts/p2h_prod_candidate_smoke.py`,
@@ -80,10 +82,9 @@ directory is for isolated exercises, not production authorization.
 Existing violations and exceptions are migration debt, not precedents for new
 code. In particular, `scripts/architecture_boundaries.py` enforces only the
 boundaries and exceptions it explicitly implements; passing it does not prove
-that all legacy modules follow these rules. Test package names are checked for
-history and temporary names, while existing test module name debt remains to be
-migrated before the same check can be applied there. See `MODULE_CONSOLIDATION.md`
-for historical moves and known deferred splits.
+that all legacy modules follow these rules. Existing test module naming exceptions
+remain explicit migration debt, not approval of their names. See
+`MODULE_CONSOLIDATION.md` for historical moves and known deferred splits.
 
 ## Verified structural debt (partial inventory)
 

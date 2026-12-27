@@ -97,6 +97,9 @@ class ArchitectureEnforcementTests(unittest.TestCase):
             root = Path(tmp)
             for name in ("tests/test_valid_name.py", "tests/valid_package/test_runtime_v233.py",
                          "tests/audit_retention/test_good.py", "tests/migration_v2/test_good.py",
+                         "tests/test_phase21_coverage_gaps.py", "tests/test_phase21_new_case.py",
+                         "tests/nested/test_phase21_coverage_gaps.py", "tests/test_hotfix.py",
+                         "tests/test_round11_fix.py", "tests/test_workaround.py", "tests/test_new.py",
                          "tests/TestBad.py", "tests/test-bad.py", "tests/BadPackage/test_good.py",
                          "tests/bad-package/test_good.py", "tests/phase39/test_good.py",
                          "tests/valid_package/aud_r4/test_good.py", "tests/workaround/test_good.py"):
@@ -106,12 +109,28 @@ class ArchitectureEnforcementTests(unittest.TestCase):
             self.assertEqual(set(check_test_module_names(root)), {
                 "prohibited_test_module_name:tests/TestBad.py",
                 "prohibited_test_module_name:tests/test-bad.py",
+                "prohibited_test_module_name:tests/test_phase21_new_case.py",
+                "prohibited_test_module_name:tests/nested/test_phase21_coverage_gaps.py",
+                "prohibited_test_module_name:tests/test_hotfix.py",
+                "prohibited_test_module_name:tests/test_round11_fix.py",
+                "prohibited_test_module_name:tests/test_workaround.py",
+                "prohibited_test_module_name:tests/test_new.py",
                 "prohibited_test_package_name:tests/BadPackage",
                 "prohibited_test_package_name:tests/bad-package",
                 "prohibited_test_package_name:tests/phase39",
                 "prohibited_test_package_name:tests/valid_package/aud_r4",
                 "prohibited_test_package_name:tests/workaround",
             })
+
+    def test_legacy_test_name_exceptions_match_existing_debt(self):
+        from scripts.architecture_boundaries import LEGACY_TEST_MODULES, PROHIBITED_MODULE_NAME
+
+        existing = {
+            path.relative_to(ROOT).as_posix()
+            for path in (ROOT / "tests").rglob("*.py")
+            if "__pycache__" not in path.parts and PROHIBITED_MODULE_NAME.search(path.stem)
+        }
+        self.assertEqual(LEGACY_TEST_MODULES, existing)
 
     def test_migrated_phase9_paths_are_no_longer_exempt(self):
         import tempfile

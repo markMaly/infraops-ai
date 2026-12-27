@@ -23,6 +23,61 @@ LEGACY_OPERATIONAL_MODULES = frozenset({
     "scripts/stage-watchdog.py",
     "source/infraops-executor-v24.py",
 })
+# Exact existing test paths are migration debt. Remove each exception when its
+# consumers and historical references have been migrated; never add new tests.
+LEGACY_TEST_MODULES = frozenset({
+    "tests/helpers/phase21_hermetic.py",
+    "tests/test_aud04_codex_generated_runtime.py",
+    "tests/test_aud_001_028_remediation.py",
+    "tests/test_aud_r2_02_production_image_scan.py",
+    "tests/test_aud_r2_03_generated_agent_runtime.py",
+    "tests/test_aud_r3_04_exact_artifact.py",
+    "tests/test_aud_r3_08_continuous_prod.py",
+    "tests/test_aud_r4_02_image_evidence_integrity.py",
+    "tests/test_final_release_candidate.py",
+    "tests/test_final_release_candidate_playwright.py",
+    "tests/test_gp1_mikrotik_final_preflight.py",
+    "tests/test_p0_integration_flows.py",
+    "tests/test_p1_workflow_flows.py",
+    "tests/test_p2_arch001_runtime_di.py",
+    "tests/test_p2a_capability_honesty.py",
+    "tests/test_p2a_domain_catalog.py",
+    "tests/test_p2b_advisory_policy.py",
+    "tests/test_p2b_enforcement.py",
+    "tests/test_p2c_durable_events.py",
+    "tests/test_p2c_infrastructure_events.py",
+    "tests/test_p2f_phase2_suite.py",
+    "tests/test_p2g_eda_durability.py",
+    "tests/test_p2g_eda_e2e_sandbox.py",
+    "tests/test_p2g_eda_failure_injection.py",
+    "tests/test_p2g_event_bus.py",
+    "tests/test_p2g_production_event_bus_wiring.py",
+    "tests/test_p2h_generated_runtime_validation.py",
+    "tests/test_p2i_operating_mode_fail_closed.py",
+    "tests/test_phase21_coverage_gaps.py",
+    "tests/test_phase21_crash_restart_boundaries.py",
+    "tests/test_phase21_generated_runtime_worker_e2e.py",
+    "tests/test_phase21_incident_memory_reuse.py",
+    "tests/test_phase21_jira_isolated_lifecycle.py",
+    "tests/test_phase21_mode1_runtime_rollback.py",
+    "tests/test_phase21_mode2_mode3.py",
+    "tests/test_phase21_multi_step_enrollment.py",
+    "tests/test_phase21_negatives.py",
+    "tests/test_phase21_post_mutation_finalize.py",
+    "tests/test_phase21_verified_recovery_e2e.py",
+    "tests/test_phase27_audits.py",
+    "tests/test_phase28_audits.py",
+    "tests/test_phase29_audits.py",
+    "tests/test_phase30_audits.py",
+    "tests/test_phase31_audits.py",
+    "tests/test_phase32_audits.py",
+    "tests/test_phase33_audits.py",
+    "tests/test_phase34_audits.py",
+    "tests/test_phase35_audits.py",
+    "tests/test_phase36_architecture.py",
+    "tests/test_phase37_bug_hunt.py",
+    "tests/test_phase39_release_engineering.py",
+})
 PROHIBITED_MODULE_NAME = re.compile(
     r"(?:^|_)(?:(?:phase|round|wave|audit|aud)_?r?\d+|r\d+|p\d+[a-z]?|hotfix|temporary|temp|final|fix|workaround)(?:_|$)"
     r"|(?:^|_)new$"
@@ -203,7 +258,10 @@ def check_test_module_names(root: Path = ROOT) -> list[str]:
             continue
         relative = path.relative_to(root)
         packages.update(parent for parent in relative.parents if parent not in (Path('.'), Path('tests')))
-        if not re.fullmatch(r"[a-z_][a-z0-9_]*", path.stem):
+        if relative.as_posix() not in LEGACY_TEST_MODULES and (
+            PROHIBITED_MODULE_NAME.search(path.stem)
+            or not re.fullmatch(r"[a-z_][a-z0-9_]*", path.stem)
+        ):
             errors.append(f"prohibited_test_module_name:{relative.as_posix()}")
     for package in sorted(packages):
         if PROHIBITED_MODULE_NAME.search(package.name) or not re.fullmatch(r"[a-z_][a-z0-9_]*", package.name):
