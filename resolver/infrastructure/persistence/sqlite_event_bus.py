@@ -382,6 +382,7 @@ class SqliteEventBus:
         with closing(sqlite3.connect(self.bus_path)) as db:
             db.executescript(
                 """
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS bus_outbox (
                     outbox_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     event_id TEXT NOT NULL,

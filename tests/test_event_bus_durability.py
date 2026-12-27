@@ -26,6 +26,57 @@ from resolver.infrastructure.persistence.event_store import SqliteEventStore
 from resolver.infrastructure.persistence.sqlite_event_bus import SqliteEventBus
 
 
+class EventBusSchemaMigrationTests(unittest.TestCase):
+    def test_legacy_schema_upgrade_is_repeatable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "legacy.db"
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute(
+                    "CREATE TABLE bus_outbox ("
+                    "outbox_id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL, "
+                    "sequence INTEGER, aggregate_id TEXT NOT NULL, body TEXT NOT NULL, "
+                    "created_at REAL NOT NULL, available_at REAL NOT NULL, "
+                    "attempts INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'pending', "
+                    "last_error TEXT, schema_version TEXT NOT NULL)"
+                )
+                db.execute(
+                    "CREATE TABLE bus_dlq_resolutions ("
+                    "resolution_id INTEGER PRIMARY KEY AUTOINCREMENT, outbox_id INTEGER, "
+                    "event_id TEXT NOT NULL, resolution_type TEXT NOT NULL, reason TEXT NOT NULL, "
+                    "authorized_by TEXT NOT NULL, auth_source TEXT NOT NULL, created_at REAL NOT NULL)"
+                )
+            bus = SqliteEventBus(database, auto_recover_on_start=False)
+            bus.ensure_schema()
+            with closing(sqlite3.connect(database)) as db:
+                outbox_columns = {
+                    row[1] for row in db.execute("PRAGMA table_info(bus_outbox)")
+                }
+                resolution_columns = {
+                    row[1] for row in db.execute("PRAGMA table_info(bus_dlq_resolutions)")
+                }
+            self.assertTrue(
+                {"claimed_by", "lease_expires_at", "fencing_token"}.issubset(outbox_columns)
+            )
+            self.assertIn("compensation_evidence", resolution_columns)
+
+    def test_interrupted_schema_upgrade_rolls_back_created_tables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "invalid-legacy.db"
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute("CREATE TABLE bus_outbox (outbox_id INTEGER PRIMARY KEY)")
+            with self.assertRaises(sqlite3.OperationalError):
+                SqliteEventBus(database, auto_recover_on_start=False)
+            with closing(sqlite3.connect(database)) as db:
+                tables = {
+                    row[0]
+                    for row in db.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    )
+                }
+            self.assertNotIn("bus_receipts", tables)
+            self.assertNotIn("bus_consumer_claims", tables)
+
+
 class EventBusAtomicPublishTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
