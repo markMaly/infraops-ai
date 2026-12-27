@@ -135,17 +135,23 @@ def select_model_for_capability(
 ):
     if capability not in MODEL_CAPABILITIES:
         raise ValueError("invalid_model_capability")
-    if provider_id is not None and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", provider_id):
+    if backend is not None and backend not in ("local", "cloud"):
+        raise ValueError("invalid_provider_backend")
+    if provider_id is not None and (not isinstance(provider_id, str) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", provider_id)):
         raise ValueError("invalid_provider_identity")
     if provider_kind is not None and (not isinstance(provider_kind, str) or not provider_kind):
         raise ValueError("invalid_provider_kind")
+    if endpoint is not None and not isinstance(endpoint, str):
+        raise ValueError("invalid_provider_endpoint")
     if deployment_id is not None and (not isinstance(deployment_id, str) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", deployment_id)):
         raise ValueError("invalid_provider_deployment_identity")
+    if backend is None and any(value is not None for value in (provider_id, provider_kind, endpoint, deployment_id)):
+        raise ValueError("provider_backend_required_for_identity_filter")
     with closing(sqlite3.connect(database)) as db:
         model_registry_schema(db)
         query = "SELECT r.model,r.artifact_sha256,c.priority FROM ai_model_registry r JOIN ai_model_capabilities c ON c.model=r.model WHERE c.capability=? AND r.state IN ('validated','active')"
         args = [capability]
-        if backend:
+        if backend is not None:
             query += " AND EXISTS (SELECT 1 FROM ai_provider_registry p WHERE p.backend=? AND p.state='active'"
             args.append(backend)
             if provider_id is not None:
@@ -157,6 +163,9 @@ def select_model_for_capability(
             if endpoint is not None:
                 query += " AND p.endpoint=?"
                 args.append(endpoint)
+            if deployment_id is not None:
+                query += " AND p.deployment_id=?"
+                args.append(deployment_id)
             query += ")"
         rows=db.execute(query+" ORDER BY c.priority DESC,r.registered ASC,r.model ASC",args).fetchall()
     for candidate,digest,_priority in rows:

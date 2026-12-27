@@ -348,8 +348,8 @@ class ModelRegistryTests(unittest.TestCase):
         register_local_model(self.db, model, self.digest, capabilities=['diagnosis'])
         transition_model(self.db, model, 'validated')
         rows = [
-            {'provider':'deployment-a', 'kind':'ollama', 'backend':'local', 'endpoint':'https://ai-a.example', 'capabilities':['diagnosis']},
-            {'provider':'deployment-b', 'kind':'ollama', 'backend':'local', 'endpoint':'https://ai-b.example', 'capabilities':['diagnosis']},
+            {'provider':'deployment-a', 'kind':'ollama', 'backend':'local', 'endpoint':'https://ai-a.example', 'deployment_id':'deployment-a', 'capabilities':['diagnosis']},
+            {'provider':'deployment-b', 'kind':'ollama', 'backend':'local', 'endpoint':'https://ai-b.example', 'deployment_id':'deployment-b', 'capabilities':['diagnosis']},
         ]
         discover_providers(self.db, Mock(discover=Mock(return_value=rows)))
         tree = ast.parse(generate_release_agent_v238()['agent'])
@@ -367,10 +367,19 @@ class ModelRegistryTests(unittest.TestCase):
                     generated_eligibility = lambda _db, candidate, _capability, _backend, **identity: candidate if identity['provider_id'] == 'deployment-b' else None
                     context = patch.dict(namespace, {'eligible_model_for_inference': generated_eligibility})
                 with context:
-                    denied = select(self.db, 'diagnosis', backend='local', provider_id='deployment-a', provider_kind='ollama', endpoint='https://ai-a.example')
-                    allowed = select(self.db, 'diagnosis', backend='local', provider_id='deployment-b', provider_kind='ollama', endpoint='https://ai-b.example')
+                    denied = select(self.db, 'diagnosis', backend='local', provider_id='deployment-a', provider_kind='ollama', endpoint='https://ai-a.example', deployment_id='deployment-a')
+                    allowed = select(self.db, 'diagnosis', backend='local', provider_id='deployment-b', provider_kind='ollama', endpoint='https://ai-b.example', deployment_id='deployment-b')
+                    wrong_deployment = select(self.db, 'diagnosis', backend='local', provider_id='deployment-b', provider_kind='ollama', endpoint='https://ai-b.example', deployment_id='deployment-a')
+                    for identity in ({'provider_id':'deployment-b'}, {'provider_kind':'ollama'}, {'endpoint':'https://ai-b.example'}, {'deployment_id':'deployment-b'}):
+                        with self.subTest(identity=identity), self.assertRaisesRegex(ValueError, 'provider_backend_required_for_identity_filter'):
+                            select(self.db, 'diagnosis', **identity)
+                    with self.assertRaisesRegex(ValueError, 'invalid_provider_backend'):
+                        select(self.db, 'diagnosis', backend='remote')
+                    with self.assertRaisesRegex(ValueError, 'invalid_provider_identity'):
+                        select(self.db, 'diagnosis', backend='local', provider_id=7)
                 self.assertIsNone(denied['model'])
                 self.assertEqual(allowed['model'], model)
+                self.assertIsNone(wrong_deployment['model'])
 
     def test_legacy_evidence_survives_discovery_but_never_authorizes_inference(self):
         from resolver import model_registry
