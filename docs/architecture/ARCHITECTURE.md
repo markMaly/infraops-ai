@@ -145,6 +145,11 @@ mode. The configured local provider must be Ollama and its explicitly configured
 slash); missing or mismatched configuration fails closed. Matching an origin does
 not prove an immutable deployment identity or bind acceptance to that deployment.
 
+The training export uses a temporary file and atomic, non-overwriting publication.
+On POSIX, the export is tested for owner-only `0600` permissions in the mandatory
+Linux suite. Windows mode bits do not describe access-control lists; Windows export
+ACL privacy has not been verified and must not be inferred from this POSIX test.
+
 The `ai_cost` ledger includes every unresolved reservation in both current daily
 and monthly budget exposure, including reservations from earlier periods. The
 budget response reports carried exposure and the oldest 50 unresolved reservations,

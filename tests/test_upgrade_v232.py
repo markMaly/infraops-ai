@@ -1,6 +1,7 @@
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -501,7 +502,7 @@ class ResolverTests(unittest.TestCase):
 		self.assertFalse(any(c.args[0]['_ui']=='incident_runbook' for c in self.rpc.call_args_list))
 		self.assertFalse(any(c.args[0]['_ui']=='full_auto_docker_start' for c in self.rpc.call_args_list))
 
-	def test_training_export_is_private_and_never_overwrites(self):
+	def training_export_fixture(self):
 		self.event()
 		self.phase('escalated')
 		path=self.base/'training.jsonl'
@@ -513,6 +514,10 @@ class ResolverTests(unittest.TestCase):
 		self.env['training_private_row']=training_private_row
 		self.env['training_export_manifest']=training_export_manifest
 		self.env['resolver_export_file'](path)
+		return path
+
+	def test_training_export_is_pseudonymized_and_never_overwrites(self):
+		path=self.training_export_fixture()
 		lines=path.read_bytes().splitlines(keepends=True)
 		row=json.loads(lines[0])
 		manifest=json.loads(lines[-1])
@@ -524,9 +529,13 @@ class ResolverTests(unittest.TestCase):
 		self.assertNotIn('fingerprint_hash',row)
 		self.assertEqual(row['outcome'],'escalated')
 		self.assertNotIn('fp-1',path.read_text())
-		self.assertEqual(path.stat().st_mode & 0o777,0o600)
 		with self.assertRaises(FileExistsError):
 			self.env['resolver_export_file'](path)
+
+	@unittest.skipUnless(os.name == 'posix', 'POSIX mode bits do not verify Windows ACLs')
+	def test_training_export_has_owner_only_posix_mode(self):
+		path=self.training_export_fixture()
+		self.assertEqual(path.stat().st_mode & 0o777,0o600)
 
 	def test_bad_event_batch_is_atomic(self):
 		path = self.inbox / 'bad.json'
