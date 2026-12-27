@@ -1476,11 +1476,11 @@ def run_acceptance(
             release2 = generate_release_agent_v2381()
         else:
             release2 = generate_release_agent_v238()
-        if release2["agent_sha256"] != actual_agent or release2["executor_sha256"] != actual_executor:
+        reproducible_fields = ("agent", "executor", "agent_sha256", "executor_sha256", "release_content_sha256")
+        if any(release.get(field) != release2.get(field) for field in reproducible_fields):
             return _fail(
                 "verify_generation_deterministic",
-                "release_generation_nondeterministic:"
-                f"a1={actual_agent} a2={release2['agent_sha256']}",
+                "release_generation_nondeterministic",
             )
         stages.ok()
 

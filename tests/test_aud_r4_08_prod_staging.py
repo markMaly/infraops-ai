@@ -345,6 +345,38 @@ class AudR408ProdStagingTests(unittest.TestCase):
             self.assertFalse(report['accept_marked_successful'])
             build.assert_not_called()
 
+    def test_changed_second_generation_fails_before_image_build(self):
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        agent, executor = b'agent', b'executor'
+        release = {
+            'agent': agent, 'executor': executor,
+            'agent_sha256': hashlib.sha256(agent).hexdigest(),
+            'executor_sha256': hashlib.sha256(executor).hexdigest(),
+            'release_content_sha256': hashlib.sha256(agent + b'\0' + executor).hexdigest(),
+        }
+        bind = {'image': {'id': 'candidate'}, 'build_inputs': {
+            'app_py_sha256': release['agent_sha256'],
+            'executor_sha256': release['executor_sha256'],
+            'release_content_sha256': release['release_content_sha256'],
+        }}
+        for field in ('agent', 'executor', 'agent_sha256', 'executor_sha256', 'release_content_sha256'):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as tmp:
+                value = b'changed' if field in ('agent', 'executor') else '0' * 64
+                generator = mock.MagicMock()
+                generator.generate_release_agent_v2381.side_effect = [release, dict(release, **{field: value})]
+                with mock.patch.dict(sys.modules, {'release_agent_artifact': generator}), \
+                     mock.patch.object(accept, '_assert_debian_staging_preserved', return_value={}), \
+                     mock.patch.object(accept, '_git_checkout_sha', return_value='c' * 40), \
+                     mock.patch.object(accept, '_load_v2381_bind', return_value=bind), \
+                     mock.patch.object(accept, '_build_managed_image') as build:
+                    report = accept.run_acceptance(evidence_dir=pathlib.Path(tmp), lane=accept.LANE_V2381_HOTFIX)
+                self.assertEqual(report['status'], 'FAIL')
+                self.assertEqual(report['failed_stage'], 'verify_generation_deterministic')
+                self.assertEqual(report['root_cause'], 'release_generation_nondeterministic')
+                self.assertFalse(report['accept_marked_successful'])
+                build.assert_not_called()
+
     def test_agent_sha_drift_publishes_fail_evidence(self):
         import sys
 
