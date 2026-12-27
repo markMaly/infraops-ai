@@ -31,7 +31,8 @@ class ArchitectureEnforcementTests(unittest.TestCase):
             root = Path(tmp)
             names = ("round13_fix.py", "wave_36_remediation.py", "phase2_extra.py",
                      "audit_13_fix.py", "aud_r4_fix.py", "final_patch.py",
-                     "temporary_adapter.py", "provider_hotfix.py")
+                     "temporary_adapter.py", "provider_hotfix.py", "provider_fix_v2.py",
+                     "runtime_new.py")
             for name in names:
                 (root / name).touch()
             for name in ("audit_retention.py", "preventive_remediation.py", "runtime_v233.py"):
