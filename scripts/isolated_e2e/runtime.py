@@ -2,7 +2,7 @@
 from resolver.application.use_cases.integrated_e2e_runtime import (
     IntegratedE2ERuntime, SCENARIO_CATALOG, ScenarioResult,
 )
-from resolver.application.use_cases.phase9_smarthome_observe import Phase9SmartHomeObserve
+from resolver.application.use_cases.smart_home_observe import Phase9SmartHomeObserve
 from resolver.bootstrap.network_wiring import wire_network_intelligence
 from resolver.domain.contracts.events import infrastructure_event
 from resolver.domain.contracts.hybrid_ai_policy import HybridOptimizationGateInput, evaluate_hybrid_policy

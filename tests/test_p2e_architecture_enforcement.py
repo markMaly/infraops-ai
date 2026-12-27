@@ -43,6 +43,33 @@ class ArchitectureEnforcementTests(unittest.TestCase):
             errors = check_production_module_names(root)
             self.assertEqual(set(errors), {f"prohibited_production_module_name:{name}" for name in names})
 
+    def test_migrated_phase9_paths_are_no_longer_exempt(self):
+        import tempfile
+        from scripts.architecture_boundaries import check_production_module_names
+        from resolver.architecture.layers import assert_import_boundaries
+
+        paths = (
+            "bootstrap/phase9_wiring.py",
+            "application/use_cases/phase9_incident_intelligence.py",
+            "application/use_cases/phase9_smarthome_observe.py",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for path in paths:
+                target = root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.touch()
+            self.assertEqual(set(check_production_module_names(root)), {
+                f"prohibited_production_module_name:{path}" for path in paths
+            })
+        for module in (
+            "resolver.application.use_cases.incident_intelligence",
+            "resolver.application.use_cases.smart_home_observe",
+            "resolver.bootstrap.smart_home_incident_wiring",
+        ):
+            self.assertEqual(assert_import_boundaries(["sqlite3"], module=module),
+                             [f"{module}:forbidden_import:sqlite3"])
+
     def test_domain_catalog_has_no_infra_imports(self):
         forbidden = {"sqlite3", "flask", "requests", "httpx", "paramiko", "docker"}
         for rel in (

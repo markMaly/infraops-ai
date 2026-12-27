@@ -11,10 +11,7 @@ RESOLVER = ROOT / "resolver"
 
 # Existing phase-named modules remain until their consumers can be migrated.
 LEGACY_PHASE_MODULES = frozenset({
-    "application/use_cases/phase9_incident_intelligence.py",
-    "application/use_cases/phase9_smarthome_observe.py",
     "bootstrap/phase2_wiring.py",
-    "bootstrap/phase9_wiring.py",
 })
 PROHIBITED_MODULE_NAME = re.compile(
     r"(?:^|_)(?:(?:phase|round|wave|audit|aud)_?r?\d+|hotfix|temporary|temp|final|fix)(?:_|$)"

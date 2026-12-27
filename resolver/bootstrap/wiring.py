@@ -168,7 +168,7 @@ def _phase9_database(environ: Mapping[str, str] | None) -> str | None:
 
 def _wire_phase9_runtime(environ: Mapping[str, str] | None):
     """Compose Workstream H RO services into the application container."""
-    from resolver.bootstrap.phase9_wiring import (
+    from resolver.bootstrap.smart_home_incident_wiring import (
         build_phase9_incident_intelligence,
         build_phase9_smarthome_observe,
     )

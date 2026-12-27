@@ -31,9 +31,9 @@ directory is for isolated exercises, not production authorization.
   Established migration, protocol, compatibility and release artifact versions
   are permitted when required by their contracts. The CI architecture gate
   checks selected remediation-style production module names under `resolver`;
-  its four exact phase-named exceptions are legacy debt pending consumer
-  migration, not patterns permitted for new modules. The gate is not a complete
-  semantic naming validator.
+  its remaining `bootstrap/phase2_wiring.py` exception is legacy debt pending
+  consumer migration, not a pattern permitted for new modules. The gate is not
+  a complete semantic naming validator.
 - Preserve transaction boundaries, atomic outbox publication, durable execution
   fencing, idempotency and recovery. Do not replace durable state with in-memory
   flags or assume a transaction can revoke an already transmitted request.
@@ -57,8 +57,7 @@ historical moves and known deferred splits.
 
 This inventory records confirmed examples, not a repository-wide clearance.
 Destinations are proposed, not completed moves; migrate and verify every consumer
-before removing an old path. The current naming-gate unit changed no paths and
-removed no implementations. Top-level trees examined at local `main` `cd2b3cd`,
+before removing an old path. Top-level trees examined at local `main` `cd2b3cd`,
 RC integration `02864be`, and remediation `499fdc1` have the same major roots,
 except `lab` is present in the latter two; this comparison does not imply their
 contents or behavior are equivalent.
@@ -66,9 +65,6 @@ contents or behavior are equivalent.
 | Existing path | Responsibility and concern | Proposed destination | Known consumers |
 |---|---|---|---|
 | `resolver/bootstrap/phase2_wiring.py` | Event bus, recovery and runtime composition; phase-based name | Semantic bootstrap name reflecting its composed services | `bootstrap/wiring.py`, `bootstrap/integrated_e2e.py`, EDA and disaster recovery tests; `composed_via` is an observed output contract |
-| `resolver/bootstrap/phase9_wiring.py` | Smart-home and incident composition; phase-based name | Semantic integration wiring name | `bootstrap/wiring.py`, smart-home integration tests |
-| `resolver/application/use_cases/phase9_smarthome_observe.py` | Smart-home observation; phase-based name | Semantic smart-home observation use-case name | `bootstrap/phase9_wiring.py`, `scripts/isolated_e2e/runtime.py`, smart-home tests |
-| `resolver/application/use_cases/phase9_incident_intelligence.py` | Incident intelligence; phase-based name | Semantic incident intelligence use-case name | `bootstrap/phase9_wiring.py`, smart-home and incident tests |
 | `resolver/runtime.py` | Embedded incident orchestration and AI dispatch share a legacy host-global namespace; not independently importable as a package module | Incremental extraction into existing application and infrastructure boundaries | `upgrades/upgrade-infraops-v235.py` flattens it; runtime, upgrade and generated-artifact tests execute it |
 | `resolver/application/orchestration/composition.py` | `load_seam` expects to import the legacy runtime, whose standalone import currently fails on missing host globals | Connect a supported package host through existing composition boundaries after its dependencies are explicit | Architecture seam tests; no production call site for `load_seam` identified in the inspected Python sources |
 | `resolver/runtime_slices/` | V2.39 design metadata stubs, not extracted runtime implementations | Retain as documented design contracts until their consumers are migrated or the contract is retired | `runtime_decomposition.py` and V2.39 decomposition tests |
@@ -103,6 +99,15 @@ Domain/application modules must not import HTTP frameworks or cloud SDKs listed 
 | `resolver.runtime_integration` | `application/orchestration/runtime_integration.py` |
 | `resolver.worker_adapters` | `application/workers/continuous_adapters.py` |
 | `resolver.technitium_recovery` | `technitium_autonomous_recovery.py` (short alias) |
+
+Smart-home and incident composition now lives in `bootstrap/smart_home_incident_wiring.py`;
+the use cases live in `application/use_cases/smart_home_observe.py` and
+`application/use_cases/incident_intelligence.py`. Their former `phase9_*` module
+paths were internal repository imports, with no published import contract found;
+no aliases remain. Deploy package and consumers together. The `/v1/phase9/*`
+HTTP routes, existing class and builder names, and persisted event `source`
+values remain unchanged. The package-remount build copies the resolver tree;
+these three modules are not inputs to the flattened upgrade module lists.
 
 Phase-named production modules (`phase23_*`, `phase24_*`, `phase29_*`) have been **removed** from `resolver/`.
 

@@ -10,11 +10,11 @@ import time
 import unittest
 from pathlib import Path
 
-from resolver.application.use_cases.phase9_incident_intelligence import (
+from resolver.application.use_cases.incident_intelligence import (
     Phase9IncidentIntelligence,
 )
-from resolver.application.use_cases.phase9_smarthome_observe import Phase9SmartHomeObserve
-from resolver.bootstrap.phase9_wiring import (
+from resolver.application.use_cases.smart_home_observe import Phase9SmartHomeObserve
+from resolver.bootstrap.smart_home_incident_wiring import (
     build_phase9_incident_intelligence,
     build_phase9_smarthome_observe,
 )

@@ -131,6 +131,30 @@ class V2381PackageRemount(unittest.TestCase):
             meta = remount.materialize(out, lock=lock)
             self.assertTrue((out / "Dockerfile").is_file())
             self.assertTrue((out / "resolver" / "bootstrap" / "agent_main.py").is_file())
+            for path in (
+                "bootstrap/smart_home_incident_wiring.py",
+                "application/use_cases/smart_home_observe.py",
+                "application/use_cases/incident_intelligence.py",
+            ):
+                self.assertTrue((out / "resolver" / path).is_file(), path)
+            for path in (
+                "bootstrap/phase9_wiring.py",
+                "application/use_cases/phase9_smarthome_observe.py",
+                "application/use_cases/phase9_incident_intelligence.py",
+            ):
+                self.assertFalse((out / "resolver" / path).exists(), path)
+            import subprocess
+            import sys
+            proc = subprocess.run(
+                [sys.executable, "-I", "-B", "-c",
+                 "import sys; sys.path.insert(0, sys.argv[1]); "
+                 "from resolver.bootstrap.wiring import bootstrap_application; "
+                 "boot = bootstrap_application(environ={'INFRAOPS_DEPLOYMENT': 'test'}); "
+                 "assert boot.phase9_smarthome is not None and boot.phase9_incidents is not None",
+                 str(out)],
+                cwd=out, capture_output=True, text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertFalse(meta["exact_rebuild"])
             self.assertFalse(meta.get("overwrites_f98a2ed9", True))
             self.assertTrue(meta["operator_signoff_required"])

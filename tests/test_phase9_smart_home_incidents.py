@@ -8,13 +8,14 @@ from __future__ import annotations
 import unittest
 from typing import Any, Mapping
 
-from resolver.application.use_cases.phase9_incident_intelligence import (
+from resolver.application.use_cases.incident_intelligence import (
     Phase9IncidentIntelligence,
 )
-from resolver.application.use_cases.phase9_smarthome_observe import Phase9SmartHomeObserve
+from resolver.application.use_cases.smart_home_observe import Phase9SmartHomeObserve
 from resolver.domain.contracts.events import (
     project_incident_correlated,
     project_incident_rca_assessed,
+    project_smarthome_battery,
     project_smarthome_dependency,
     project_smarthome_health,
 )
@@ -324,6 +325,15 @@ class AssistantGroundingTests(unittest.TestCase):
 
 
 class EventProjectorTests(unittest.TestCase):
+    def test_persisted_event_source_identifiers_are_stable(self):
+        for project, payload in (
+            (project_incident_correlated, {}),
+            (project_incident_rca_assessed, {"cause": "failure", "layer": "network"}),
+        ):
+            self.assertEqual(project(payload, now=1)["source"], "phase9_incident_intelligence")
+        for project in (project_smarthome_health, project_smarthome_battery, project_smarthome_dependency):
+            self.assertEqual(project({}, now=1)["source"], "phase9_smarthome_observe")
+
     def test_projectors_authority_none(self):
         correlated = project_incident_correlated(
             {

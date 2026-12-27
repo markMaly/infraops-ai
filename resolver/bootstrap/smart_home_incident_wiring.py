@@ -6,10 +6,10 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from resolver.application.use_cases.phase9_incident_intelligence import (
+from resolver.application.use_cases.incident_intelligence import (
     Phase9IncidentIntelligence,
 )
-from resolver.application.use_cases.phase9_smarthome_observe import Phase9SmartHomeObserve
+from resolver.application.use_cases.smart_home_observe import Phase9SmartHomeObserve
 from resolver.infrastructure.adapters.incidents.cases_feed import ResolverCasesIncidentFeed
 from resolver.infrastructure.adapters.incidents.grafana_probe import (
     GrafanaIntegrationProbeAdapter,
