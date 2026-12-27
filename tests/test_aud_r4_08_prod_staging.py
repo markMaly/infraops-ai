@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import pathlib
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -257,6 +260,29 @@ class AudR408ProdStagingTests(unittest.TestCase):
             accept._write_evidence(evidence_dir, bad)
             loaded = json.loads((evidence_dir / accept.EVIDENCE_NAME).read_text(encoding="utf-8"))
             self.assertEqual(loaded["status"], "FAIL")
+
+    def test_release_generation_is_reproducible_across_process_hash_seeds(self):
+        code = (
+            "import hashlib,json; "
+            "from scripts.release_agent_artifact import generate_release_agent_v2381; "
+            "r=generate_release_agent_v2381(); a=r['agent']; e=r['executor']; "
+            "compile(a,'app.py','exec'); compile(e,'executor.py','exec'); "
+            "print(json.dumps({'agent':hashlib.sha256(a).hexdigest(), "
+            "'executor':hashlib.sha256(e).hexdigest(), "
+            "'combined':hashlib.sha256(a+b'\\0'+e).hexdigest(), "
+            "'reported_agent':r['agent_sha256'], 'reported_executor':r['executor_sha256'], "
+            "'reported_combined':r['release_content_sha256']},sort_keys=True))"
+        )
+        results = []
+        for seed in ('1', '123456'):
+            env = dict(os.environ, PYTHONHASHSEED=seed)
+            result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT, env=env,
+                                    capture_output=True, text=True, timeout=180, check=True)
+            identity = json.loads(result.stdout)
+            for field in ('agent', 'executor', 'combined'):
+                self.assertEqual(identity[field], identity['reported_' + field])
+            results.append(identity)
+        self.assertEqual(results[0], results[1])
 
     def test_artifact_identity_checks_actual_bytes_and_combined_bind(self):
         from scripts import aud_r4_08_prod_staging_accept as accept

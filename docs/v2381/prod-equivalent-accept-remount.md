@@ -27,6 +27,12 @@ Validates Exact bind + `docs/evidence/exact-f98a2ed9/` identity pack + SBOM pin.
 
 Exact `f98a2ed9` is never overwritten. Production remains **NO-GO**; no NUC apply.
 
+### Current candidate bind blocker
+
+Staging run `52125650791`, attempt 1, for PR head `89feec282cf371019614a3b08da77aa5a5c6f0e4` tested merge checkout `6b7f349fd77f` and generated agent SHA-256 `81f59c9d2aadd8bd6962ac112aa5029dda5a3cdc4edb1102b5d3a42eeaa0a21d`. Its same-process double-generation check passed, but the selected integration tip-local bind still named agent `5ba1899b2bd355d6a01d2f81c4f2e75fda04e8e90d3f4508931a80130cbdef8e`. Resolver run `52125650804` independently reported the same generated and expected digests. The observed blocker is a stale candidate bind, not evidence that the generator is nondeterministic. The failed run stopped before Docker build, image probing, scanning, or signing; those stages have not been verified by that run.
+
+The tip-local bind declares its image ID a placeholder and BUILD-003 external evidence incomplete. A new source-bound candidate must be built and independently accepted through the documented external evidence and operator-controlled provenance process; neither frozen Exact nor historical BUILD-003 evidence may be rewritten to match a new checkout. The reproducibility regression varies process hash seeds and checks actual agent, executor and combined bytes against the reported digests. It is not a substitute for the pinned CPython 3.12.3 release build or trusted provenance.
+
 ### Phase 3 tip-local bind divergence (draft #31)
 
 | Digest | Authoritative (main / BUILD-003 Final PASS @ `0e224e19`) | Tip-local (`docs/v2381/phase3-tip-local/`, CPython 3.12.3) |
