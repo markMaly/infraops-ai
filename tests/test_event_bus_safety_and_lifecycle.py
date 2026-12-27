@@ -1,6 +1,7 @@
-"""Round 3 independent audit NO-GO remedia — SEC-001 + EDA-010..014 + PERF/ARCH."""
+"""Event-bus safety, lease renewal, projection and lifecycle regressions."""
 from __future__ import annotations
 
+from contextlib import closing
 import sqlite3
 import tempfile
 import threading
@@ -326,7 +327,7 @@ class DrainBatchRenewFailClosedTests(unittest.TestCase):
             if r.get("outbox_id") == fail_id or r.get("error")
         ]
         self.assertTrue(any(r.get("dispatched") is False for r in failed), drained)
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             row = db.execute(
                 "SELECT status, claimed_by FROM bus_outbox WHERE outbox_id=?",
                 (fail_id,),
@@ -343,7 +344,7 @@ class DrainBatchRenewFailClosedTests(unittest.TestCase):
         def expire_then_renew(outbox_id, fencing_token):
             seen["n"] += 1
             if seen["n"] == 1 and int(outbox_id) == oid:
-                with sqlite3.connect(self.db) as db:
+                with closing(sqlite3.connect(self.db)) as db, db:
                     db.execute(
                         "UPDATE bus_outbox SET lease_expires_at=? WHERE outbox_id=?",
                         (time.time() - 1.0, oid),
@@ -355,7 +356,7 @@ class DrainBatchRenewFailClosedTests(unittest.TestCase):
         drained = self.bus.drain_outbox()
         self.assertEqual(self.calls, [])
         self.assertEqual(drained["delivered"], 0)
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             status, lease_exp = db.execute(
                 "SELECT status, lease_expires_at FROM bus_outbox WHERE outbox_id=?",
                 (oid,),
@@ -380,7 +381,7 @@ class DrainBatchRenewFailClosedTests(unittest.TestCase):
             any(r.get("dispatched") is False for r in (drained.get("results") or [])),
             drained,
         )
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             status = db.execute(
                 "SELECT status FROM bus_outbox WHERE outbox_id=?",
                 (oid,),
@@ -409,7 +410,7 @@ class Eda011StrictFencingTests(unittest.TestCase):
                 idempotency_key="tok-1",
             )
         )
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 "UPDATE bus_outbox SET status='processing', claimed_by=?, lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
                 (self.bus.worker_id, time.time() + 30, 3, pub["outbox_id"]),
