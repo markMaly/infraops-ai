@@ -1,4 +1,4 @@
-"""Phase 3 Digital Twin — READY integration vs Phase 2 on main.
+"""Digital twin platform integration tests.
 
 Hermetic only. physical_writes always false. Does not claim Phase 2 Final PASS
 (BUILD-003 may still HOLD). Production NO-GO.

@@ -1,4 +1,4 @@
-"""JARVIS 3.0 Phase 3 — Digital Twin hermetic tests.
+"""Digital twin platform hermetic tests.
 
 Honesty: IMPLEMENTED BUT NOT VERIFIED (no live/NUC acceptance in this suite).
 Physical writes must remain false; authority must stay none.

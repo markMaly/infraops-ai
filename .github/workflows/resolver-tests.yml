@@ -174,8 +174,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m unittest \
-            tests.test_phase3_digital_twin \
-            tests.test_phase3_digital_twin_integration \
+            tests.test_digital_twin_platform \
+            tests.test_digital_twin_platform_integration \
             tests.test_twin_honesty_audit_remedia \
             tests.test_twin_predictive_int001 \
             -v
