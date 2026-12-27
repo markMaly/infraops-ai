@@ -188,8 +188,11 @@ and monthly budget exposure, including reservations from earlier periods. Cloud
 resolver reservations estimate the privacy-projected prompt sent to the provider;
 the prompt itself is not stored in the ledger. The existing tariffs are OpenAI-only:
 other cloud providers fail closed even if they report an OpenAI model name, until
-provider-specific verified tariffs and settlement are implemented. Resolver cloud
-calls require a reservation keyed by incident ID, generation and stage. The key is
+provider-specific verified tariffs and settlement are implemented. Resolver OpenAI
+requests explicitly select the default service tier assumed by the existing rates.
+This does not account for all potential premiums or make the rates versioned; tariff
+verification and reservation-time version binding remain production blockers. Resolver
+cloud calls require a reservation keyed by incident ID, generation and stage. The key is
 stored atomically in the existing ledger and remains claimed even after settlement;
 replays, concurrent calls, and subsequent attempts in the same episode stage are
 blocked. This conservative policy can prevent legitimate repeated planning within an

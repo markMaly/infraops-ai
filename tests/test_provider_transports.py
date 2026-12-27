@@ -38,6 +38,8 @@ class ProviderTransportTests(unittest.TestCase):
 	def test_openai_and_openai_compatible(self):
 		result = self.call({"id": "r1", "model": "model-x", "status": "completed", "output_text": "ok", "usage": {"input_tokens": 2, "output_tokens": 3}}, "openai")
 		self.assertEqual((result.text, result.input_tokens, result.output_tokens), ("ok", 2, 3))
+		payload = json.loads(self.opener.open.call_args.args[0].data)
+		self.assertEqual(payload['service_tier'], 'default')
 		result = self.call({"id": "c1", "model": "model-x", "choices": [{"finish_reason": "stop", "message": {"content": "ok"}}], "usage": {"prompt_tokens": 2, "completion_tokens": 3}}, "openai_compatible")
 		self.assertEqual(result.text, "ok")
 		payload = json.loads(self.opener.open.call_args.args[0].data)

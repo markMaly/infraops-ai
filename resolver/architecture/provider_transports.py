@@ -118,7 +118,7 @@ class HttpProviderTransport:
 		return parsed, elapsed
 
 	def openai(self, config: ProviderTransportConfig, prompt: str) -> ProviderResponse:
-		payload = {"model": config.model, "input": prompt, "store": False, "max_output_tokens": 1000}
+		payload = {"model": config.model, "input": prompt, "store": False, "max_output_tokens": 1000, "service_tier": "default"}
 		data, _ = self._request("openai", config.endpoint or "https://api.openai.com/v1/responses", payload, {"Authorization": f"Bearer {config.api_key}"}, config)
 		return _parse_openai(data)
 
