@@ -351,7 +351,9 @@ class SqliteEventBus:
                 row = db.execute(
                     "SELECT value FROM bus_runtime_policy WHERE key='policy_generation'"
                 ).fetchone()
-                current = int(row[0] or 0) if row is not None else int(self._policy_generation)
+                if row is None:
+                    raise RuntimeError("policy_generation_missing")
+                current = int(row[0] or 0)
                 new_gen = current + 1
                 db.execute(
                     """

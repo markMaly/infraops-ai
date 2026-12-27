@@ -278,6 +278,32 @@ class Arch006DurableAndMidTxnAuthTests(unittest.TestCase):
                 ).fetchone()[0]
             self.assertEqual(resolved, 0)
 
+    def test_policy_context_update_fails_closed_when_durable_generation_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "eda.db"
+            bus = SqliteEventBus(
+                db,
+                worker_id="w",
+                auto_recover_on_start=False,
+                policy_context=trusted(),
+            )
+            prior_generation = bus._policy_generation
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute(
+                    "DELETE FROM bus_runtime_policy WHERE key='policy_generation'"
+                )
+
+            with self.assertRaisesRegex(RuntimeError, "policy_generation_missing"):
+                bus.set_policy_context(trusted(emergency_stop=True))
+
+            self.assertEqual(bus._policy_generation, prior_generation)
+            self.assertFalse(bus.policy_context.emergency_stop)
+            with closing(sqlite3.connect(db)) as conn:
+                row = conn.execute(
+                    "SELECT value FROM bus_runtime_policy WHERE key='policy_generation'"
+                ).fetchone()
+            self.assertIsNone(row)
+
 
 class Eda030AuthoritativeContentAndProjectionAllowlistTests(unittest.TestCase):
     def test_same_id_mutated_subject_rejected(self):
