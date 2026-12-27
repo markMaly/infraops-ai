@@ -348,7 +348,9 @@ def model_benchmark_evidence(db,model,registered,now):
 def select_local_model(database,model,observed_digest,expected_current,*,action="promote",provider_id=None,deployment_id=None,endpoint=None,provider_kind=None,artifact_verifier=None,now=None):
     """Verify the configured Ollama artifact, then atomically accept its deployment."""
     now=time.time() if now is None else now
-    if not valid_model_name(model) or not isinstance(expected_current,str) or action not in ("promote","rollback","revalidate") or not isinstance(observed_digest,str):
+    if (not valid_model_name(model) or not isinstance(expected_current,str)
+            or action not in ("promote","rollback","revalidate")
+            or (not isinstance(observed_digest,str) and not (action=="revalidate" and observed_digest is None))):
         raise ValueError("Invalid model selection")
     deployment_identity=(provider_id,provider_kind,endpoint,deployment_id)
     if action=="revalidate" and not all(deployment_identity):
@@ -365,7 +367,10 @@ def select_local_model(database,model,observed_digest,expected_current,*,action=
         verify = getattr(artifact_verifier, "verify_artifact_digest", None)
         if not callable(verify):
             raise ValueError("model_artifact_verifier_required")
-        if verify(origin,model)!=observed_digest:
+        live_digest=verify(origin,model)
+        if observed_digest is None and action=="revalidate":
+            observed_digest=live_digest
+        elif live_digest!=observed_digest:
             raise ValueError("Live artifact identity mismatch")
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("BEGIN IMMEDIATE")
@@ -465,6 +470,18 @@ def model_registry_request(database,body,*,artifact_verifier=None):
         return result
     if action=="snapshot" and set(body)=={"action"}:
         return model_management_snapshot(database)
+    if action=="revalidate" and set(body)=={"action","model","expected_current","identity_reviewed"} and body["identity_reviewed"] is True:
+        import os
+        origin=os.environ.get("INFRAOPS_OLLAMA_IDENTITY_ORIGIN","")
+        endpoint=os.environ.get("INFRAOPS_LOCAL_AI_URL","")
+        config=resolve_provider_config("local",kind=os.environ.get("INFRAOPS_AI_LOCAL_PROVIDER"),model=body["model"],endpoint=endpoint)
+        if config.provider!="ollama" or not endpoint or origin.rstrip("/")!=config.endpoint.rstrip("/"):
+            raise ValueError("Model identity origin must match the configured Ollama endpoint")
+        return select_local_model(
+            database,body["model"],None,body["expected_current"],action="revalidate",
+            provider_id=config.provider_id,provider_kind=config.provider,endpoint=config.endpoint,
+            deployment_id=config.deployment_id,artifact_verifier=artifact_verifier,
+        )
     if action in ("promote","rollback","revalidate") and set(body)=={"action","model","observed_digest","expected_current","identity_reviewed"} and body["identity_reviewed"] is True:
         import os
         origin=os.environ.get("INFRAOPS_OLLAMA_IDENTITY_ORIGIN","")

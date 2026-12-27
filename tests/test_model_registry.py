@@ -267,10 +267,17 @@ class ModelRegistryTests(unittest.TestCase):
                         request(self.db,refresh,artifact_verifier=verifier)
                     verifier.verify_artifact_digest.return_value=self.digest
                     renewed=request(self.db,refresh,artifact_verifier=verifier)
+                    verifier.reset_mock()
+                    renewed_live=request(self.db,{
+                        "action":"revalidate","model":model,"expected_current":model,
+                        "identity_reviewed":True,
+                    },artifact_verifier=verifier)
                 self.assertTrue(renewed["inference_eligible"])
+                self.assertTrue(renewed_live["inference_eligible"])
+                verifier.verify_artifact_digest.assert_called_once_with("https://ai.example",model)
                 self.assertEqual(self.current()["local_model"],model)
                 with closing(sqlite3.connect(self.db)) as db:
-                    self.assertEqual(db.execute("SELECT count(*) FROM ai_model_deployment_acceptance_history WHERE model=?",(model,)).fetchone()[0],2)
+                    self.assertEqual(db.execute("SELECT count(*) FROM ai_model_deployment_acceptance_history WHERE model=?",(model,)).fetchone()[0],3)
 
     def test_provider_discovery_lifecycle_capability_selection_and_fallback(self):
         class Discovery:

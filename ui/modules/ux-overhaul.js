@@ -1298,7 +1298,18 @@ async function adaptiveModelRegistrySettings(parent){
      const actions=el('span','', 'row');
      if(model.state!=='retired')actions.append(button('Set active state',()=>{if(window.confirm(`Set ${model.model} to active? Inference eligibility is checked separately.`))post({action:'lifecycle',model:model.model,state:'active',reason:'operator_enabled'});},'chip'));
      if(model.state!=='retired')actions.append(button('Disable',()=>{if(window.confirm(`Disable ${model.model}? Inference will fail closed until a replacement is eligible.`))post({action:'lifecycle',model:model.model,state:'quarantined',reason:'operator_disabled'});},'chip'));
-     if(model.state==='active'||model.state==='validated')actions.append(button('Retire',()=>{if(window.confirm(`Retire ${model.model}? Retired models cannot be reactivated.`))post({action:'lifecycle',model:model.model,state:'retired',reason:'operator_retired'});},'chip'));
+     if(model.state==='active'||model.state==='validated'){
+      actions.append(button('Revalidate deployment',async()=>{
+       try{
+        const config=await request('/resolver');
+        const current=config?.settings?.local_model||'';
+        if(current!==model.model)throw new Error('Model is not the configured active model');
+        if(!window.confirm(`Revalidate ${model.model} against the live Ollama deployment? A fresh benchmark and policy checks are still required.`))return;
+        await post({action:'revalidate',model:model.model,expected_current:current,identity_reviewed:true});
+       }catch(error){message.textContent=`Model revalidation failed: ${error?.message||'unavailable'}`;message.className='error';}
+      },'chip'));
+      actions.append(button('Retire',()=>{if(window.confirm(`Retire ${model.model}? Retired models cannot be reactivated.`))post({action:'lifecycle',model:model.model,state:'retired',reason:'operator_retired'});},'chip'));
+     }
      row.append(actions);list.append(row);
     });
     body.append(el('h3','Lifecycle and retirement warnings'),list);

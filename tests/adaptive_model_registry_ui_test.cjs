@@ -35,6 +35,7 @@ async function main() {
   const end = source.indexOf('\n async function jarvisControlPage(root){', start);
   assert.ok(start >= 0 && end > start, 'adaptive registry panel must be present');
   let response = {model: 'eligible-model', live_artifact_verified: true};
+  let configuredModel = 'eligible-model';
   const calls = [];
   const context = {
     el: (tag, text) => new Element(tag, text),
@@ -43,21 +44,35 @@ async function main() {
     button: (text, action) => Object.assign(new Element('button', text), {action}),
     request: async (url, body) => {
       calls.push({url, body});
+      if (!body && url === '/resolver') return {settings: {local_model: configuredModel}};
       if (!body) return {models: [{model: 'eligible-model', state: 'validated'}], providers: []};
       if (response instanceof Error) throw response;
-      return response;
+      return body.action === 'revalidate' ? {status: 'selected'} : response;
     },
     window: {confirm: () => true},
   };
   const panel = vm.runInNewContext('(' + source.slice(start, end) + ')', context);
   const root = new Element('div');
   await panel(root);
-  const check = find(root, node => node.textContent === 'Check eligible model');
+  let check = find(root, node => node.textContent === 'Check eligible model');
   assert.ok(check);
   await check.action();
   assert.deepEqual(JSON.parse(JSON.stringify(calls[1].body)), {action: 'select', capability: 'diagnosis'});
   assert.ok(find(root, node => node.textContent === 'Eligible model: eligible-model. Live artifact identity verified for the configured deployment. This check does not change the active selection.'));
+  const revalidate = find(root, node => node.textContent === 'Revalidate deployment');
+  assert.ok(revalidate);
+  configuredModel = 'different-model';
+  await revalidate.action();
+  assert.equal(calls.some(call => call.body && call.body.action === 'revalidate'), false);
+  assert.ok(find(root, node => node.textContent === 'Model revalidation failed: Model is not the configured active model'));
+  configuredModel = 'eligible-model';
+  await revalidate.action();
+  const revalidationCall = calls.find(call => call.body && call.body.action === 'revalidate');
+  assert.deepEqual(JSON.parse(JSON.stringify(revalidationCall.body)), {
+    action: 'revalidate', model: 'eligible-model', expected_current: 'eligible-model', identity_reviewed: true,
+  });
   response = {model: null};
+  check = find(root, node => node.textContent === 'Check eligible model');
   await check.action();
   assert.ok(find(root, node => node.textContent === 'No eligible model found; this check does not change the active selection.'));
   response = new Error('offline');
