@@ -9,6 +9,8 @@
 **Feature freeze:** no merge · no deploy · no unaccepted physical  
 **Updated:** 2026-12-09 Europe/Bratislava
 
+Historical test paths below reflect the audited baseline. The current suites are `tests/test_continuous_worker_quarantine_e2e.py` and `tests/test_generated_runtime_recovery.py`.
+
 ## Baseline (audited `79db81b`)
 
 | Metric | Value |

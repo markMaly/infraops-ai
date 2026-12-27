@@ -1,4 +1,4 @@
-"""Phase XX: generated-runtime automatic recovery acceptance foundations.
+"""Generated-runtime automatic recovery acceptance foundations.
 
 Generates V2.37 app/executor without the development resolver package on
 sys.path for the embedded safety symbols, then proves:
@@ -13,6 +13,7 @@ Full continuous worker E2E against live NUC remains operator-gated (no deploy).
 """
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -41,7 +42,7 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
         _agent, cls.executor_src = artifact._chain_v237_artifacts()
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
 
@@ -60,7 +61,7 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
         incident: str = "INC-P20",
         fence_token: int = 9,
     ):
-        with sqlite3.connect(db) as conn:
+        with closing(sqlite3.connect(db)) as conn, conn:
             conn.executescript(
                 """
                 CREATE TABLE recovery_reservations(
@@ -252,6 +253,7 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
         self.assertEqual(getattr(mod, "PRODUCTION_ROLLBACK_ADAPTERS", {}), {})
         self.assertEqual(getattr(mod, "PRODUCTION_MULTI_STEP_PLANS", {}), {})
 
+    @unittest.skipIf(os.name == "nt", "requires POSIX UID and mode-bit trust; mandatory on Linux")
     def test_isolated_service_write_one_mutation_with_typed_outcome(self):
         """Autonomous recovery sequence: reservation → claim → one typed mutation (no decide RPC)."""
         mod = self._generate_module()
@@ -313,7 +315,7 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
         # Applied without independent verify is not API success.
         self.assertFalse(ok)
         self.assertEqual(len(mutations), 1)
-        with sqlite3.connect(db) as conn:
+        with closing(sqlite3.connect(db)) as conn, conn:
             claim = conn.execute(
                 "SELECT state FROM recovery_execution_claims WHERE dispatch=?",
                 (dispatch,),
@@ -331,6 +333,7 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
         self.assertEqual(detail.get("source"), "production_device_adapters")
         self.assertEqual(detail.get("outcome"), "ambiguous_mutation")
 
+    @unittest.skipIf(os.name == "nt", "requires POSIX UID and mode-bit trust; mandatory on Linux")
     def test_enrollment_gate_blocks_until_local_enroll(self):
         """enrollment_database gate: empty enroll DB blocks; local enroll permits one write."""
         mod = self._generate_module()
@@ -461,6 +464,7 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(len(mutations), 1)
 
+    @unittest.skipIf(os.name == "nt", "requires POSIX UID and mode-bit trust; mandatory on Linux")
     def test_isolated_docker_write_observed_before_state_typed(self):
         """Docker start requires observed exited before-state; typed confirmed_applied journal."""
         mod = self._generate_module()
@@ -571,7 +575,7 @@ class Phase20GeneratedRuntimeRecoveryTests(unittest.TestCase):
                 observe=observe,
             )
         self.assertTrue(ok)
-        with sqlite3.connect(db) as conn:
+        with closing(sqlite3.connect(db)) as conn, conn:
             journal = conn.execute(
                 "SELECT detail FROM recovery_execution_journal WHERE dispatch=? ORDER BY seq DESC LIMIT 1",
                 (dispatch,),

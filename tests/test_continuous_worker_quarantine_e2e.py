@@ -1,4 +1,4 @@
-"""Phase XX/XXI: continuous worker as sole driver — uncertainty quarantine regression.
+"""Continuous worker as sole driver — uncertainty quarantine regression.
 
 Drives recovery only through ``resolver_service_tick`` → ``device_rpc(full_auto_*)``
 → ``full_auto_service_dispatch`` → ``production_service_write``. The test never
@@ -12,6 +12,7 @@ Live NUC remains out of scope. PRODUCTION_* registries stay empty.
 """
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -35,6 +36,7 @@ from resolver.executor_guard import executor_dispatch_fence
 
 
 class Phase20ContinuousWorkerE2ETests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "requires POSIX UID and mode-bit trust; mandatory on Linux")
     def test_service_tick_drives_full_auto_claim_and_one_mutation(self):
         f = legacy.ResolverTests("test_firing_analysis_then_planning_models_are_separate")
         f.setUp()
@@ -251,7 +253,7 @@ class Phase20ContinuousWorkerE2ETests(unittest.TestCase):
         # Applied without independent healthy observe must quarantine.
         self.assertEqual(case["phase"], "quarantined", case.get("detail"))
 
-        with sqlite3.connect(f.db) as db:
+        with closing(sqlite3.connect(f.db)) as db, db:
             claims = db.execute(
                 "SELECT dispatch,state FROM recovery_execution_claims"
             ).fetchall()

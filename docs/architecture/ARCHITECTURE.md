@@ -65,6 +65,8 @@ directory is for isolated exercises, not production authorization.
   Windows result does not establish Linux peer-credential enforcement. The
   network mutation-interception test also requires the POSIX `fcntl` WAN helper;
   it is skipped on Windows and executed by the Ubuntu Resolver discovery job.
+  Generated-runtime and worker recovery tests that exercise POSIX UID and mode
+  trust run on Linux, not Windows; other generated-runtime checks remain portable.
 
 Existing violations and exceptions are migration debt, not precedents for new
 code. In particular, `scripts/architecture_boundaries.py` enforces only the
