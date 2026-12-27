@@ -130,9 +130,12 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 						settle.assert_called_once_with('reservation-id', {'usage': {'input_tokens': 3, 'output_tokens': 5}})
 
 	def test_projected_prompt_is_budgeted_before_cloud_dispatch(self):
+		import test_upgrade_v232 as legacy
 		from scripts.release_agent_artifact import generate_release_agent_v238
 
-		sources = (('package', (ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8'), (ROOT / 'source' / 'app.py').read_text(encoding='utf-8')),
+		app_source = (ROOT / 'source' / 'app.py').read_text(encoding='utf-8')
+		sources = (('package', (ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8'), app_source),
+				   ('v232', legacy.UPGRADE.embedded_runtime(), app_source),
 				   ('generated', generate_release_agent_v238()['agent'], None))
 		for name, runtime_source, app_source in sources:
 			with self.subTest(runtime=name), tempfile.TemporaryDirectory() as directory:
@@ -189,8 +192,12 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 						compile_cloud(cloud, namespace)()
 					getattr(transport, provider).assert_not_called()
 				self.assertEqual(legacy_calls, [])
-				namespace['reserve_cost'] = ledger['reserve_cost']
 				namespace['cloud_config'].provider = 'openai'
+				self.assertEqual(compile_cloud(cloud, namespace)(), 'advisory')
+				self.assertEqual(legacy_calls, [({'model':'model-x', 'input':projected, 'max_output_tokens':1000}, 'session', True)])
+				transport.openai.assert_called_once()
+				transport.openai.reset_mock()
+				namespace['reserve_cost'] = ledger['reserve_cost']
 				self.assertEqual(compile_cloud(cloud, namespace)(), 'advisory')
 				transport.openai.assert_called_once()
 				self.assertEqual(transport.openai.call_args.args[1], projected)
