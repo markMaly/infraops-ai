@@ -206,7 +206,7 @@ def check_test_module_names(root: Path = ROOT) -> list[str]:
         if not re.fullmatch(r"[a-z_][a-z0-9_]*", path.stem):
             errors.append(f"prohibited_test_module_name:{relative.as_posix()}")
     for package in sorted(packages):
-        if not re.fullmatch(r"[a-z_][a-z0-9_]*", package.name):
+        if PROHIBITED_MODULE_NAME.search(package.name) or not re.fullmatch(r"[a-z_][a-z0-9_]*", package.name):
             errors.append(f"prohibited_test_package_name:{package.as_posix()}")
     return errors
 

@@ -72,8 +72,10 @@ directory is for isolated exercises, not production authorization.
 Existing violations and exceptions are migration debt, not precedents for new
 code. In particular, `scripts/architecture_boundaries.py` enforces only the
 boundaries and exceptions it explicitly implements; passing it does not prove
-that all legacy modules follow these rules. See `MODULE_CONSOLIDATION.md` for
-historical moves and known deferred splits.
+that all legacy modules follow these rules. Test package names are checked for
+history and temporary names, while existing test module name debt remains to be
+migrated before the same check can be applied there. See `MODULE_CONSOLIDATION.md`
+for historical moves and known deferred splits.
 
 ## Verified structural debt (partial inventory)
 

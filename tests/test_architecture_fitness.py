@@ -96,8 +96,10 @@ class ArchitectureEnforcementTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for name in ("tests/test_valid_name.py", "tests/valid_package/test_runtime_v233.py",
+                         "tests/audit_retention/test_good.py", "tests/migration_v2/test_good.py",
                          "tests/TestBad.py", "tests/test-bad.py", "tests/BadPackage/test_good.py",
-                         "tests/bad-package/test_good.py"):
+                         "tests/bad-package/test_good.py", "tests/phase39/test_good.py",
+                         "tests/valid_package/aud_r4/test_good.py", "tests/workaround/test_good.py"):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
@@ -106,6 +108,9 @@ class ArchitectureEnforcementTests(unittest.TestCase):
                 "prohibited_test_module_name:tests/test-bad.py",
                 "prohibited_test_package_name:tests/BadPackage",
                 "prohibited_test_package_name:tests/bad-package",
+                "prohibited_test_package_name:tests/phase39",
+                "prohibited_test_package_name:tests/valid_package/aud_r4",
+                "prohibited_test_package_name:tests/workaround",
             })
 
     def test_migrated_phase9_paths_are_no_longer_exempt(self):
