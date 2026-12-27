@@ -117,7 +117,8 @@ class ProductionStagingAcceptanceTests(unittest.TestCase):
     def test_exact_freeze_lane_passes_without_tip_regenerate(self):
         from scripts import aud_r4_08_prod_staging_accept as accept
 
-        with tempfile.TemporaryDirectory(prefix="aud-r408-exact-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="aud-r408-exact-") as tmp, \
+             mock.patch.object(accept, "_generate_candidate_for_bind", side_effect=AssertionError("unexpected_tip_generation")):
             report = accept.run_exact_freeze_validation(evidence_dir=pathlib.Path(tmp))
         self.assertEqual(report.get("status"), "PASS")
         self.assertEqual(report.get("lane"), "exact-freeze")
@@ -229,6 +230,33 @@ class ProductionStagingAcceptanceTests(unittest.TestCase):
         self.assertNotEqual((bind.get("image") or {}).get("id"), exact_id)
         # Authoritative BUILD-003 PARTIAL bind on main tip remains 24a1031c….
         self.assertTrue(str(inputs.get("app_py_sha256") or "").startswith("24a1031c"))
+
+    def test_tip_local_discovery_selects_match_and_fails_on_invalid_inputs(self):
+        from scripts import aud_r4_08_prod_staging_accept as accept
+
+        with tempfile.TemporaryDirectory(prefix="tip-local-discovery-") as tmp:
+            root = pathlib.Path(tmp)
+            paths = []
+            for name, digest in (("a", "a" * 64), ("z", "b" * 64)):
+                path = root / "docs" / "v2381" / (name + "-tip-local") / "aud-r4-08-v2381-candidate-bind.json"
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps({"tip_local_only": True, "build_inputs": {"app_py_sha256": digest}}), encoding="utf-8")
+                paths.append(path)
+            with mock.patch.object(accept, "ROOT", root):
+                with mock.patch.object(accept, "_generate_candidate_for_bind", return_value={"agent_sha256": "b" * 64}):
+                    self.assertEqual(accept._discover_tip_local_v2381_bind(), paths[1])
+                with mock.patch.object(accept, "_generate_candidate_for_bind", return_value={"agent_sha256": "c" * 64}):
+                    self.assertEqual(accept._discover_tip_local_v2381_bind(), paths[0])
+                with mock.patch.object(accept, "_generate_candidate_for_bind", side_effect=RuntimeError("generation_failed")):
+                    self.assertEqual(accept._discover_tip_local_v2381_bind(match_generated=False), paths[0])
+                    with self.assertRaisesRegex(RuntimeError, "generation_failed"):
+                        accept._discover_tip_local_v2381_bind()
+                paths[0].write_text("{", encoding="utf-8")
+                with self.assertRaisesRegex(SystemExit, "invalid_tip_local_bind:.*JSONDecodeError"):
+                    accept._discover_tip_local_v2381_bind()
+                paths[0].write_text("[]", encoding="utf-8")
+                with self.assertRaisesRegex(SystemExit, "invalid_tip_local_bind:.*expected_object"):
+                    accept._discover_tip_local_v2381_bind()
 
     def test_tip_local_bind_override_does_not_rewrite_authoritative(self):
         from scripts import aud_r4_08_prod_staging_accept as accept

@@ -29,6 +29,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+if __package__:
+    from .release_agent_artifact import generate_release_agent_v2381 as _generate_candidate_for_bind
+else:
+    from release_agent_artifact import generate_release_agent_v2381 as _generate_candidate_for_bind
+
 ROOT = Path(__file__).resolve().parents[1]
 DOCKER = "/usr/bin/docker"
 BIND_PATH = ROOT / "docs" / "aud-r2-02-production-image-digest.json"
@@ -561,7 +566,7 @@ def _release_identity_error(inputs: dict, release: dict) -> str | None:
     return None
 
 
-def _discover_tip_local_v2381_bind() -> Path | None:
+def _discover_tip_local_v2381_bind(*, match_generated: bool = True) -> Path | None:
     """Pick a tip-local bind under docs/v2381/*-tip-local/ declaring tip_local_only.
 
     When multiple feature tips are stacked (Integration candidate), prefer the
@@ -573,19 +578,18 @@ def _discover_tip_local_v2381_bind() -> Path | None:
     for path in sorted(ROOT.glob("docs/v2381/*-tip-local/aud-r4-08-v2381-candidate-bind.json")):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise SystemExit(f"invalid_tip_local_bind:{path}:{type(exc).__name__}") from exc
+        if not isinstance(data, dict):
+            raise SystemExit(f"invalid_tip_local_bind:{path}:expected_object")
         if data.get("tip_local_only") is True:
             candidates.append((path, data))
     if not candidates:
         return None
-    try:
-        from release_agent_artifact import generate_release_agent_v2381
-
-        generated = generate_release_agent_v2381()
-        want = str(generated.get("agent_sha256") or "")
-    except Exception:
-        want = ""
+    if not match_generated:
+        return candidates[0][0]
+    generated = _generate_candidate_for_bind()
+    want = str(generated.get("agent_sha256") or "")
     if want:
         for path, data in candidates:
             app = str((data.get("build_inputs") or {}).get("app_py_sha256") or "")
@@ -594,7 +598,7 @@ def _discover_tip_local_v2381_bind() -> Path | None:
     return candidates[0][0]
 
 
-def _resolve_v2381_bind_path() -> Path:
+def _resolve_v2381_bind_path(*, match_generated: bool = True) -> Path:
     """Prefer tip-local override path when set; otherwise authoritative release bind.
 
     Feature PRs must not rewrite main release-bind digests that BUILD-003 PARTIAL
@@ -606,14 +610,14 @@ def _resolve_v2381_bind_path() -> Path:
         if not path.is_absolute():
             path = ROOT / path
         return path
-    tip_local = _discover_tip_local_v2381_bind()
+    tip_local = _discover_tip_local_v2381_bind(match_generated=match_generated)
     if tip_local is not None:
         return tip_local
     return V2381_BIND_PATH
 
 
-def _load_v2381_bind() -> dict:
-    path = _resolve_v2381_bind_path()
+def _load_v2381_bind(*, match_generated: bool = True) -> dict:
+    path = _resolve_v2381_bind_path(match_generated=match_generated)
     if not path.is_file():
         raise SystemExit(f"missing_v2381_candidate_bind:{path}")
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -1303,7 +1307,7 @@ def run_exact_freeze_validation(*, evidence_dir: Path) -> dict:
         )
         if "f98a2ed9" not in remount_doc or "rebind Exact" not in remount_doc:
             return _fail("verify_exact_not_overwritten", "remount_doc_missing_exact_freeze_guard")
-        v2381_bind = _load_v2381_bind()
+        v2381_bind = _load_v2381_bind(match_generated=False)
         if v2381_bind.get("overwrites_f98a2ed9") is not False:
             return _fail("verify_exact_not_overwritten", "v2381_bind_overwrite_flag")
         if str((v2381_bind.get("image") or {}).get("id") or "") == EXPECTED_IMAGE_ID:

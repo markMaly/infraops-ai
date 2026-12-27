@@ -35,6 +35,8 @@ Staging run `52125650791`, attempt 1, for PR head `89feec282cf371019614a3b08da77
 
 The tip-local bind declares its image ID a placeholder and BUILD-003 external evidence incomplete. A new source-bound candidate must be built and independently accepted through the documented external evidence and operator-controlled provenance process; neither frozen Exact nor historical BUILD-003 evidence may be rewritten to match a new checkout. The reproducibility regression varies process hash seeds and checks actual agent, executor and combined bytes against the reported digests. It is not a substitute for the pinned CPython 3.12.3 release build or trusted provenance.
 
+A local Windows checkout at commit `9810c1672b1fbfeae50a27f9099b98a2061974e2` (tree `d0e5d71a6f5f24ad52ed63e7bf493a4f2ce0a3fc`) generated agent `2c776f9fe16700a92afe6f78225fbe3465b1ff40f9e83ff4659923d9f1e79fa6`, executor `41ab43728a1a222170da7f6795396531e3652b5c73e9edf9e5ae8940b56f31aa`, and combined digest `6f5fee3ba524ce1888a1de356283415f5c3a7b643439e34e3773163c2b469556` under CPython 3.12.3. The hash-seed reproducibility test passed, but the selected integration bind still specifies agent `5ba1899b2bd355d6a01d2f81c4f2e75fda04e8e90d3f4508931a80130cbdef8e`. This is a local observation for that checkout, not a current CI result, trusted build provenance, acceptance, or authorization.
+
 ### Phase 3 tip-local bind divergence (draft #31)
 
 | Digest | Authoritative (main / BUILD-003 Final PASS @ `0e224e19`) | Tip-local (`docs/v2381/phase3-tip-local/`, CPython 3.12.3) |
