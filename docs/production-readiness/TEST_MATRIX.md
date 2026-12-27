@@ -23,7 +23,7 @@
 | Deploy rollback fixtures | `test_m610_rollback_validation` | Isolated temp deploy | Required |
 | Phase XXI generated-runtime worker | `test_phase21_generated_runtime_worker_e2e` | Dual OS processes; inbox→verified resolve; 1 mutation | Required (mandatory CI job `v237-generated-runtime-recovery`) |
 | Phase XXI verified recovery | `test_phase21_verified_recovery_e2e` | Authority + enrollment → verified_automatic_repair | Required |
-| Phase XXI post-mutation finalize | `test_phase21_post_mutation_finalize` | verifying claim; fence release only on verified | Required |
+| Verified recovery finalization | `test_verified_recovery_finalization` | verifying claim; fence release only on verified | Required |
 | Phase XXI Mode 1 enrollment rollback | `test_phase21_mode1_runtime_rollback` | Enroll start+rollback; auto rollback; registries empty | Required |
 | Phase XXI Mode 2 / Mode 3 | `test_phase21_mode2_mode3` | No auto-rollback; observe blocks mutations | Required |
 | Phase XXVII finalize/topology/zero-touch | `test_phase27_audits` | Contract expected_state; enrollment revalidate; P0–P6; zero-touch rollback quarantine | Required |
@@ -36,7 +36,7 @@
 
 Coverage gate in CI: statement `--fail-under=70` (do not lower). Enrollment+worker `--fail-under=95`. Readiness/contracts/root_cause/adapter_priority progress `--fail-under=70`. Target for RC: ≥85% statements / ≥95% safety-critical; thresholds must not be lowered. Last full-suite measure ~71% overall; safety-critical enrollment+worker ~96%; Phase XXI module cluster climbing via `test_phase21_coverage_gaps.py` — **≥85% overall not claimed**.
 
-Phase XXI hermetic suites: `test_phase21_*.py` (verified recovery, generated runtime, verify/finalize, Mode 1–3, multi-step enrollment, crash/restart, coverage gaps), plus `test_typed_mutation_verification.py`, `test_upstream_recovery_correlation.py`, `test_recovery_readiness_metrics.py`, `test_adapter_priority_inventory.py`, `test_deployed_process_identity.py`, `test_jira_isolated_http_lifecycle.py`, `test_verified_incident_memory_reuse.py`, and `test_recovery_authorization_boundaries.py`.
+Phase XXI hermetic suites: `test_phase21_*.py` (verified recovery, generated runtime, Mode 1–3, multi-step enrollment, crash/restart, coverage gaps), plus `test_typed_mutation_verification.py`, `test_upstream_recovery_correlation.py`, `test_recovery_readiness_metrics.py`, `test_adapter_priority_inventory.py`, `test_deployed_process_identity.py`, `test_jira_isolated_http_lifecycle.py`, `test_verified_incident_memory_reuse.py`, `test_recovery_authorization_boundaries.py`, and `test_verified_recovery_finalization.py`.
 
 Phase XII: additional CI report gates enrollment + worker diagnostics at ≥95%, and readiness/contracts progress report at ≥70 (global unchanged).
 

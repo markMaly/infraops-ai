@@ -1,6 +1,7 @@
-"""Phase XXI: post-mutation verifying transition + verified-only API success."""
+"""Post-mutation verification and verified-only recovery finalization."""
 from __future__ import annotations
 
+from contextlib import closing, nullcontext
 import json
 import os
 import sqlite3
@@ -17,10 +18,10 @@ from resolver.rollback_engine import PRODUCTION_ROLLBACK_ADAPTERS
 from tests.helpers.claim_environment import hermetic_claim_env, install_hermetic_claim_env
 
 
-class Phase21PostMutationFinalizeTests(unittest.TestCase):
+class VerifiedRecoveryFinalizationTests(unittest.TestCase):
     def setUp(self):
         install_hermetic_claim_env(self)
-        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-p21-finalize-")
+        self.tmp = tempfile.TemporaryDirectory(prefix="infraops-finalize-")
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         os.chmod(self.base, 0o700)
@@ -28,10 +29,11 @@ class Phase21PostMutationFinalizeTests(unittest.TestCase):
         self.dispatch = "a" * 64
         self.device = "app1"
         self.unit = "app.service"
-        os.umask(0o077)
+        previous_umask = os.umask(0o077)
+        self.addCleanup(os.umask, previous_umask)
         self.db.touch()
         os.chmod(self.db, 0o600)
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("PRAGMA journal_mode=DELETE")
             db.executescript(
                 """
@@ -86,7 +88,9 @@ class Phase21PostMutationFinalizeTests(unittest.TestCase):
                 "INSERT INTO platform_fences VALUES (?,?,?,?,?,?,?,?)",
                 (9, self.dispatch, "service:app1", "test", "single_target", "active", "INC-P21-F", 1),
             )
-        admission.ensure_execution_schema(self.db)
+        trust = patch.object(admission, "trusted_agent_database", return_value=True) if os.name == "nt" else nullcontext()
+        with trust:
+            admission.ensure_execution_schema(self.db)
 
     def test_mark_execution_verifying_cas_and_idempotent(self):
         with hermetic_claim_env(), patch.object(
@@ -121,7 +125,7 @@ class Phase21PostMutationFinalizeTests(unittest.TestCase):
             )
         self.assertEqual(again["status"], "ok")
         self.assertTrue(again.get("idempotent"))
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             claim_state = db.execute(
                 "SELECT state FROM recovery_execution_claims WHERE dispatch=?",
                 (self.dispatch,),
@@ -193,7 +197,7 @@ class Phase21PostMutationFinalizeTests(unittest.TestCase):
             )
         self.assertEqual(final["status"], "ok")
         self.assertEqual(final["outcome"], "verified_automatic_repair")
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             claim_state = db.execute(
                 "SELECT state FROM recovery_execution_claims WHERE dispatch=?",
                 (self.dispatch,),

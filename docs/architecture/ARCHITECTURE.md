@@ -78,8 +78,8 @@ directory is for isolated exercises, not production authorization.
   establish equivalent filesystem or process identity guarantees. Deployment
   symlink and active apply-lock tests require Linux boot ID and filesystem semantics
   and run in the same Ubuntu discovery job, not on Windows. The incident-memory
-  reuse test simulates its POSIX database trust guard during Windows schema setup;
-  its Linux setup exercises the real guard.
+  reuse and verified finalization tests simulate their POSIX database trust guard
+  during Windows schema setup; their Linux setup exercises the real guard.
 
 Existing violations and exceptions are migration debt, not precedents for new
 code. In particular, `scripts/architecture_boundaries.py` enforces only the
