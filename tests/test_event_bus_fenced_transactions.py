@@ -1,4 +1,4 @@
-"""Round 6 NO-GO — fail-first regressions (DB state after forced lease loss)."""
+"""Fenced transactions, replay ownership and audited dead-letter resolution."""
 from __future__ import annotations
 
 import sqlite3
@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from resolver.application.use_cases.event_bus_domain_consumers import (
@@ -81,7 +82,7 @@ class Eda010FencedUnitOfWorkTests(unittest.TestCase):
         )
         drained = self.bus.drain_outbox()
         self.assertTrue(applied["entered"], msg="effect must start so lease-loss race is exercised")
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             items = conn.execute(
                 "SELECT COUNT(*) FROM infra_projection_items WHERE name='policy'"
             ).fetchone()[0]
@@ -143,7 +144,7 @@ class Eda021OwnershipParityTests(unittest.TestCase):
         # Strip outbox ownership mid-flight via direct deliver with fake active fence
         # then clear outbox claim before protected effect.
         self.bus._active_handler_claims[int(pub["outbox_id"])] = 1
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute(
                 "UPDATE bus_outbox SET status='processing', claimed_by=?, "
                 "lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
@@ -183,7 +184,7 @@ class Eda021OwnershipParityTests(unittest.TestCase):
         )
         self.assertTrue(saw["validated"])
         self.assertEqual(outcome.get("status"), "error")
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             items = conn.execute(
                 "SELECT COUNT(*) FROM infra_projection_items WHERE name='policy'"
             ).fetchone()[0]
@@ -221,7 +222,7 @@ class Eda021OwnershipParityTests(unittest.TestCase):
         result = self.bus.replay()
         self.assertTrue(result.get("ok"))
         self.assertIsNotNone(tokens["fence"])
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             items = conn.execute(
                 "SELECT COUNT(*) FROM infra_projection_items WHERE name='policy'"
             ).fetchone()[0]
@@ -292,7 +293,7 @@ class Eda022RenewExceptionCancelTests(unittest.TestCase):
             )
         )
         drained = self.bus.drain_outbox()
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             items = conn.execute(
                 "SELECT COUNT(*) FROM infra_projection_items WHERE name='policy'"
             ).fetchone()[0]
@@ -356,7 +357,7 @@ class Eda023AuditableDlqResolveTests(unittest.TestCase):
         )
         self.assertTrue(resolved.get("ok"))
         self.assertEqual(resolved.get("resolution_type"), "approved_skip")
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
             rows = conn.execute(
                 "SELECT event_id, resolution_type, reason, authorized_by, auth_source "
                 "FROM bus_dlq_resolutions"
@@ -457,7 +458,7 @@ class Eda018RebuildStillEquivalentTests(unittest.TestCase):
                     "policy", row, effect_overlay=policy_observe_effect(row)
                 )
             snap_inc = store.projection_snapshot("policy")
-            with sqlite3.connect(Path(tmp) / "p.db") as conn:
+            with closing(sqlite3.connect(Path(tmp) / "p.db")) as conn, conn:
                 conn.execute("DELETE FROM infra_projection_items WHERE name='policy'")
                 conn.execute("DELETE FROM infra_projections WHERE name='policy'")
                 conn.commit()

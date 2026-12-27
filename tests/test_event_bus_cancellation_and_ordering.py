@@ -1,4 +1,4 @@
-"""Round 5 independent audit findings — failing regressions BEFORE remedia."""
+"""Delivery cancellation, replay fencing and dead-letter ordering."""
 from __future__ import annotations
 
 import json
@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from resolver.domain.contracts.bus_policy import BusPolicyContext
@@ -48,7 +49,7 @@ class Eda010CancelPropagatedToHandlerTests(unittest.TestCase):
             ctx = event.get("__delivery__")
             self.effects["saw_ctx"] = isinstance(ctx, DeliveryContext)
             # Expire lease so renew fails mid-handler.
-            with sqlite3.connect(self.db) as db:
+            with closing(sqlite3.connect(self.db)) as db, db:
                 db.execute(
                     "UPDATE bus_outbox SET lease_expires_at=? WHERE status='processing'",
                     (time.time() - 1.0,),
@@ -82,7 +83,7 @@ class Eda010CancelPropagatedToHandlerTests(unittest.TestCase):
         self.assertTrue(self.effects["saw_ctx"], msg="DeliveryContext must be propagated")
         self.assertTrue(self.effects["cancelled_during"])
         self.assertEqual(self.effects["n"], 0)
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             receipts = db.execute("SELECT COUNT(*) FROM bus_receipts").fetchone()[0]
         self.assertEqual(receipts, 0)
         statuses = [r.get("status") for r in (drained.get("results") or [])]
@@ -176,7 +177,7 @@ class Eda017MonotonicFenceTests(unittest.TestCase):
         )
         pub = self.bus.publish(ev)
         # First delivery without receipt → release claim.
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 "UPDATE bus_outbox SET status='processing', claimed_by=?, "
                 "lease_expires_at=?, fencing_token=? WHERE outbox_id=?",
@@ -192,7 +193,7 @@ class Eda017MonotonicFenceTests(unittest.TestCase):
             skip_receipt=True,
         )
         # Expire claim and reclaim via drain with a *lower* outbox fence to try ABA.
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute(
                 "UPDATE bus_consumer_claims SET lease_expires_at=?, status='released' "
                 "WHERE consumer_id=?",
@@ -233,7 +234,7 @@ class Eda018PolicyRebuildOverlayTests(unittest.TestCase):
             )
         snap_inc = self.store.projection_snapshot("policy")
         # Wipe items and rebuild from log — must reproduce effect overlays.
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("DELETE FROM infra_projection_items WHERE name='policy'")
             db.execute("DELETE FROM infra_projections WHERE name='policy'")
             db.commit()
@@ -304,7 +305,7 @@ class Eda019DlqBlocksAggregateTests(unittest.TestCase):
         self.assertEqual(d2.get("delivered", 0), 0)
         # Auditable resolution unlocks ordering (EDA-023).
         # First event went to DLQ — resolve by its idempotency-linked event_id.
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             eid = db.execute(
                 "SELECT event_id FROM bus_outbox WHERE status='dlq' LIMIT 1"
             ).fetchone()[0]
@@ -366,7 +367,7 @@ class Eda020RejectedCompletionHonestyTests(unittest.TestCase):
     def test_drain_does_not_mark_done_when_complete_rejected(self):
         def handler(event):
             # Expire lease after handler so done-complete is rejected.
-            with sqlite3.connect(self.db) as db:
+            with closing(sqlite3.connect(self.db)) as db, db:
                 db.execute(
                     "UPDATE bus_outbox SET lease_expires_at=? WHERE status='processing'",
                     (time.time() - 5.0,),
