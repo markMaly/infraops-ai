@@ -145,12 +145,18 @@ def check_phase_named_modules_removed() -> list[str]:
 
 def check_production_module_names(resolver: Path = RESOLVER) -> list[str]:
     errors = []
+    packages: set[Path] = set()
     for path in sorted(resolver.rglob("*.py")):
         if "__pycache__" in path.parts:
             continue
-        relative = path.relative_to(resolver).as_posix()
-        if PROHIBITED_MODULE_NAME.search(path.stem) and relative not in LEGACY_PHASE_MODULES:
-            errors.append(f"prohibited_production_module_name:{relative}")
+        relative = path.relative_to(resolver)
+        packages.update(parent for parent in relative.parents if parent != Path('.'))
+        module = relative.as_posix()
+        if PROHIBITED_MODULE_NAME.search(path.stem) and module not in LEGACY_PHASE_MODULES:
+            errors.append(f"prohibited_production_module_name:{module}")
+    for package in sorted(packages):
+        if PROHIBITED_MODULE_NAME.search(package.name):
+            errors.append(f"prohibited_production_package_name:{package.as_posix()}")
     return errors
 
 

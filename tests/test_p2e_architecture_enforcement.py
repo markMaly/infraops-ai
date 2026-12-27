@@ -43,6 +43,23 @@ class ArchitectureEnforcementTests(unittest.TestCase):
             errors = check_production_module_names(root)
             self.assertEqual(set(errors), {f"prohibited_production_module_name:{name}" for name in names})
 
+    def test_production_naming_gate_checks_nested_packages(self):
+        import tempfile
+        from scripts.architecture_boundaries import check_production_module_names
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("application/round13_fix/service.py", "wave_36/inner/service.py",
+                         "audit_retention/service.py", "migration_v2/service.py"):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            (root / "application/round13_fix/other.py").touch()
+            self.assertEqual(set(check_production_module_names(root)), {
+                "prohibited_production_package_name:application/round13_fix",
+                "prohibited_production_package_name:wave_36",
+            })
+
     def test_migrated_phase9_paths_are_no_longer_exempt(self):
         import tempfile
         from scripts.architecture_boundaries import check_production_module_names
