@@ -9,6 +9,7 @@ transports live in the infrastructure boundary.
 from __future__ import annotations
 
 import os
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -249,6 +250,7 @@ class ResolvedProviderConfig:
     endpoint: str
     model: str
     credential: str = field(default="", repr=False)
+    provider_id: str = ""
 
     @property
     def transport_enabled(self) -> bool:
@@ -281,7 +283,10 @@ def resolve_provider_config(backend: str, *, kind: str | None = None, model: str
         resolved_endpoint = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent".format(model=model)
     if backend == "local" and not resolved_endpoint:
         resolved_endpoint = "http://127.0.0.1:11434" if provider == "ollama" else ""
-    return ResolvedProviderConfig(backend, provider, resolved_endpoint, model, credential)
+    provider_id = os.environ.get(f"{env_prefix}_PROVIDER_ID", "").strip()
+    if provider_id and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", provider_id):
+        raise ValueError("invalid_provider_identity")
+    return ResolvedProviderConfig(backend, provider, resolved_endpoint, model, credential, provider_id)
 
 
 def build_local_provider(kind: str | None = None) -> AiInferenceProvider:

@@ -75,7 +75,8 @@ class RuntimeTransportTests(unittest.TestCase):
             self.ai(self.case,"analysis","private","session")
             payload=json.loads(self.opener.open.call_args.args[0].data)
             self.assertEqual(payload["model"],"replacement")
-            self.assertEqual(registry.call_args_list[0].kwargs['provider'], 'openai_compat')
+            self.assertIsNone(registry.call_args_list[0].kwargs['provider_id'])
+            self.assertEqual(registry.call_args_list[0].kwargs['provider_kind'], 'openai_compat')
             self.assertEqual(registry.call_args_list[0].kwargs['endpoint'], 'http://localhost:11434/v1')
 
     def test_gemini_replacement_recomputes_default_endpoint_but_preserves_explicit_endpoint(self):
@@ -121,7 +122,7 @@ class RuntimeTransportTests(unittest.TestCase):
         self.opener.open.assert_not_called()
         self.env['reserve_cost'].assert_not_called()
         self.env['eligible_model_for_inference'].assert_called_once_with(
-            self.env['DB'],'test-model','diagnosis','local',provider='openai_compat',endpoint='http://localhost:11434/v1')
+            self.env['DB'],'test-model','diagnosis','local',provider_id=None,provider_kind='openai_compat',endpoint='http://localhost:11434/v1')
 
     def test_cloud_revocation_during_reservation_prevents_dispatch(self):
         self.settings['ai_mode']='cloud_only'

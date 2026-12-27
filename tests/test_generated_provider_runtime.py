@@ -174,7 +174,7 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 				node = [item for item in tree.body if isinstance(item, ast.FunctionDef) and item.name == 'resolver_ai'][-1]
 				module = ast.Module(body=[node], type_ignores=[])
 				replacement = Mock(return_value='verified-model')
-				config = lambda backend, *, kind, model, endpoint: SimpleNamespace(provider=kind or backend, endpoint=endpoint or '', model=model)
+				config = lambda backend, *, kind, model, endpoint: SimpleNamespace(provider=kind or backend, provider_id='', endpoint=endpoint or '', model=model)
 				namespace = {
 					'__package__': 'resolver' if name == 'package' else '',
 					'resolver_settings': lambda: {'ai_mode': 'offline', 'analysis_model': 'cloud-model'},

@@ -119,9 +119,15 @@ def transition_model(database, model, state, *, reason="operator", now=None):
     return {"model":model,"previous":previous,"state":state,"observed":observed,"authority":"none"}
 
 
-def select_model_for_capability(database, capability, *, backend=None, provider=None, endpoint=None):
+def select_model_for_capability(
+    database, capability, *, backend=None, provider_id=None, provider_kind=None, endpoint=None
+):
     if capability not in MODEL_CAPABILITIES:
         raise ValueError("invalid_model_capability")
+    if provider_id is not None and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", provider_id):
+        raise ValueError("invalid_provider_identity")
+    if provider_kind is not None and (not isinstance(provider_kind, str) or not provider_kind):
+        raise ValueError("invalid_provider_kind")
     with closing(sqlite3.connect(database)) as db:
         model_registry_schema(db)
         query = "SELECT r.model,r.artifact_sha256,c.priority FROM ai_model_registry r JOIN ai_model_capabilities c ON c.model=r.model WHERE c.capability=? AND r.state IN ('validated','active')"
@@ -129,9 +135,12 @@ def select_model_for_capability(database, capability, *, backend=None, provider=
         if backend:
             query += " AND EXISTS (SELECT 1 FROM ai_provider_registry p WHERE p.backend=? AND p.state='active'"
             args.append(backend)
-            if provider is not None:
+            if provider_id is not None:
+                query += " AND p.provider=?"
+                args.append(provider_id)
+            if provider_kind is not None:
                 query += " AND p.kind=?"
-                args.append(provider)
+                args.append(provider_kind)
             if endpoint is not None:
                 query += " AND p.endpoint=?"
                 args.append(endpoint)
@@ -139,11 +148,14 @@ def select_model_for_capability(database, capability, *, backend=None, provider=
         rows=db.execute(query+" ORDER BY c.priority DESC,r.registered ASC,r.model ASC",args).fetchall()
     for candidate,digest,_priority in rows:
         eligible = (
-            eligible_model_for_inference(database,candidate,capability,backend,provider=provider,endpoint=endpoint)
+            eligible_model_for_inference(
+                database, candidate, capability, backend,
+                provider_id=provider_id, provider_kind=provider_kind, endpoint=endpoint
+            )
             if backend
             else any(
-                eligible_model_for_inference(database,candidate,capability,provider)
-                for provider in ("local", "cloud")
+                eligible_model_for_inference(database, candidate, capability, candidate_backend)
+                for candidate_backend in ("local", "cloud")
             )
         )
         if eligible:
@@ -151,26 +163,42 @@ def select_model_for_capability(database, capability, *, backend=None, provider=
     return {"model": None,"capability": capability,"fallback": "deterministic","authority":"none"}
 
 
-def _model_registry_eligible(db, model, *, capability, backend, provider, endpoint, observed, max_age):
+def _model_registry_eligible(
+    db, model, *, capability, backend, provider_id, provider_kind, endpoint, observed, max_age
+):
     # Legacy discovery and model-wide benchmarks do not prove a deployment identity.
     return False
 
 
-def eligible_model_for_inference(database, model, capability, backend, *, provider=None, endpoint=None, now=None):
-    """Fail closed until deployment-bound acceptance can be independently verified."""
+def eligible_model_for_inference(
+    database, model, capability, backend, *, provider_id=None, provider_kind=None, endpoint=None, now=None
+):
+    """Fail closed until verified acceptance binds model to provider ID, kind and endpoint."""
     if capability not in MODEL_CAPABILITIES or backend not in ("local", "cloud"):
         return None
+    if provider_id is not None and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", provider_id):
+        raise ValueError("invalid_provider_identity")
+    if provider_kind is not None and (not isinstance(provider_kind, str) or not provider_kind):
+        raise ValueError("invalid_provider_kind")
     observed = time.time() if now is None else float(now)
     with closing(sqlite3.connect(database)) as db:
-        eligible = _model_registry_eligible(db, model, capability=capability, backend=backend,
-                                            provider=provider, endpoint=endpoint, observed=observed, max_age=7*86400)
+        eligible = _model_registry_eligible(
+            db, model, capability=capability, backend=backend, provider_id=provider_id,
+            provider_kind=provider_kind, endpoint=endpoint, observed=observed, max_age=7*86400
+        )
     return model if eligible else None
 
 
-def eligible_replacement_for_inference(database, capability, backend, *, configured=None, provider=None, endpoint=None, now=None):
-    """Choose the first fully eligible replacement for one exact provider identity."""
+def eligible_replacement_for_inference(
+    database, capability, backend, *, configured=None, provider_id=None, provider_kind=None, endpoint=None, now=None
+):
+    """Choose a replacement for one explicit provider ID, kind and endpoint tuple."""
     if capability not in MODEL_CAPABILITIES or backend not in ("local", "cloud"):
         return None
+    if provider_id is not None and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", provider_id):
+        raise ValueError("invalid_provider_identity")
+    if provider_kind is not None and (not isinstance(provider_kind, str) or not provider_kind):
+        raise ValueError("invalid_provider_kind")
     with closing(sqlite3.connect(database)) as db:
         model_registry_schema(db)
         query = """SELECT r.model FROM ai_model_registry AS r
@@ -179,16 +207,22 @@ def eligible_replacement_for_inference(database, capability, backend, *, configu
             JOIN ai_model_provider_evidence AS e ON e.model=r.model AND e.artifact_sha256=r.artifact_sha256 AND e.provider=p.provider AND e.provider_kind=p.kind AND e.endpoint=p.endpoint
             WHERE p.state='active' AND r.state IN ('validated','active')"""
         args = [capability, backend]
-        if provider is not None:
+        if provider_id is not None:
+            query += " AND p.provider=?"
+            args.append(provider_id)
+        if provider_kind is not None:
             query += " AND p.kind=?"
-            args.append(provider)
+            args.append(provider_kind)
         if endpoint is not None:
             query += " AND p.endpoint=?"
             args.append(endpoint)
         query += " ORDER BY c.priority DESC,r.registered ASC,r.model ASC"
         rows=db.execute(query,args).fetchall()
     for (candidate,) in rows:
-        if eligible_model_for_inference(database,candidate,capability,backend,provider=provider,endpoint=endpoint,now=now):
+        if eligible_model_for_inference(
+            database, candidate, capability, backend, provider_id=provider_id,
+            provider_kind=provider_kind, endpoint=endpoint, now=now
+        ):
             return candidate
     return None
 
@@ -306,8 +340,8 @@ def model_registry_request(database,body):
         raise ValueError("provider_discovery_requires_server_side_observation")
     if action=="lifecycle" and set(body).issuperset({"action","model","state"}) and set(body).issubset({"action","model","state","reason"}):
         return transition_model(database,body["model"],body["state"],reason=body.get("reason","operator"))
-    if action=="select" and set(body).issuperset({"action","capability"}) and set(body).issubset({"action","capability","backend","provider","endpoint"}):
-        return select_model_for_capability(database,body["capability"],backend=body.get("backend"),provider=body.get("provider"),endpoint=body.get("endpoint"))
+    if action=="select" and set(body).issuperset({"action","capability"}) and set(body).issubset({"action","capability","backend","provider_id","provider_kind","endpoint"}):
+        return select_model_for_capability(database,body["capability"],backend=body.get("backend"),provider_id=body.get("provider_id"),provider_kind=body.get("provider_kind"),endpoint=body.get("endpoint"))
     if action=="snapshot" and set(body)=={"action"}:
         return model_management_snapshot(database)
     if action in ("promote","rollback") and set(body)=={"action","model","observed_digest","expected_current","identity_reviewed"} and body["identity_reviewed"] is True:
@@ -325,11 +359,20 @@ def model_registry_request(database,body):
     raise ValueError("Invalid model registry action")
 
 
-def model_registry_selection_allowed(db,model,*,capability=None,backend=None,provider=None,endpoint=None,now=None,max_age=7*86400):
-    """Fail closed until evidence and acceptance are bound to a verified deployment."""
+def model_registry_selection_allowed(
+    db, model, *, capability=None, backend=None, provider_id=None, provider_kind=None,
+    endpoint=None, now=None, max_age=7*86400
+):
+    """Fail closed until evidence and acceptance bind a verified provider deployment."""
     observed=time.time() if now is None else float(now)
-    return _model_registry_eligible(db,model,capability=capability,backend=backend,provider=provider,
-                                    endpoint=endpoint,observed=observed,max_age=max_age)
+    if provider_id is not None and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", provider_id):
+        raise ValueError("invalid_provider_identity")
+    if provider_kind is not None and (not isinstance(provider_kind, str) or not provider_kind):
+        raise ValueError("invalid_provider_kind")
+    return _model_registry_eligible(
+        db, model, capability=capability, backend=backend, provider_id=provider_id,
+        provider_kind=provider_kind, endpoint=endpoint, observed=observed, max_age=max_age
+    )
 
 
 def local_model_artifact_digest(endpoint,model,opener=None):

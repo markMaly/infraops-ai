@@ -52,6 +52,14 @@ class ProviderConfigurationTests(unittest.TestCase):
 				with self.subTest(provider=provider), self.assertRaisesRegex(ValueError, "ambiguous_cloud_secret_file_configuration"):
 					resolve_provider_config("cloud", kind=provider, model="model")
 
+	def test_provider_id_is_explicit_and_validated(self):
+		with patch.dict(os.environ, {"INFRAOPS_AI_CLOUD_PROVIDER_ID": "prod-openai-eu"}, clear=False):
+			config = resolve_provider_config("cloud", kind="openai", model="gpt-x")
+		self.assertEqual(config.provider_id, "prod-openai-eu")
+		with patch.dict(os.environ, {"INFRAOPS_AI_CLOUD_PROVIDER_ID": "invalid id"}, clear=False):
+			with self.assertRaisesRegex(ValueError, "invalid_provider_identity"):
+				resolve_provider_config("cloud", kind="openai", model="gpt-x")
+
 	def test_unknown_provider_is_rejected(self):
 		with self.assertRaises(ValueError):
 			resolve_provider_config("cloud", kind="not-a-provider", model="x")
