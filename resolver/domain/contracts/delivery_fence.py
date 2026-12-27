@@ -74,10 +74,13 @@ class ExecutionContext:
     correlation_id: str | None = None
     causation_id: str | None = None
     policy_context: Mapping[str, Any] | None = None
+    policy_generation: int = 0
     deadline_box: DeadlineBox = field(default_factory=DeadlineBox)
     cancel_token: CancelToken = field(default_factory=CancelToken)
     # Injected by the bus — verifies durable claim ownership + live lease.
     _claim_alive: Callable[[], bool] | None = field(default=None, repr=False)
+    # Injected by the bus — verifies current execution policy and stop generation.
+    _policy_alive: Callable[[], bool] | None = field(default=None, repr=False)
     # Injected by the bus — verifies durable outbox lease (dispatch path).
     _outbox_alive: Callable[[], bool] | None = field(default=None, repr=False)
     # Injected by the bus — fenced Unit of Work (EDA-010/021).
@@ -114,6 +117,9 @@ class ExecutionContext:
         already dead in SQLite (EDA-010/011).
         """
         if self.cancel_token.is_set():
+            return True
+        if self._policy_alive is not None and not self._policy_alive():
+            self.signal_cancel("policy_changed_or_stop_active")
             return True
         # Probe durable expiry only. A completed UoW claim is not a cancel
         # (EDA-010 post-handler check). ``_claim_alive`` / ``_outbox_alive``
@@ -174,6 +180,7 @@ class ExecutionContext:
             "idempotency_key": self.idempotency_key,
             "correlation_id": self.correlation_id,
             "causation_id": self.causation_id,
+            "policy_generation": int(self.policy_generation),
             "deadline": self.deadline,
             "cancelled": self.cancelled(),
             "policy_context_source": (
@@ -201,9 +208,11 @@ def make_execution_context(
     correlation_id: str | None = None,
     causation_id: str | None = None,
     policy_context: Mapping[str, Any] | None = None,
+    policy_generation: int = 0,
     deadline: float | None = None,
     lease_seconds: float = 30.0,
     claim_alive: Callable[[], bool] | None = None,
+    policy_alive: Callable[[], bool] | None = None,
     outbox_alive: Callable[[], bool] | None = None,
     cancel_token: CancelToken | None = None,
     run_protected: Callable[[UowEffect], Any] | None = None,
@@ -227,9 +236,11 @@ def make_execution_context(
         correlation_id=correlation_id,
         causation_id=causation_id,
         policy_context=dict(policy_context) if isinstance(policy_context, Mapping) else None,
+        policy_generation=int(policy_generation),
         deadline_box=DeadlineBox(at=initial_deadline),
         cancel_token=cancel_token or CancelToken(),
         _claim_alive=claim_alive,
+        _policy_alive=policy_alive,
         _outbox_alive=outbox_alive,
         _run_protected=run_protected,
         group=str(group or "default"),

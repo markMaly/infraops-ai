@@ -500,6 +500,36 @@ class SqliteEventBus:
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.bus_path, timeout=30.0)
 
+    def _execution_policy_alive(self, expected_generation: int) -> bool:
+        policy = self.policy_context
+        if not isinstance(policy, BusPolicyContext):
+            return False
+        if policy.unknown_safety_fields() or policy.emergency_stop or policy.unified_stop_active:
+            return False
+        if policy.action_authorized is not True or policy.fencing_ok is not True:
+            return False
+        if int(self._policy_generation) != int(expected_generation):
+            return False
+        return self._read_durable_policy_generation() == int(expected_generation)
+
+    def _validate_policy_generation_on_conn(
+        self, db: sqlite3.Connection, ctx: ExecutionContext
+    ) -> None:
+        policy = self.policy_context
+        if not isinstance(policy, BusPolicyContext):
+            raise LeaseCancelledError("execution_policy_unavailable")
+        if policy.unknown_safety_fields():
+            raise LeaseCancelledError("execution_policy_unknown")
+        if policy.emergency_stop or policy.unified_stop_active:
+            raise LeaseCancelledError("emergency_stop_active")
+        if policy.action_authorized is not True or policy.fencing_ok is not True:
+            raise LeaseCancelledError("execution_policy_revoked")
+        expected = int(ctx.policy_generation)
+        if int(self._policy_generation) != expected:
+            raise LeaseCancelledError("policy_generation_changed")
+        if self._read_durable_policy_generation(db) != expected:
+            raise LeaseCancelledError("policy_generation_changed")
+
     def _validate_ownership_on_conn(
         self,
         db: sqlite3.Connection,
@@ -610,6 +640,7 @@ class SqliteEventBus:
         allow_noop: bool = False,
         require_durable_ack: bool = False,
         mutates: bool = False,
+        enforce_execution_policy: bool = True,
         authoritative_event: Mapping[str, Any] | None = None,
         allowed_projections: frozenset[str] | None = None,
     ) -> dict[str, Any]:
@@ -750,6 +781,8 @@ class SqliteEventBus:
             db.execute("BEGIN IMMEDIATE")
             try:
                 self._validate_ownership_on_conn(db, ctx)
+                if enforce_execution_policy:
+                    self._validate_policy_generation_on_conn(db, ctx)
                 if ctx.cancelled():
                     raise LeaseCancelledError(ctx.cancel_reason())
                 ledger = UowEvidenceLedger(
@@ -784,6 +817,8 @@ class SqliteEventBus:
                 ledger.mark_finalized(applied)
                 # Re-validate after effect — stale ownership must ROLLBACK writes.
                 self._validate_ownership_on_conn(db, ctx)
+                if enforce_execution_policy:
+                    self._validate_policy_generation_on_conn(db, ctx)
                 if ctx.cancelled():
                     raise LeaseCancelledError(ctx.cancel_reason())
                 public_applied = strip_seal_for_public(applied)
@@ -2137,11 +2172,13 @@ class SqliteEventBus:
         # (dispatch outbox AND replay consumer claims). Cancel stops effects via fence.
         fencing_token = claim_token
         cid = consumer.consumer_id
+        policy_generation = int(self._policy_generation)
         policy_snap: dict[str, Any] | None = None
         if self.policy_context is not None:
             pc = self.policy_context
             policy_snap = {
                 "source": getattr(pc, "source", None),
+                "policy_generation": policy_generation,
                 "operating_mode": getattr(pc, "operating_mode", None),
                 "emergency_stop": getattr(pc, "emergency_stop", None),
                 "unified_stop_active": getattr(pc, "unified_stop_active", None),
@@ -2159,6 +2196,7 @@ class SqliteEventBus:
                 allow_noop=bool(consumer.allow_noop),
                 require_durable_ack=bool(consumer.require_durable_ack),
                 mutates=bool(consumer.mutates),
+                enforce_execution_policy=(consumer.kind != "observational" or consumer.mutates),
                 authoritative_event=authoritative_event,
                 allowed_projections=consumer.allowed_projections,
             )
@@ -2178,12 +2216,18 @@ class SqliteEventBus:
             correlation_id=event.get("correlation_id"),
             causation_id=event.get("causation_id"),
             policy_context=policy_snap,
+            policy_generation=policy_generation,
             lease_seconds=self.lease_seconds,
             claim_alive=lambda: self.consumer_delivery_lease_live(
                 consumer_id=cid,
                 event_id=event_id,
                 fencing_token=claim_token,
             ),
+            policy_alive=(
+                lambda generation=policy_generation: self._execution_policy_alive(generation)
+            )
+            if consumer.kind != "observational" or consumer.mutates
+            else None,
             outbox_alive=(
                 (
                     lambda oid=int(outbox_id), tok=int(outbox_fence): self.outbox_delivery_lease_live(
@@ -2222,6 +2266,9 @@ class SqliteEventBus:
             # short lease during the first wait interval (EDA-010).
             while not renew_stop.is_set():
                 try:
+                    if delivery.cancelled():
+                        _signal_cancel(delivery.cancel_reason())
+                        break
                     # Always renew consumer claim (EDA-016 replay + dispatch).
                     # EDA-022: DB exceptions → immediate cancel (no protected commits).
                     cr = self.renew_consumer_claim(

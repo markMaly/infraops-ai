@@ -436,6 +436,53 @@ class EventBusEmergencyStopTests(unittest.TestCase):
             estop.drain_outbox()
             self.assertEqual(effects["n"], 1)
 
+    def test_emergency_stop_change_cancels_inflight_handler(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "stop-mid-delivery.db"
+            bus = SqliteEventBus(
+                db,
+                worker_id="w-stop-mid",
+                auto_recover_on_start=False,
+                lease_seconds=0.3,
+                policy_context=trusted(),
+            )
+            effects = {"committed": 0, "auto_cancelled": False}
+
+            def handler(event):
+                delivery = event["__delivery__"]
+                bus.set_policy_context(trusted(emergency_stop=True))
+                deadline = time.monotonic() + 1.0
+                while time.monotonic() < deadline and not delivery.cancel_token.is_set():
+                    time.sleep(0.005)
+                effects["auto_cancelled"] = delivery.cancel_token.is_set()
+                delivery.ensure_active()
+                effects["committed"] += 1
+                return {"ok": True, "persisted": True}
+
+            bus.register_consumer(
+                consumer_id="mut-stop-mid",
+                handler=handler,
+                idempotency_key="reg-stop-mid",
+                mutates=True,
+                kind="simulation",
+                allowed_projections=("policy",),
+            )
+            bus.publish(
+                infrastructure_event(
+                    type="recovery.plan",
+                    source="t",
+                    subject="stop-mid",
+                    idempotency_key="fi-stop-mid",
+                )
+            )
+            drained = bus.drain_outbox()
+            self.assertTrue(effects["auto_cancelled"], msg=drained)
+            self.assertEqual(effects["committed"], 0)
+            self.assertGreaterEqual(drained.get("retried", 0), 1, msg=drained)
+            with closing(sqlite3.connect(db)) as conn:
+                receipts = conn.execute("SELECT count(*) FROM bus_receipts").fetchone()[0]
+            self.assertEqual(receipts, 0)
+
 
 class EventBusStateMachineTests(unittest.TestCase):
     def test_outbox_and_dispatcher_reject_invalid(self):
