@@ -64,6 +64,14 @@ class GeneratedProviderRuntimeTests(unittest.TestCase):
 		self.assertEqual(request.full_url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent')
 		self.assertEqual(request.headers['X-goog-api-key'], 'gemini-secret')
 		self.assertNotIn('secret', request.full_url)
+		parsers = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_parse_chat_completion']
+		self.assertTrue(parsers)
+		exec(compile(ast.Module(body=[parsers[-1]], type_ignores=[]), '<generated-chat-parser>', 'exec'), transport_globals)
+		response.read.return_value = b'{"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}'
+		with self.assertRaises(provider_transports.ProviderTransportError):
+			transport.openai_compatible('openai_compat', provider_transports.ProviderTransportConfig('local-model'), 'untrusted')
+		response.read.return_value = b'{"choices":[{"finish_reason":"stop","message":{"content":"ok"}}]}'
+		self.assertEqual(transport.openai_compatible('openai_compat', provider_transports.ProviderTransportConfig('local-model'), 'untrusted').text, 'ok')
 		from resolver.architecture import ai_providers
 		resolvers = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'resolve_provider_config']
 		self.assertTrue(resolvers)

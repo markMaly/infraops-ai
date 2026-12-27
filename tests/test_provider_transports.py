@@ -38,8 +38,32 @@ class ProviderTransportTests(unittest.TestCase):
 	def test_openai_and_openai_compatible(self):
 		result = self.call({"id": "r1", "model": "model-x", "output_text": "ok", "usage": {"input_tokens": 2, "output_tokens": 3}}, "openai")
 		self.assertEqual((result.text, result.input_tokens, result.output_tokens), ("ok", 2, 3))
-		result = self.call({"id": "c1", "model": "model-x", "choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 2, "completion_tokens": 3}}, "openai_compatible")
+		result = self.call({"id": "c1", "model": "model-x", "choices": [{"finish_reason": "stop", "message": {"content": "ok"}}], "usage": {"prompt_tokens": 2, "completion_tokens": 3}}, "openai_compatible")
 		self.assertEqual(result.text, "ok")
+		payload = json.loads(self.opener.open.call_args.args[0].data)
+		self.assertEqual([message['role'] for message in payload['messages']], ['system', 'user'])
+		self.assertIn('untrusted evidence', payload['messages'][0]['content'])
+		self.assertEqual(payload['messages'][1]['content'], 'diagnose')
+
+	def test_incomplete_or_tool_bearing_chat_completions_are_rejected(self):
+		message = {"role": "assistant", "content": "partial advice"}
+		choices = [
+			[],
+			[{"message": message}],
+			[{"finish_reason": "length", "message": message}],
+			[{"finish_reason": "stop", "message": {**message, "function_call": {"name": "shell"}}}],
+			[{"finish_reason": "stop", "message": {**message, "tool_calls": [{"id": "call"}]}}],
+			[{"finish_reason": "stop", "message": {**message, "tool_calls": {}}}],
+			[{"finish_reason": "stop", "message": {**message, "refusal": "refused"}}],
+			[{"finish_reason": "stop", "message": {**message, "role": "user"}}],
+			[{"finish_reason": "stop", "message": {**message, "content": " "}}],
+		]
+		for provider in ('openai_compat', 'vllm'):
+			for choice in choices:
+				with self.subTest(provider=provider, choice=choice):
+					self.opener.open.return_value = Response({'choices': choice})
+					with self.assertRaises(ProviderTransportError):
+						self.transport.openai_compatible(provider, ProviderTransportConfig('model-x'), 'diagnose')
 
 	def test_anthropic_gemini_and_ollama(self):
 		result = self.call({"id": "m1", "model": "model-x", "content": [{"type": "text", "text": "ok"}], "usage": {"input_tokens": 2, "output_tokens": 3}}, "anthropic")

@@ -48,7 +48,7 @@ class ProviderUsageAccountingTests(unittest.TestCase):
 			('openai', {'output_text': 'ok'}, 'usage', 'input_tokens', 'output_tokens'),
 			('anthropic', {'content': [{'type': 'text', 'text': 'ok'}]}, 'usage', 'input_tokens', 'output_tokens'),
 			('gemini', {'candidates': [{'content': {'parts': [{'text': 'ok'}]}}]}, 'usageMetadata', 'promptTokenCount', 'candidatesTokenCount'),
-			('openai_compatible', {'choices': [{'message': {'content': 'ok'}}]}, 'usage', 'prompt_tokens', 'completion_tokens'),
+			('openai_compatible', {'choices': [{'finish_reason': 'stop', 'message': {'content': 'ok'}}]}, 'usage', 'prompt_tokens', 'completion_tokens'),
 			('ollama', {'message': {'content': 'ok'}}, None, 'prompt_eval_count', 'eval_count'),
 		)
 		for method, body, usage_key, input_key, output_key in cases:
