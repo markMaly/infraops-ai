@@ -552,9 +552,14 @@ def run_restart(runtime: Runtime) -> dict[str, Any]:
     injected = inject("restart_during_remediation")
     snap = wait_snapshot_unhealthy(runtime, "http-b")
     run_id = "hsand_restart_probe"
-    runtime.store.begin_run(run_id=run_id, subject="http-b", correlation_id="restart")
+    worker_id = "lab-restart-worker"
+    lease = runtime.store.begin_run(
+        run_id=run_id, subject="http-b", correlation_id="restart", worker_id=worker_id
+    )
     runtime.store.save_sandbox_state(
         run_id=run_id,
+        worker_id=worker_id,
+        fencing_token=int(lease["fencing_token"]),
         phase="applied",
         state={"applied": True, "health": "sandbox_applied", "subject": "http-b"},
     )
