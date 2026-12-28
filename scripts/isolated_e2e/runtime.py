@@ -15,7 +15,7 @@ from resolver.rca_engine import rca_assess
 from .browser import check_card
 from .probes import outage
 from .recovery import checked_recovery, persist_recovery
-from .restore import rehearse
+from .restore import application_smoke_available, rehearse
 
 
 def outcome(number, detail, evidence=None, *, unavailable=False):
@@ -135,7 +135,9 @@ class IsolatedRuntime(IntegratedE2ERuntime):
         return outcome(8, "docker_recovery_sqlite_readback", row)
 
     def _sc9_backup_restore(self, now):
-        return outcome(9, "isolated_sqlite_restore", rehearse(now))
+        if not application_smoke_available():
+            return outcome(9, "isolated_application_runtime_fixture_unavailable", unavailable=True)
+        return outcome(9, "isolated_sqlite_application_restore", rehearse(now))
 
     def _sc10_ai_fallback(self, now):
         with outage("cloud") as read:

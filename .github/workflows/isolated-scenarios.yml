@@ -27,6 +27,15 @@ jobs:
         run: |
           python -m pip install -r requirements-integrations.txt -r requirements-ui-e2e.txt
           python -m playwright install --with-deps chromium
+      - name: Prepare isolated generated-runtime secret fixture
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /run/secrets
+          sudo chmod 755 /run/secrets
+          printf '%s\n' 'ci-fixture' | sudo tee /run/secrets/openai >/dev/null
+          sudo chown "$(id -u):$(id -g)" /run/secrets/openai
+          sudo chmod 600 /run/secrets/openai
+          test -r /run/secrets/openai
       - name: Check missing inputs, default behavior and replay
         working-directory: candidate
         run: python -m unittest tests.test_integrated_e2e_scenarios tests.test_isolated_scenario_evidence

@@ -7,6 +7,7 @@ from unittest.mock import patch
 from resolver.bootstrap.integrated_e2e import build_integrated_e2e_runtime
 from resolver.infrastructure.persistence.memory_store import SqliteMemoryStore
 from scripts.isolated_e2e.recovery import checked_recovery, persist_recovery
+from scripts.isolated_e2e.restore import application_smoke_available
 from scripts.isolated_e2e.runtime import IsolatedRuntime
 
 
@@ -23,9 +24,23 @@ class IsolatedEvidenceTests(unittest.TestCase):
         for sid in ("1", "4", "5", "9", "10"):
             with self.subTest(scenario=sid):
                 row = self.runtime.run_scenario(sid)
+                if sid == "9" and not application_smoke_available():
+                    self.assertEqual(row.status, "UNAVAILABLE", row.as_dict())
+                    continue
                 self.assertEqual(row.status, "PASSED", row.as_dict())
                 self.assertFalse(row.physical_writes)
                 self.assertEqual(row.authority, "none")
+                if sid == "9":
+                    for key in ("sqlite_integrity_check", "schema_compatible", "event_store_recovered",
+                                "outbox_recovered", "incident_history_preserved", "configuration_restored",
+                                "application_started_isolated", "interrupted_restore_recovered",
+                                "rollback_to_verified_state", "emergency_stop_fail_closed"):
+                        self.assertTrue(row.evidence[key], key)
+                    self.assertEqual(row.evidence["health_status"], 200)
+                    self.assertIn(row.evidence["api_status"], (200, 503))
+                    self.assertFalse(row.evidence["api_ready"])
+                    self.assertGreaterEqual(row.evidence["rpo_seconds"], 0)
+                    self.assertGreaterEqual(row.evidence["rto_seconds"], 0)
 
     def test_wan_requires_matching_twin_and_memory_evidence(self):
         from resolver.bootstrap.network_wiring import wire_network_intelligence
