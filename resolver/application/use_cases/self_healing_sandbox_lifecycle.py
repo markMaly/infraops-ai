@@ -93,6 +93,80 @@ class SandboxLifecycleResult:
         }
 
 
+class _FencedSandboxRun:
+    def __init__(self, store: HealSandboxStorePort, lease: Mapping[str, object]):
+        self._store = store
+        self._run_id = str(lease["run_id"])
+        self._worker_id = str(lease["worker_id"])
+        self._fencing_token = int(lease["fencing_token"])
+
+    def advance_stage(
+        self,
+        *,
+        run_id: str,
+        stage: str,
+        status: str,
+        detail: Mapping[str, object] | None = None,
+        event: Mapping[str, object] | None = None,
+        event_bus: Any | None = None,
+        event_store: Any | None = None,
+    ) -> Mapping[str, object]:
+        return self._store.advance_stage(
+            run_id=run_id,
+            worker_id=self._worker_id,
+            fencing_token=self._fencing_token,
+            stage=stage,
+            status=status,
+            detail=detail,
+            event=event,
+            event_bus=event_bus,
+            event_store=event_store,
+        )
+
+    def record_outcome(
+        self,
+        *,
+        run_id: str,
+        verified: bool,
+        rolled_back: bool,
+        memory_persisted: bool,
+        memory_status: str,
+        reason: str,
+        evidence: Mapping[str, object] | None = None,
+        terminal_status: str | None = None,
+    ) -> Mapping[str, object]:
+        return self._store.record_outcome(
+            run_id=run_id,
+            worker_id=self._worker_id,
+            fencing_token=self._fencing_token,
+            verified=verified,
+            rolled_back=rolled_back,
+            memory_persisted=memory_persisted,
+            memory_status=memory_status,
+            reason=reason,
+            evidence=evidence,
+            terminal_status=terminal_status,
+        )
+
+    def save_sandbox_state(
+        self, *, run_id: str, phase: str, state: Mapping[str, object]
+    ) -> Mapping[str, object]:
+        return self._store.save_sandbox_state(
+            run_id=run_id,
+            worker_id=self._worker_id,
+            fencing_token=self._fencing_token,
+            phase=phase,
+            state=state,
+        )
+
+    def restore_sandbox_state(self, *, run_id: str) -> Mapping[str, object]:
+        if run_id != self._run_id:
+            raise RuntimeError("sandbox_lease_run_mismatch")
+        return self._store.restore_sandbox_state(
+            run_id=run_id, worker_id=self._worker_id, fencing_token=self._fencing_token
+        )
+
+
 class SelfHealSandboxLifecycle:
     """Orchestrates INT-003 sandbox path with durable stage persistence."""
 
@@ -129,6 +203,7 @@ class SelfHealSandboxLifecycle:
 
     def _persist_stage(
         self,
+        run_store: _FencedSandboxRun,
         run_id: str,
         stage: str,
         status: str,
@@ -136,7 +211,7 @@ class SelfHealSandboxLifecycle:
         completed: list[str],
         event: Mapping[str, Any] | None = None,
     ) -> None:
-        self._store.advance_stage(
+        run_store.advance_stage(
             run_id=run_id,
             stage=stage,
             status=status,
@@ -198,8 +273,14 @@ class SelfHealSandboxLifecycle:
         self._store.reconcile_orphaned_runs(stale_after_seconds=stale_after_seconds)
         run_id = f"hsand_{uuid.uuid4().hex}"
         corr = observation.id
-        self._store.begin_run(run_id=run_id, subject=observation.subject, correlation_id=corr)
-        self._store.save_sandbox_state(
+        lease = self._store.begin_run(
+            run_id=run_id,
+            subject=observation.subject,
+            correlation_id=corr,
+            worker_id=f"heal-worker-{uuid.uuid4().hex}",
+        )
+        run_store = _FencedSandboxRun(self._store, lease)
+        run_store.save_sandbox_state(
             run_id=run_id,
             phase="pre",
             state={"applied": False, "health": observation.status, "subject": observation.subject},
@@ -213,6 +294,7 @@ class SelfHealSandboxLifecycle:
             return self._run_stages(
                 observation,
                 run_id=run_id,
+                run_store=run_store,
                 reservation=reservation,
                 completed=completed,
                 emitted=emitted,
@@ -227,9 +309,9 @@ class SelfHealSandboxLifecycle:
                 require_memory_persist=require_memory_persist,
             )
         except Exception as exc:
-            restore = self._store.restore_sandbox_state(run_id=run_id)
+            restore = run_store.restore_sandbox_state(run_id=run_id)
             rolled = bool(restore.get("rolled_back"))
-            self._store.record_outcome(
+            run_store.record_outcome(
                 run_id=run_id,
                 verified=False,
                 rolled_back=rolled,
@@ -246,6 +328,7 @@ class SelfHealSandboxLifecycle:
         observation: HealObservation,
         *,
         run_id: str,
+        run_store: _FencedSandboxRun,
         completed: list[str],
         emitted: list[str],
         emergency_stop: bool,
@@ -273,6 +356,7 @@ class SelfHealSandboxLifecycle:
                 else heal_halted_event(subject=observation.subject, reason=reason, signal_id=None)
             )
             self._persist_stage(
+                run_store,
                 run_id,
                 stage,
                 "halted" if not escalate else "blocked",
@@ -282,7 +366,7 @@ class SelfHealSandboxLifecycle:
             )
             self._emit_after(event, emitted)
             halt_terminal = "rolled_back" if rolled_back else ("halted" if not escalate else "blocked")
-            self._store.record_outcome(
+            run_store.record_outcome(
                 run_id=run_id,
                 verified=False,
                 rolled_back=rolled_back,
@@ -316,6 +400,7 @@ class SelfHealSandboxLifecycle:
             observed_at=signal.observed_at,
         )
         self._persist_stage(
+            run_store,
             run_id,
             "detection",
             "ok" if signal.disposition == "detect" else signal.disposition,
@@ -360,6 +445,7 @@ class SelfHealSandboxLifecycle:
             hypothesis=diagnosis.hypothesis,
         )
         self._persist_stage(
+            run_store,
             run_id,
             "rca",
             "ok",
@@ -383,6 +469,7 @@ class SelfHealSandboxLifecycle:
         )
         twin_deps = self._deps_from_twin(target=signal.subject)
         self._persist_stage(
+            run_store,
             run_id,
             "dependency_analysis",
             "ok" if cascade.completed and cascade.allowed else "blocked",
@@ -414,6 +501,7 @@ class SelfHealSandboxLifecycle:
             payload={"action_kinds": list(actions), "dry_run": True},
         )
         self._persist_stage(
+            run_store,
             run_id,
             "recovery_plan",
             "ok",
@@ -432,6 +520,7 @@ class SelfHealSandboxLifecycle:
         twin_status = twin.status
         sim_ok = twin.status in {"IMPLEMENTED", "VERIFIED", "ACCEPTED"}
         self._persist_stage(
+            run_store,
             run_id,
             "simulation",
             "ok" if sim_ok else "unavailable",
@@ -457,6 +546,7 @@ class SelfHealSandboxLifecycle:
             physical_writes_requested=False,
         )
         self._persist_stage(
+            run_store,
             run_id,
             "policy_admission",
             "ok" if verdict.allow else "blocked",
@@ -486,7 +576,7 @@ class SelfHealSandboxLifecycle:
                 plan_id=plan_id,
                 subject=signal.subject,
             )
-        self._store.save_sandbox_state(
+        run_store.save_sandbox_state(
             run_id=run_id,
             phase="applied",
             state={
@@ -506,6 +596,7 @@ class SelfHealSandboxLifecycle:
             status="simulated",
         )
         self._persist_stage(
+            run_store,
             run_id,
             "sandbox_execution",
             "ok",
@@ -529,7 +620,7 @@ class SelfHealSandboxLifecycle:
             self._stop_check is not None and bool(self._stop_check())
         )
         if stop_during_verify and not emergency_stop:
-            restore = self._store.restore_sandbox_state(run_id=run_id)
+            restore = run_store.restore_sandbox_state(run_id=run_id)
             rolled_back = bool(restore.get("rolled_back"))
             if self._disposable_remediator is not None:
                 self._disposable_remediator.restore_pre_state(
@@ -570,6 +661,7 @@ class SelfHealSandboxLifecycle:
             reason=verify.reason,
         )
         self._persist_stage(
+            run_store,
             run_id,
             "independent_verification",
             "ok" if verified else "failed",
@@ -591,7 +683,7 @@ class SelfHealSandboxLifecycle:
 
         # 9) Rollback when verification failed — restore sandbox state if applied
         if not verified:
-            restore = self._store.restore_sandbox_state(run_id=run_id)
+            restore = run_store.restore_sandbox_state(run_id=run_id)
             rolled_back = bool(restore.get("rolled_back"))
             if self._disposable_remediator is not None:
                 self._disposable_remediator.restore_pre_state(
@@ -599,6 +691,7 @@ class SelfHealSandboxLifecycle:
                     subject=signal.subject,
                 )
             self._persist_stage(
+                run_store,
                 run_id,
                 "rollback",
                 "ok" if rolled_back else "skipped",
@@ -614,6 +707,7 @@ class SelfHealSandboxLifecycle:
             )
         else:
             self._persist_stage(
+                run_store,
                 run_id,
                 "rollback",
                 "skipped",
@@ -638,6 +732,7 @@ class SelfHealSandboxLifecycle:
         terminal_status = "completed" if verified else ("rolled_back" if rolled_back else "failed")
         if require_memory_persist and not memory_persisted:
             self._persist_stage(
+                run_store,
                 run_id,
                 "verified_outcome_memory",
                 "unavailable",
@@ -652,6 +747,7 @@ class SelfHealSandboxLifecycle:
             return _halt("verified_outcome_memory", f"memory_unavailable:{memory_status}")
 
         self._persist_stage(
+            run_store,
             run_id,
             "verified_outcome_memory",
             "ok" if memory_persisted else "unavailable",
@@ -663,7 +759,7 @@ class SelfHealSandboxLifecycle:
             },
             completed,
         )
-        self._store.record_outcome(
+        run_store.record_outcome(
             run_id=run_id,
             verified=verified,
             rolled_back=rolled_back,

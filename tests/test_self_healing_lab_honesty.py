@@ -216,12 +216,17 @@ class SelfHealingLabHonestyTests(unittest.TestCase):
                 incident = memory.open_incident(
                     fingerprint="failure:dns", subject="dns", scenario="failure",
                     observation_id=key, idempotency_key=key, claim_delivery=True)
-                store.begin_run(run_id=key, subject="dns", correlation_id=key)
+                lease = store.begin_run(run_id=key, subject="dns", correlation_id=key,
+                                         worker_id=f"lab-worker-{key}")
+                lease_args = {"worker_id": lease["worker_id"],
+                              "fencing_token": lease["fencing_token"]}
                 if proof:
                     store.advance_stage(run_id=key, stage="independent_verification",
-                                        status="ok", detail=dict(verify_id="v", verified=True,
+                                        status="ok", **lease_args,
+                                        detail=dict(verify_id="v", verified=True,
                                         independent_evidence=True, command_ok_ignored=True))
                 store.record_outcome(run_id=key, verified=True, rolled_back=False,
+                                     **lease_args,
                                      memory_persisted=True, memory_status="ok", reason="ok",
                                      evidence={"verify_id": "v"})
                 restarted = SqliteHealLabIncidentMemory(path)
@@ -230,7 +235,8 @@ class SelfHealingLabHonestyTests(unittest.TestCase):
                 self.assertEqual(result["verified"], proof)
                 self.assertEqual(result["status"], "resolved" if proof else "open")
                 with self.assertRaises(RuntimeError):
-                    store.advance_stage(run_id=key, stage="sandbox_execution", status="ok")
+                    store.advance_stage(run_id=key, stage="sandbox_execution", status="ok",
+                                        **lease_args)
 
     def test_durable_budget_exhausts(self):
         with tempfile.TemporaryDirectory() as tmp:

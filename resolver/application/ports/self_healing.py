@@ -168,12 +168,22 @@ class HealSandboxStorePort(Protocol):
 
     def ensure_schema(self) -> None: ...
 
-    def begin_run(self, *, run_id: str, subject: str, correlation_id: str) -> Mapping[str, object]: ...
+    def begin_run(
+        self, *, run_id: str, subject: str, correlation_id: str, worker_id: str,
+        lease_seconds: float = 30.0,
+    ) -> Mapping[str, object]: ...
+
+    def claim_run(
+        self, *, run_id: str, worker_id: str, lease_seconds: float = 30.0,
+        now: float | None = None,
+    ) -> Mapping[str, object]: ...
 
     def advance_stage(
         self,
         *,
         run_id: str,
+        worker_id: str,
+        fencing_token: int,
         stage: str,
         status: str,
         detail: Mapping[str, object] | None = None,
@@ -190,6 +200,8 @@ class HealSandboxStorePort(Protocol):
         self,
         *,
         run_id: str,
+        worker_id: str,
+        fencing_token: int,
         verified: bool,
         rolled_back: bool,
         memory_persisted: bool,
@@ -200,12 +212,15 @@ class HealSandboxStorePort(Protocol):
     ) -> Mapping[str, object]: ...
 
     def save_sandbox_state(
-        self, *, run_id: str, phase: str, state: Mapping[str, object]
+        self, *, run_id: str, worker_id: str, fencing_token: int,
+        phase: str, state: Mapping[str, object]
     ) -> Mapping[str, object]: ...
 
     def get_sandbox_state(self, run_id: str) -> Mapping[str, object] | None: ...
 
-    def restore_sandbox_state(self, *, run_id: str) -> Mapping[str, object]: ...
+    def restore_sandbox_state(
+        self, *, run_id: str, worker_id: str, fencing_token: int
+    ) -> Mapping[str, object]: ...
 
     def list_running(self) -> Sequence[Mapping[str, object]]: ...
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import sqlite3
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -114,10 +115,13 @@ class Int003SandboxLifecycleTests(unittest.TestCase):
                 ).fetchall()
             }
             self.assertIn("lease_until", columns)
+            self.assertIn("lease_owner", columns)
+            self.assertIn("fencing_token", columns)
             row = db.execute(
-                "SELECT run_id, status, lease_until FROM self_heal_sandbox_runs"
+                "SELECT run_id, status, lease_until, lease_owner, fencing_token "
+                "FROM self_heal_sandbox_runs"
             ).fetchone()
-        self.assertEqual(row, ("legacy-run", "running", 0.0))
+        self.assertEqual(row, ("legacy-run", "running", 0.0, "", 0))
 
     def test_full_lifecycle_fail_closed_without_live_observer(self):
         obs = new_heal_observation(
@@ -315,14 +319,19 @@ class Int003SandboxLifecycleTests(unittest.TestCase):
         self.assertFalse(result.physical_writes)
 
     def test_crash_orphan_reconcile_quarantines_running_run(self):
-        self.store.begin_run(run_id="hsand_orphan", subject="svc-crash", correlation_id="c1")
+        lease = self.store.begin_run(run_id="hsand_orphan", subject="svc-crash",
+                                     correlation_id="c1", worker_id="worker-orphan")
         self.store.save_sandbox_state(
             run_id="hsand_orphan",
+            worker_id=lease["worker_id"],
+            fencing_token=lease["fencing_token"],
             phase="pre",
             state={"applied": False, "health": "failed"},
         )
         self.store.save_sandbox_state(
             run_id="hsand_orphan",
+            worker_id=lease["worker_id"],
+            fencing_token=lease["fencing_token"],
             phase="applied",
             state={"applied": True, "health": "sandbox_applied"},
         )
@@ -343,26 +352,110 @@ class Int003SandboxLifecycleTests(unittest.TestCase):
         self.assertEqual(self.store.list_running(), ())
 
     def test_expired_worker_cannot_restore_state_before_reconciliation(self):
-        self.store.begin_run(run_id="hsand_expired", subject="svc-expired", correlation_id="c2")
+        lease = self.store.begin_run(run_id="hsand_expired", subject="svc-expired",
+                                     correlation_id="c2", worker_id="worker-expired")
         self.store.save_sandbox_state(
             run_id="hsand_expired",
+            worker_id=lease["worker_id"],
+            fencing_token=lease["fencing_token"],
             phase="pre",
             state={"applied": False, "health": "failed"},
         )
         self.store.save_sandbox_state(
             run_id="hsand_expired",
+            worker_id=lease["worker_id"],
+            fencing_token=lease["fencing_token"],
             phase="applied",
             state={"applied": True, "health": "sandbox_applied"},
         )
         self.store.expire_lease("hsand_expired", lease_until=0.0, updated_at=0.0)
         with self.assertRaisesRegex(RuntimeError, "sandbox_lease_lost"):
-            self.store.restore_sandbox_state(run_id="hsand_expired")
+            self.store.restore_sandbox_state(
+                run_id="hsand_expired", worker_id=lease["worker_id"],
+                fencing_token=lease["fencing_token"],
+            )
         self.assertTrue(self.store.get_sandbox_state("hsand_expired")["applied"])
 
         report = self.store.reconcile_orphaned_runs()
         self.assertEqual(report["reconciled"], 1)
         self.assertFalse(self.store.get_sandbox_state("hsand_expired")["applied"])
         self.assertEqual(self.store.get_run("hsand_expired")["status"], "quarantined")
+
+    def test_concurrent_lease_claims_have_one_fencing_winner(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        stamp = time.time()
+        self.store.begin_run(
+            run_id="hsand_claim_race", subject="svc-claim", correlation_id="c-claim",
+            worker_id="worker-original", lease_seconds=30,
+        )
+        self.store.expire_lease("hsand_claim_race", lease_until=stamp - 1, updated_at=stamp)
+
+        def claim(worker_id: str):
+            try:
+                return self.store.claim_run(
+                    run_id="hsand_claim_race", worker_id=worker_id, now=stamp
+                )
+            except RuntimeError:
+                return None
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            claims = list(pool.map(claim, [f"worker-{i}" for i in range(8)]))
+        winners = [claim for claim in claims if claim is not None]
+        self.assertEqual(len(winners), 1)
+        self.assertEqual(winners[0]["fencing_token"], 2)
+
+    def test_stale_worker_cannot_mutate_after_same_owner_lease_transfer(self):
+        stamp = time.time()
+        lease = self.store.begin_run(
+            run_id="hsand_fenced", subject="svc-fenced", correlation_id="c-fence",
+            worker_id="worker-same", lease_seconds=30,
+        )
+        self.store.save_sandbox_state(
+            run_id="hsand_fenced", worker_id="worker-same",
+            fencing_token=lease["fencing_token"], phase="pre",
+            state={"applied": False, "health": "before"},
+        )
+        self.store.save_sandbox_state(
+            run_id="hsand_fenced", worker_id="worker-same",
+            fencing_token=lease["fencing_token"], phase="applied",
+            state={"applied": True, "health": "during"},
+        )
+        self.store.expire_lease("hsand_fenced", lease_until=stamp - 1, updated_at=stamp)
+        replacement = self.store.claim_run(
+            run_id="hsand_fenced", worker_id="worker-same", lease_seconds=30, now=stamp
+        )
+        self.assertGreater(replacement["fencing_token"], lease["fencing_token"])
+
+        with self.assertRaisesRegex(RuntimeError, "sandbox_lease_lost"):
+            self.store.save_sandbox_state(
+                run_id="hsand_fenced", worker_id="worker-same",
+                fencing_token=lease["fencing_token"], phase="applied",
+                state={"applied": False, "health": "stale-write"},
+            )
+        with self.assertRaisesRegex(RuntimeError, "sandbox_lease_lost"):
+            self.store.advance_stage(
+                run_id="hsand_fenced", worker_id="worker-same",
+                fencing_token=lease["fencing_token"], stage="stale-stage", status="ok",
+            )
+        with self.assertRaisesRegex(RuntimeError, "sandbox_lease_lost"):
+            self.store.restore_sandbox_state(
+                run_id="hsand_fenced", worker_id="worker-same",
+                fencing_token=lease["fencing_token"],
+            )
+        with self.assertRaisesRegex(RuntimeError, "sandbox_lease_lost"):
+            self.store.record_outcome(
+                run_id="hsand_fenced", worker_id="worker-same",
+                fencing_token=lease["fencing_token"], verified=False, rolled_back=False,
+                memory_persisted=False, memory_status="unavailable", reason="stale-worker",
+            )
+        self.assertTrue(self.store.get_sandbox_state("hsand_fenced")["applied"])
+        restored = self.store.restore_sandbox_state(
+            run_id="hsand_fenced", worker_id=replacement["worker_id"],
+            fencing_token=replacement["fencing_token"],
+        )
+        self.assertTrue(restored["sandbox_state_restored"])
+        self.assertFalse(self.store.get_sandbox_state("hsand_fenced")["applied"])
 
     def test_orphan_reconciliation_rejects_invalid_time_inputs(self):
         for stale_after in (0, -1, float("nan"), float("inf"), True, "30"):
@@ -447,7 +540,8 @@ class Int003SandboxLifecycleTests(unittest.TestCase):
         self.assertNotIn("dns-append-fail", subjects)
 
     def test_lifecycle_wires_reconcile_and_skips_leased_inflight(self):
-        self.store.begin_run(run_id="hsand_live", subject="live", correlation_id="c-live")
+        self.store.begin_run(run_id="hsand_live", subject="live", correlation_id="c-live",
+                             worker_id="worker-live")
         obs = new_heal_observation(
             subject="dns-lease",
             source="dns",

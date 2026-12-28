@@ -28,7 +28,9 @@ CREATE TABLE IF NOT EXISTS self_heal_sandbox_runs(
     fabricated INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
-    lease_until REAL NOT NULL DEFAULT 0
+    lease_until REAL NOT NULL DEFAULT 0,
+    lease_owner TEXT NOT NULL DEFAULT '',
+    fencing_token INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS self_heal_sandbox_stages(
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -88,11 +90,48 @@ class SqliteSelfHealSandboxStore:
                         "ALTER TABLE self_heal_sandbox_runs "
                         "ADD COLUMN lease_until REAL NOT NULL DEFAULT 0"
                     )
+                cols.add("lease_until")
+                if "lease_owner" not in cols:
+                    db.execute(
+                        "ALTER TABLE self_heal_sandbox_runs "
+                        "ADD COLUMN lease_owner TEXT NOT NULL DEFAULT ''"
+                    )
+                cols.add("lease_owner")
+                if "fencing_token" not in cols:
+                    db.execute(
+                        "ALTER TABLE self_heal_sandbox_runs "
+                        "ADD COLUMN fencing_token INTEGER NOT NULL DEFAULT 0"
+                    )
                 db.execute("COMMIT")
             except Exception:
                 if db.in_transaction:
                     db.execute("ROLLBACK")
                 raise
+
+    @staticmethod
+    def _worker_id(value: str) -> str:
+        if type(value) is not str or not value.strip() or len(value.strip()) > 128:
+            raise ValueError("sandbox_worker_id_invalid")
+        return value.strip()
+
+    @staticmethod
+    def _lease_seconds(value: float) -> float:
+        if type(value) not in (int, float) or not math.isfinite(value) or not 0 < value <= 3600:
+            raise ValueError("sandbox_lease_seconds_invalid")
+        return float(value)
+
+    @staticmethod
+    def _assert_lease(
+        db: sqlite3.Connection, *, run_id: str, worker_id: str,
+        fencing_token: int, now: float,
+    ) -> None:
+        if (type(fencing_token) is not int or fencing_token < 1
+                or not db.execute(
+                    "SELECT 1 FROM self_heal_sandbox_runs WHERE run_id=? "
+                    "AND status='running' AND lease_owner=? AND fencing_token=? AND lease_until>?",
+                    (run_id, worker_id, fencing_token, now),
+                ).fetchone()):
+            raise RuntimeError("sandbox_lease_lost")
 
     def _same_db(self, event_store: Any | None) -> bool:
         if event_store is None:
@@ -118,11 +157,15 @@ class SqliteSelfHealSandboxStore:
         run_id: str,
         subject: str,
         correlation_id: str,
+        worker_id: str,
         lease_seconds: float = DEFAULT_LEASE_SECONDS,
     ) -> Mapping[str, object]:
+        owner = self._worker_id(worker_id)
+        duration = self._lease_seconds(lease_seconds)
         now = time.time()
         rid = str(run_id or "").strip() or f"hsand_{uuid.uuid4().hex}"
-        lease_until = now + float(lease_seconds)
+        lease_until = now + duration
+        fencing_token = 1
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
@@ -131,8 +174,8 @@ class SqliteSelfHealSandboxStore:
                     INSERT INTO self_heal_sandbox_runs(
                         run_id, subject, correlation_id, status, current_stage,
                         physical_writes, execution_authorization, fabricated,
-                        created_at, updated_at, lease_until
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                        created_at, updated_at, lease_until, lease_owner, fencing_token
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                     """,
                     (
                         rid,
@@ -146,6 +189,8 @@ class SqliteSelfHealSandboxStore:
                         now,
                         now,
                         lease_until,
+                        owner,
+                        fencing_token,
                     ),
                 )
                 db.execute(
@@ -167,7 +212,44 @@ class SqliteSelfHealSandboxStore:
             except Exception:
                 db.execute("ROLLBACK")
                 raise
-        return {"run_id": rid, "status": "running", "current_stage": "detection"}
+        return {"run_id": rid, "status": "running", "current_stage": "detection",
+                "worker_id": owner, "fencing_token": fencing_token}
+
+    def claim_run(
+        self, *, run_id: str, worker_id: str, lease_seconds: float = DEFAULT_LEASE_SECONDS,
+        now: float | None = None,
+    ) -> Mapping[str, object]:
+        owner = self._worker_id(worker_id)
+        duration = self._lease_seconds(lease_seconds)
+        if now is not None and (type(now) not in (int, float) or not math.isfinite(now)):
+            raise ValueError("sandbox_claim_time_invalid")
+        stamp = time.time() if now is None else float(now)
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute(
+                    "SELECT status, lease_until, fencing_token FROM self_heal_sandbox_runs WHERE run_id=?",
+                    (run_id,),
+                ).fetchone()
+                if row is None or row[0] != "running":
+                    raise RuntimeError("sandbox_run_not_claimable")
+                if float(row[1]) > stamp:
+                    raise RuntimeError("sandbox_lease_held")
+                token = int(row[2]) + 1
+                updated = db.execute(
+                    "UPDATE self_heal_sandbox_runs SET lease_owner=?, fencing_token=?, "
+                    "lease_until=?, updated_at=? WHERE run_id=? AND status='running' "
+                    "AND lease_until<=? AND fencing_token=?",
+                    (owner, token, stamp + duration, stamp, run_id, stamp, row[2]),
+                )
+                if updated.rowcount != 1:
+                    raise RuntimeError("sandbox_lease_claim_conflict")
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+        return {"run_id": run_id, "worker_id": owner, "fencing_token": token,
+                "lease_until": stamp + duration}
 
     def _write_stage(
         self,
@@ -177,6 +259,8 @@ class SqliteSelfHealSandboxStore:
         stage: str,
         status: str,
         detail: Mapping[str, object] | None,
+        worker_id: str,
+        fencing_token: int,
         now: float,
     ) -> None:
         db.execute(
@@ -190,13 +274,13 @@ class SqliteSelfHealSandboxStore:
             """,
             (run_id, stage, status, self._clamp_detail(detail), now),
         )
-        db.execute(
+        updated = db.execute(
             """
             UPDATE self_heal_sandbox_runs
             SET current_stage=?, status=?, updated_at=?,
                 lease_until=?,
                 physical_writes=0, execution_authorization=0, fabricated=0
-            WHERE run_id=?
+            WHERE run_id=? AND status='running' AND lease_owner=? AND fencing_token=? AND lease_until>?
             """,
             (
                 stage,
@@ -204,13 +288,20 @@ class SqliteSelfHealSandboxStore:
                 now,
                 now + DEFAULT_LEASE_SECONDS,
                 run_id,
+                worker_id,
+                fencing_token,
+                now,
             ),
         )
+        if updated.rowcount != 1:
+            raise RuntimeError("sandbox_lease_lost")
 
     def advance_stage(
         self,
         *,
         run_id: str,
+        worker_id: str,
+        fencing_token: int,
         stage: str,
         status: str,
         detail: Mapping[str, object] | None = None,
@@ -227,14 +318,15 @@ class SqliteSelfHealSandboxStore:
                 raise RuntimeError("event_store_missing_append_on_connection")
             event_store.ensure_schema()
 
+        owner = self._worker_id(worker_id)
+
         def write_stage(db: sqlite3.Connection) -> None:
-            if not db.execute(
-                "SELECT 1 FROM self_heal_sandbox_runs WHERE run_id=? "
-                "AND status='running' AND lease_until>?", (run_id, time.time()),
-            ).fetchone():
-                raise RuntimeError("sandbox_lease_lost")
+            stamp = time.time()
+            self._assert_lease(db, run_id=run_id, worker_id=owner,
+                               fencing_token=fencing_token, now=stamp)
             self._write_stage(db, run_id=run_id, stage=stage, status=status,
-                              detail=detail, now=time.time())
+                              detail=detail, worker_id=owner, fencing_token=fencing_token,
+                              now=stamp)
 
         if event is not None and event_bus is not None:
             if event_bus.store is not event_store or not event_bus.persist_on_publish:
@@ -263,6 +355,8 @@ class SqliteSelfHealSandboxStore:
         self,
         *,
         run_id: str,
+        worker_id: str,
+        fencing_token: int,
         verified: bool,
         rolled_back: bool,
         memory_persisted: bool,
@@ -289,11 +383,11 @@ class SqliteSelfHealSandboxStore:
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                if not db.execute(
-                    "SELECT 1 FROM self_heal_sandbox_runs WHERE run_id=? "
-                    "AND status='running' AND lease_until>?", (run_id, time.time()),
-                ).fetchone():
-                    raise RuntimeError("sandbox_lease_lost")
+                stamp = time.time()
+                now = stamp
+                owner = self._worker_id(worker_id)
+                self._assert_lease(db, run_id=run_id, worker_id=owner,
+                                   fencing_token=fencing_token, now=stamp)
                 db.execute(
                     """
                     INSERT INTO self_heal_sandbox_outcomes(
@@ -325,10 +419,12 @@ class SqliteSelfHealSandboxStore:
                     UPDATE self_heal_sandbox_runs
                     SET status=?, updated_at=?,
                         physical_writes=0, execution_authorization=0, fabricated=0
-                    WHERE run_id=?
+                    WHERE run_id=? AND status='running' AND lease_owner=? AND fencing_token=? AND lease_until>?
                     """,
-                    (terminal_status, now, run_id),
+                    (terminal_status, now, run_id, owner, fencing_token, now),
                 )
+                if db.execute("SELECT changes()").fetchone()[0] != 1:
+                    raise RuntimeError("sandbox_lease_lost")
                 db.execute("COMMIT")
             except Exception:
                 db.execute("ROLLBACK")
@@ -344,7 +440,8 @@ class SqliteSelfHealSandboxStore:
         }
 
     def save_sandbox_state(
-        self, *, run_id: str, phase: str, state: Mapping[str, object]
+        self, *, run_id: str, worker_id: str, fencing_token: int,
+        phase: str, state: Mapping[str, object]
     ) -> Mapping[str, object]:
         now = time.time()
         body = json.dumps(dict(state, physical_writes=False), sort_keys=True, separators=(",", ":"))
@@ -352,11 +449,8 @@ class SqliteSelfHealSandboxStore:
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                if not db.execute(
-                    "SELECT 1 FROM self_heal_sandbox_runs WHERE run_id=? "
-                    "AND status='running' AND lease_until>?", (run_id, time.time()),
-                ).fetchone():
-                    raise RuntimeError("sandbox_lease_lost")
+                self._assert_lease(db, run_id=run_id, worker_id=self._worker_id(worker_id),
+                                   fencing_token=fencing_token, now=time.time())
                 row = db.execute(
                     "SELECT pre_json FROM self_heal_sandbox_state WHERE run_id=?",
                     (run_id,),
@@ -412,42 +506,35 @@ class SqliteSelfHealSandboxStore:
             "updated_at": row[4],
         }
 
-    def restore_sandbox_state(self, *, run_id: str) -> Mapping[str, object]:
-        state = self.get_sandbox_state(run_id)
-        if state is None or not state.get("applied"):
-            return {
-                "run_id": run_id,
-                "rolled_back": False,
-                "reason": "nothing_to_undo",
-                "sandbox_state_restored": False,
-                "physical_rollback": False,
-            }
+    def restore_sandbox_state(
+        self, *, run_id: str, worker_id: str, fencing_token: int
+    ) -> Mapping[str, object]:
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 now = time.time()
-                if not db.execute(
-                    "SELECT 1 FROM self_heal_sandbox_runs WHERE run_id=? "
-                    "AND status='running' AND lease_until>?",
-                    (run_id, now),
-                ).fetchone():
-                    raise RuntimeError("sandbox_lease_lost")
+                owner = self._worker_id(worker_id)
+                self._assert_lease(db, run_id=run_id, worker_id=owner,
+                                   fencing_token=fencing_token, now=now)
                 row = db.execute(
                     "SELECT pre_json, applied FROM self_heal_sandbox_state "
                     "WHERE run_id=?",
                     (run_id,),
                 ).fetchone()
                 if row is None or not row[1]:
-                    raise RuntimeError("sandbox_state_changed")
+                    db.execute("COMMIT")
+                    return {
+                        "run_id": run_id,
+                        "rolled_back": False,
+                        "reason": "nothing_to_undo",
+                        "sandbox_state_restored": False,
+                        "physical_rollback": False,
+                    }
                 pre = dict(json.loads(row[0]) or {})
                 body = json.dumps(pre, sort_keys=True, separators=(",", ":"))
                 now = time.time()
-                if not db.execute(
-                    "SELECT 1 FROM self_heal_sandbox_runs WHERE run_id=? "
-                    "AND status='running' AND lease_until>?",
-                    (run_id, now),
-                ).fetchone():
-                    raise RuntimeError("sandbox_lease_lost")
+                self._assert_lease(db, run_id=run_id, worker_id=owner,
+                                   fencing_token=fencing_token, now=now)
                 updated = db.execute(
                     """
                     UPDATE self_heal_sandbox_state
@@ -538,7 +625,8 @@ class SqliteSelfHealSandboxStore:
             with closing(sqlite3.connect(self.path)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 claimed = db.execute(
-                    "UPDATE self_heal_sandbox_runs SET status='quarantined', updated_at=? "
+                    "UPDATE self_heal_sandbox_runs SET status='quarantined', updated_at=?, "
+                    "fencing_token=fencing_token+1 "
                     "WHERE run_id=? AND status='running' AND lease_until<=? AND updated_at<=? "
                     "AND NOT EXISTS (SELECT 1 FROM self_heal_sandbox_outcomes WHERE run_id=?)",
                     (stamp, run_id, stamp, stamp - stale_after_seconds, run_id),
