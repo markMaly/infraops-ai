@@ -402,12 +402,16 @@ def select_local_model(database,model,observed_digest,expected_current,*,action=
             WHERE a.model=? AND NOT EXISTS (SELECT 1 FROM ai_model_acceptance_history h
                 WHERE h.model=a.model AND h.artifact_sha256=a.artifact_sha256 AND h.benchmark_digest=a.benchmark_digest AND h.accepted=a.accepted)""",(model,))
         db.execute("INSERT INTO ai_model_acceptance VALUES (?,?,?,?) ON CONFLICT(model) DO UPDATE SET artifact_sha256=excluded.artifact_sha256,benchmark_digest=excluded.benchmark_digest,accepted=excluded.accepted",(model,row[0],evidence,now))
-        db.execute("INSERT INTO ai_model_acceptance_history(model,artifact_sha256,benchmark_digest,accepted,source) VALUES (?,?,?,?,?)",(model,row[0],evidence,now,'operator_selection'))
+        acceptance_source={"promote":"operator_selection","rollback":"operator_rollback","revalidate":"operator_revalidation"}[action]
+        db.execute("INSERT INTO ai_model_acceptance_history(model,artifact_sha256,benchmark_digest,accepted,source) VALUES (?,?,?,?,?)",(model,row[0],evidence,now,acceptance_source))
         if all(deployment_identity):
             values=(provider_id,provider_kind,"local",endpoint,deployment_id,model,row[0],evidence,now,"verified_ollama_manifest")
             db.execute("INSERT INTO ai_model_deployment_acceptance VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(provider,deployment_id,endpoint,model) DO UPDATE SET provider_kind=excluded.provider_kind,backend=excluded.backend,artifact_sha256=excluded.artifact_sha256,benchmark_digest=excluded.benchmark_digest,accepted=excluded.accepted,source=excluded.source",values)
-            db.execute("INSERT INTO ai_model_deployment_acceptance_history(provider,provider_kind,backend,endpoint,deployment_id,model,artifact_sha256,benchmark_digest,accepted,source) VALUES (?,?,?,?,?,?,?,?,?,?)",values)
-        db.execute("INSERT INTO ai_model_switches(previous,selected,action,observed) VALUES (?,?,?,?)",(expected_current,model,action,now))
+            history_action="revalidation" if action == "revalidate" else action
+            history_values=(*values[:-1],values[-1]+"_"+history_action)
+            db.execute("INSERT INTO ai_model_deployment_acceptance_history(provider,provider_kind,backend,endpoint,deployment_id,model,artifact_sha256,benchmark_digest,accepted,source) VALUES (?,?,?,?,?,?,?,?,?,?)",history_values)
+        if action != "revalidate":
+            db.execute("INSERT INTO ai_model_switches(previous,selected,action,observed) VALUES (?,?,?,?)",(expected_current,model,action,now))
     return {"status":"selected","model":model,"authority":"none","inference_eligible":bool(all(deployment_identity)),"inference_blocker":None if all(deployment_identity) else "deployment_bound_model_acceptance_unavailable"}
 
 def local_model_registry_snapshot(database):

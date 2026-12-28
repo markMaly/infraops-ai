@@ -407,6 +407,73 @@ class ModelRegistryTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM ai_model_provider_evidence").fetchone()[0],0)
             self.assertEqual(json.loads(db.execute("SELECT claimed_models_json FROM ai_provider_observation_history").fetchone()[0]), ['candidate'])
 
+    def test_revalidation_does_not_create_switch_or_rollback_eligibility(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree = ast.parse(generate_release_agent_v238()['agent'])
+        node = [item for item in tree.body if isinstance(item, ast.FunctionDef)
+                and item.name == 'select_local_model'][-1]
+        namespace = dict(vars(model_registry))
+        exec(compile(ast.Module(body=[node], type_ignores=[]), '<generated-revalidation>', 'exec'), namespace)
+        for runtime, select in (('package', model_registry.select_local_model),
+                                ('generated', namespace['select_local_model'])):
+            with self.subTest(runtime=runtime):
+                model = 'revalidated-' + runtime
+                provider = 'revalidation-provider-' + runtime
+                deployment = 'revalidation-deployment-' + runtime
+                endpoint = 'https://ai.example'
+                register_local_model(self.db, model, self.digest)
+                self.benchmark(model)
+                now = time.time()
+                discover_providers(self.db, Mock(discover=Mock(return_value=[{
+                    'provider': provider, 'kind': 'ollama', 'backend': 'local',
+                    'endpoint': endpoint, 'deployment_id': deployment,
+                    'capabilities': ['diagnosis'], 'metadata': {'models': [model]},
+                }])), now=now)
+                with closing(sqlite3.connect(self.db)) as db, db:
+                    db.execute('UPDATE resolver_settings SET data=? WHERE id=1',
+                               (json.dumps({'local_model': model}),))
+                environment = {
+                    'INFRAOPS_AI_LOCAL_PROVIDER': 'ollama',
+                    'INFRAOPS_LOCAL_AI_URL': endpoint,
+                    'INFRAOPS_OLLAMA_IDENTITY_ORIGIN': endpoint,
+                    'INFRAOPS_AI_LOCAL_PROVIDER_ID': provider,
+                    'INFRAOPS_AI_LOCAL_DEPLOYMENT_ID': deployment,
+                }
+                verifier = Mock()
+                verifier.verify_artifact_digest.return_value = self.digest
+                with patch.dict('os.environ', environment, clear=True):
+                    result = select(
+                        self.db, model, self.digest, model, action='revalidate',
+                        provider_id=provider, provider_kind='ollama', endpoint=endpoint,
+                        deployment_id=deployment, artifact_verifier=verifier, now=now,
+                    )
+                self.assertTrue(result['inference_eligible'])
+                with closing(sqlite3.connect(self.db)) as db, db:
+                    self.assertEqual(db.execute(
+                        'SELECT count(*) FROM ai_model_switches WHERE selected=?', (model,)
+                    ).fetchone()[0], 0)
+                    db.execute('UPDATE resolver_settings SET data=? WHERE id=1',
+                               (json.dumps({'local_model': 'other-model'}),))
+                with self.assertRaisesRegex(ValueError, 'Rollback target was never selected'):
+                    select(self.db, model, self.digest, 'other-model', action='rollback')
+                with closing(sqlite3.connect(self.db)) as db:
+                    self.assertEqual(db.execute(
+                        'SELECT count(*) FROM ai_model_switches WHERE selected=?', (model,)
+                    ).fetchone()[0], 0)
+                with closing(sqlite3.connect(self.db)) as db:
+                    sources = [row[0] for row in db.execute(
+                        'SELECT source FROM ai_model_acceptance_history WHERE model=? ORDER BY id',
+                        (model,),
+                    )]
+                    self.assertEqual(sources, ['operator_revalidation'])
+                    deployment_source = db.execute(
+                        'SELECT source FROM ai_model_deployment_acceptance_history WHERE model=?',
+                        (model,),
+                    ).fetchone()[0]
+                    self.assertEqual(deployment_source, 'verified_ollama_manifest_revalidation')
+
     def test_provider_id_filters_same_kind_deployments_in_package_and_generated_runtime(self):
         from resolver import model_registry
         from scripts.release_agent_artifact import generate_release_agent_v238
