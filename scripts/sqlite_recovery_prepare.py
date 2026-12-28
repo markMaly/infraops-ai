@@ -9,7 +9,10 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import time
-from sqlite_backup import stage_recovery, verify_backup
+if __package__:
+    from .sqlite_backup import stage_recovery, verify_backup
+else:
+    from sqlite_backup import stage_recovery, verify_backup
 
 
 def prepare_recovery(source, destination, expected_sha256):

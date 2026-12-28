@@ -12,8 +12,12 @@ from pathlib import Path
 import re
 import stat
 import tempfile
-from sqlite_backup import stage_recovery, verify_backup
-from sqlite_recovery_prepare import prepare_recovery
+if __package__:
+    from .sqlite_backup import stage_recovery, verify_backup
+    from .sqlite_recovery_prepare import prepare_recovery
+else:
+    from sqlite_backup import stage_recovery, verify_backup
+    from sqlite_recovery_prepare import prepare_recovery
 
 def _windows_private_acl(target,*,handle=False):
     import ctypes
@@ -196,9 +200,12 @@ def verify_file(path,expected):
                 or (os.name!="nt" and (info.st_uid!=os.geteuid() or info.st_mode&0o077))):
             raise ValueError("Untrusted backup file")
         checksum=hashlib.file_digest(stream,"sha256").hexdigest()
+        after_handle=os.fstat(stream.fileno())
     after=path.lstat()
     identity=lambda s:(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
-    if identity(info)!=identity(after):
+    path_identity=lambda s:(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns)
+    if (identity(info)!=identity(after_handle)
+            or path_identity(info)!=path_identity(after)):
         raise ValueError("Backup checksum validation failed: identity changed during verification")
     if checksum!=expected:
         raise ValueError("Backup checksum mismatch")
