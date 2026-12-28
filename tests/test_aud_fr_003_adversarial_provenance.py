@@ -724,12 +724,13 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
                         self.assertFalse(ok)
                         self.assertEqual(reason, "verified_inputs_installer_boundary_not_integrated")
                         self.assertTrue(evidence["archive_contract_verified"])
-                        self.assertTrue(evidence["ledger_consumed"])
+                        self.assertFalse(evidence["ledger_consumed"])
                         self.assertFalse(evidence["production_go"])
-                        # Replay without caller-passed prior-authorization must fail.
-                        ok2, reason2, _ = self.deploy_authorization.authorize(**args)
+                        # Standalone verification must remain non-consuming and repeatable.
+                        ok2, reason2, evidence2 = self.deploy_authorization.authorize(**args)
                         self.assertFalse(ok2)
-                        self.assertEqual(reason2, "authorization_already_consumed")
+                        self.assertEqual(reason2, "verified_inputs_installer_boundary_not_integrated")
+                        self.assertFalse(evidence2["ledger_consumed"])
             import sqlite3
             from contextlib import closing
             with closing(sqlite3.connect(ledger)) as db:

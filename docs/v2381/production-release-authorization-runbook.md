@@ -27,6 +27,13 @@ This runbook records preparation only. It does not create private keys, trust ro
 | Executor SHA-256 | `41ab43728a1a222170da7f6795396531e3652b5c73e9edf9e5ae8940b56f31aa` |
 | Frozen Exact image | `sha256:f98a2ed9830e4773d686304f645348f6e1801535b83e8a496fbbfef5c193ebca` |
 
+## Host responsibilities
+
+- `/opt/infraops-auto` is the deployment/operations checkout. It contains `deploy/install.sh`, `deploy/rollback.sh`, `scripts/deploy.py`, `scripts/nuc_release.py`, `scripts/nuc_install.py`, `scripts/sqlite_backup.py` and the other release tools.
+- `/opt/infraops-ai` is the live agent/runtime tree. It contains `app.py`, runtime configuration and normally `/opt/infraops-ai/data/history.db`.
+- `/root/infraops-release` is the protected root-owned evidence and authorization directory. It contains trust evidence, `build.json`, `acceptance.json`, `approval.json`, `expected.json`, `ledger.sqlite` and staging copies.
+- `/etc/infraops-release/trust-roots.json` is the fixed trust-root path used by `nuc_release.py` and `nuc_install.py`.
+
 ## Security roles
 
 Use one protected host and one custodian for each role:
@@ -75,8 +82,9 @@ umask 077
 R=/root/infraops-release
 install -d -m700 "$R"
 
+cd /opt/infraops-auto
 sha256sum "$R"/{provenance,acceptance,operator}.pub
-python3 -B scripts/nuc_release.py register "$R" --days 90
+python3 -B /opt/infraops-auto/scripts/nuc_release.py register "$R" --days 90
 ```
 
 Type `REGISTER` only after verifying all three fingerprints. The command writes `/etc/infraops-release/trust-roots.json` and requires distinct keys for all roles, bounded validity and `revoked=false` policies.
@@ -94,12 +102,33 @@ Required order:
 5. Download the exact build archive and evidence from the matching main workflow run.
 6. Countersign provenance with the provenance key.
 7. Independently review and sign acceptance `PASS`.
-8. Operator signs one-target approval for the exact NUC, source, tree and image.
-9. Prepare and consume the protected authorization ledger.
-10. Run preflight and shadow-only deployment.
-11. Treat physical writes and production registries as a separate future authorization.
+8. Complete live-NUC backup, restore rehearsal and non-consuming preflight.
+9. Operator signs the 1800-second, one-target approval for the exact NUC, source, tree and image.
+10. Prepare or verify the protected authorization ledger.
+11. Run the actual signed installer, which consumes the ledger exactly once.
+12. Run shadow-only deployment verification.
+13. Treat physical writes and production registries as a separate future authorization.
 
 Do not supply an ephemeral key or use `HOLD`/`FAIL` acceptance as production evidence.
+
+## Bind the resulting main commit
+
+After merge authorization and before creating provenance, set variables from the resulting main commit and verify that the remote branch has not changed:
+
+```bash
+set -euo pipefail
+cd /opt/infraops-auto
+
+git fetch --prune origin main
+SOURCE="$(git rev-parse origin/main^{commit})"
+TREE="$(git rev-parse origin/main^{tree})"
+test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$SOURCE"
+
+echo "SOURCE=$SOURCE"
+echo "TREE=$TREE"
+```
+
+Every provenance, acceptance, approval, archive and deployment check must use these exact `SOURCE` and `TREE` values. The exact immutable container image remains the separately verified tested image ID. Do not reuse the frozen PR SHA or the frozen PR tree as main evidence.
 
 ## Verify release provenance
 
@@ -112,7 +141,7 @@ TREE='<main Git tree SHA>'
 IMAGE='sha256:<64-hex-main-image-digest>'
 BUNDLE='/root/infraops-release/incoming'
 
-python3 -B scripts/trusted_release_provenance.py verify \
+python3 -B /opt/infraops-auto/scripts/trusted_release_provenance.py verify \
   --provenance "$BUNDLE/trusted-release-provenance.json" \
   --acceptance "$BUNDLE/independent-acceptance-evidence.json" \
   --expect-source-sha "$SOURCE" \
@@ -121,7 +150,7 @@ python3 -B scripts/trusted_release_provenance.py verify \
   --require-ci-identity \
   --require-complete-gates
 
-python3 -B scripts/trusted_release_provenance.py verify-sbom \
+python3 -B /opt/infraops-auto/scripts/trusted_release_provenance.py verify-sbom \
   --sbom "$BUNDLE/sbom-cyclonedx.json"
 
 cd "$BUNDLE"
@@ -142,7 +171,7 @@ SOURCE='<main commit SHA>'
 TREE='<main Git tree SHA>'
 IMAGE='sha256:<64-hex-main-image-digest>'
 
-python3 -B scripts/nuc_release.py provenance \
+python3 -B /opt/infraops-auto/scripts/nuc_release.py provenance \
   --directory /root/infraops-release/incoming \
   --roots /etc/infraops-release/trust-roots.json \
   --key /root/infraops-release/provenance.pem \
@@ -159,7 +188,7 @@ TREE='<main Git tree SHA>'
 IMAGE='sha256:<64-hex-main-image-digest>'
 REVIEW='<independent change or review reference>'
 
-python3 -B scripts/nuc_release.py acceptance \
+python3 -B /opt/infraops-auto/scripts/nuc_release.py acceptance \
   --directory /root/infraops-release/incoming \
   --roots /etc/infraops-release/trust-roots.json \
   --key /root/infraops-release/acceptance.pem \
@@ -186,7 +215,7 @@ TREE='<main Git tree SHA>'
 IMAGE='sha256:<64-hex-main-image-digest>'
 TARGET='<exact-NUC-hostname>'
 
-python3 -B scripts/nuc_release.py operator \
+python3 -B /opt/infraops-auto/scripts/nuc_release.py operator \
   --directory /root/infraops-release/incoming \
   --roots /etc/infraops-release/trust-roots.json \
   --key /root/infraops-release/operator.pem \
@@ -195,6 +224,8 @@ python3 -B scripts/nuc_release.py operator \
   --image "$IMAGE" \
   --target "$TARGET"
 ```
+
+The provenance command expects `trusted-release-provenance.json` in `--directory` and writes `/root/infraops-release/incoming/build.json`. The acceptance command reads `build.json` and writes `acceptance.json`. The operator command reads `build.json` and `acceptance.json` and writes `approval.json`. These three fixed filenames must be preserved for `nuc_install.py`.
 
 The approval is 1800 seconds and must include `software_install_only`, exact target, exact source, exact tree and exact image.
 
@@ -215,34 +246,23 @@ AuthorizationLedger.initialize(Path("/root/infraops-release/ledger.sqlite"))
 '
 ```
 
-The ledger is evidence of a consumed approval pair. It grants no authority and must never be deleted or recreated.
+The ledger is evidence of a consumed approval pair. It grants no authority and must never be deleted or recreated. Initialize it in `/root/infraops-release/ledger.sqlite` because that is the fixed path read by `nuc_install.prepare()`.
 
-## Final deployment authorization check
+## Authorization consumption boundary
 
-```bash
-python3 -B scripts/deploy_authorization.py check \
-  --provenance /root/infraops-release/incoming/build.json \
-  --acceptance /root/infraops-release/incoming/acceptance.json \
-  --expect-source-sha "$SOURCE" \
-  --expect-git-tree-sha "$TREE" \
-  --expect-image-id "$IMAGE" \
-  --operator-approval /root/infraops-release/incoming/approval.json \
-  --operator-go \
-  --allow-production \
-  --target "$TARGET" \
-  --archive /root/infraops-release/incoming/infraops-ai-2.38.1-remount.docker.tar.gz \
-  --trusted-workflow-sha "$SOURCE" \
-  --gh-binary /usr/bin/gh \
-  --ledger /root/infraops-release/ledger.sqlite \
-  --staging-root /root/infraops-release/staging \
-  --out /root/infraops-release/deploy-authorization.json
-```
+Do not use `scripts/deploy_authorization.py check` as a pre-approval or preflight step. Standalone `authorize()` is deliberately non-consumptive and does not authorize a detached installer.
 
-Expected output: authorization for software install only, with `physical_writes=false` and `exact_overwrite=false`. A denied check exits before deployment.
+The only supported ledger-consuming entrypoint is `nuc_install.prepare()`, called by `scripts/deploy.py` after the unified preflight and signed Git checks during `deploy/install.sh`. It verifies `/root/infraops-release/build.json`, `acceptance.json`, `approval.json`, `expected.json`, the protected archive, workflow attestation and ledger, then consumes the approval/evidence pair exactly once immediately before protected image import.
 
-## NUC preflight
+A replay or second installer attempt must stop with `authorization_already_consumed`.
 
-Perform only on the production NUC after authorization succeeds:
+No separate `deploy-authorization.json` output is an installer authority. The actual authority is the in-process verification and ledger consumption in `nuc_install.prepare()`.
+
+## NUC preflight and backup before operator approval
+
+Complete backup and non-consuming preflight on the production NUC before issuing the 1800-second operator approval.
+
+Perform these steps only from `/opt/infraops-auto`:
 
 ```bash
 set -euo pipefail
@@ -259,9 +279,9 @@ systemctl is-active infraops-auto-deploy.timer || true
 systemctl stop infraops-auto-deploy.timer
 systemctl stop infraops-auto-deploy.service || true
 
-python3 -B scripts/nuc_readiness.py preflight
-python3 -B scripts/nuc_readiness.py live
-python3 -B scripts/deploy.py \
+python3 -B /opt/infraops-auto/scripts/nuc_readiness.py preflight
+python3 -B /opt/infraops-auto/scripts/nuc_readiness.py live
+python3 -B /opt/infraops-auto/scripts/deploy.py \
   --repo /opt/infraops-auto \
   --config /root/infraops-deploy.json \
   --ref "$SOURCE" \
@@ -274,20 +294,23 @@ python3 -B scripts/deploy.py \
 
 Stop on any missing service, unknown Emergency Stop, changed hostname, source drift, pending deployment or preflight FAIL.
 
+Before issuing the operator approval, create an independent backup of `/opt/infraops-ai/data/history.db` and all enrolled SQLite databases. Verify the backup SHA-256 and rehearse restoration into a private directory outside `/opt/infraops-ai` and `/var/lib/infraops-deploy` live paths.
+
 ## Backup and restore rehearsal
 
 ```bash
 set -euo pipefail
+cd /opt/infraops-auto
 install -d -m700 /var/lib/infraops-checks
 DB=/opt/infraops-ai/data/history.db
 B=/var/lib/infraops-checks/backup-$(date -u +%Y%m%dT%H%M%SZ).sqlite
 
-python3 -B scripts/sqlite_backup.py "$DB" "$B"
+python3 -B /opt/infraops-auto/scripts/sqlite_backup.py "$DB" "$B"
 read -rp 'Enter retained backup SHA256: ' SUM
-python3 -B scripts/sqlite_backup.py "$B" --verify-sha256 "$SUM"
-python3 -B scripts/sqlite_recovery_prepare.py "$B" "$B.rehearsal" --sha256 "$SUM"
+python3 -B /opt/infraops-auto/scripts/sqlite_backup.py "$B" --verify-sha256 "$SUM"
+python3 -B /opt/infraops-auto/scripts/sqlite_recovery_prepare.py "$B" "$B.rehearsal" --sha256 "$SUM"
 
-python3 -B scripts/restore_rehearsal.py \
+python3 -B /opt/infraops-auto/scripts/restore_rehearsal.py \
   /var/lib/infraops-deploy/backups/<BACKUP_ID> \
   /root/infraops-release/rehearsal-<BACKUP_ID> \
   --manifest-sha256 '<deployment-manifest-SHA256>' \
@@ -298,14 +321,48 @@ Stop on database busy state, checksum mismatch, missing tables, `integrity_check
 
 ## Deployment
 
-After authorization and preflight pass:
+After operator approval, backup/rehearsal, preflight and exact expected-image binding pass:
+
+Write the short-lived legacy software authorization file, but only after backup and preflight:
+
+```bash
+python3 -B /opt/infraops-auto/scripts/release_authorization.py write \
+  --path /root/infraops-release-authorization.json \
+  --commit "$SOURCE" \
+  --operator "operator@$(hostname)" \
+  --scope software_install_only
+```
+
+Then execute the actual installer:
 
 ```bash
 set -euo pipefail
 export INFRAOPS_ALLOW_PRODUCTION_DEPLOY=1
 export INFRAOPS_REQUIRE_INTERACTIVE_CONFIRM=1
+bash /opt/infraops-auto/deploy/install.sh "$SOURCE"
+```
 
-bash deploy/install.sh "$SOURCE"
+Before this command, write `/root/infraops-release/expected.json` exactly once with the approved source, tree, image and NUC target:
+
+```bash
+TARGET="$(hostname)"
+python3 -B - "$SOURCE" "$TREE" "$IMAGE" "$TARGET" <<'PY'
+import json
+import sys
+from pathlib import Path
+payload = {
+    "source_sha": sys.argv[1],
+    "git_tree_sha": sys.argv[2],
+    "image_id": sys.argv[3],
+    "target": sys.argv[4],
+}
+path = Path("/root/infraops-release/expected.json")
+if path.exists() or path.is_symlink():
+    raise SystemExit("expected.json already exists; refusing replay")
+with path.open("x", encoding="utf-8") as stream:
+    json.dump(payload, stream, indent=2)
+PY
+chmod 600 /root/infraops-release/expected.json
 ```
 
 Expected: software install only, shadow mode, physical writes disabled and the candidate image exact-match.
@@ -315,13 +372,13 @@ Expected: software install only, shadow mode, physical writes disabled and the c
 Before rollback, confirm Emergency Stop remains engaged.
 
 ```bash
-python3 -B scripts/restore_rehearsal.py \
+python3 -B /opt/infraops-auto/scripts/restore_rehearsal.py \
   /var/lib/infraops-deploy/backups/<BACKUP_ID> \
   /root/infraops-release/rehearsal-<BACKUP_ID> \
   --manifest-sha256 '<deployment-manifest-SHA256>' \
   --agent-database database-0.sqlite
 
-bash deploy/rollback.sh '<BACKUP_ID>' '<deployment-manifest-SHA256>'
+bash /opt/infraops-auto/deploy/rollback.sh '<BACKUP_ID>' '<deployment-manifest-SHA256>'
 ```
 
 Rollback is mandatory for startup failure, image drift, database incompatibility, unexpected Emergency Stop change, inaccessible ready endpoint or uncertain external ledger state.
@@ -337,8 +394,8 @@ curl -fsS --max-time 10 http://127.0.0.1:8090/auth/session
 curl -fsS --max-time 10 http://127.0.0.1:8090/metrics/workers
 curl -fsS --max-time 10 http://127.0.0.1:8090/health/inventory
 
-python3 -B scripts/nuc_readiness.py preflight
-python3 -B scripts/nuc_readiness.py live
+python3 -B /opt/infraops-auto/scripts/nuc_readiness.py preflight
+python3 -B /opt/infraops-auto/scripts/nuc_readiness.py live
 
 docker ps --format '{{.Names}} {{.Image}}'
 docker inspect infraops-ai-agent-1 --format '{{.Config.User}} {{.Id}}' 2>/dev/null || true

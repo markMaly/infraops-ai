@@ -40,8 +40,8 @@ from trusted_release_provenance import (  # type: ignore  # noqa: E402
 
 
 def authorize(**kwargs):
-    """Standalone verification cannot authorize a detached installer."""
-    ok, reason, evidence = verify_and_consume(**kwargs)
+    """Standalone verification cannot authorize or consume in a detached installer."""
+    ok, reason, evidence = verify_and_consume(**kwargs, consume=False)
     if ok:
         reason = "verified_inputs_installer_boundary_not_integrated"
         evidence["reason"] = reason
@@ -69,6 +69,7 @@ def verify_and_consume(
     ledger_path: Path | None = None,
     staging_root: Path | None = None,
     pinned_trust_roots: dict[str, Any] | None = None,
+    consume: bool = True,
 ) -> tuple[bool, str, dict[str, Any]]:
     """Return (authorized, reason, evidence). Fail closed on any doubt."""
     evidence: dict[str, Any] = {
@@ -302,6 +303,14 @@ def verify_and_consume(
     if not ok or reason != approval_id:
         evidence["reason"] = "operator_approval_no_longer_valid"
         return False, evidence["reason"], evidence
+
+    evidence["authorization_id"] = approval_id
+    evidence["ledger_available"] = True
+    evidence["ledger_consumed"] = False
+    if not consume:
+        evidence["reason"] = "verified_inputs_installer_boundary_not_integrated"
+        return True, evidence["reason"], evidence
+
     # Only the in-process installer may use the result. Consume before import.
     consumed_ok, consume_reason = ledger.consume(
         approval_id=approval_id,
@@ -311,8 +320,6 @@ def verify_and_consume(
     if not consumed_ok:
         evidence["reason"] = consume_reason
         return False, evidence["reason"], evidence
-    evidence["authorization_id"] = approval_id
-    evidence["ledger_available"] = True
     evidence["ledger_consumed"] = True
     evidence["reason"] = "verified_single_use_inputs"
     return True, evidence["reason"], evidence
