@@ -223,10 +223,12 @@ report these provider limitations rather than infer deployment acceptance from a
 
 New synthetic benchmarks explicitly mark endpoint identity as unverified; they
 cannot prove the network peer, deployment, artifact, or benchmark execution by an
-injected reader. Historical benchmark rows do not gain verified identity through
-migration. Transport responses validate a provider-reported model or Gemini
-`modelVersion` against the requested model or explicit alias; an omitted claim remains
-unknown rather than being copied from the request. Registry identity keeps `provider_id`,
+injected reader. The built-in benchmark transport requires an exact response model
+claim before scoring its output; missing or mismatched claims fail the case.
+Historical benchmark rows do not gain verified identity through migration. Inference
+transport responses validate a provider-reported model or Gemini `modelVersion`
+against the requested model or explicit alias; an omitted claim remains unknown
+rather than being copied from the request. Registry identity keeps `provider_id`,
 `provider_kind`, endpoint, deployment ID, model identity, and artifact identity
 separate. The Ollama manifest request is performed before the acceptance
 transaction, and duplicate JSON keys or failed responses are rejected.
