@@ -69,12 +69,13 @@ class StagingTests(unittest.TestCase):
 		namespace = {'__name__': __name__}
 		exec(compile(bundle, '<embedded-provider-bundle>', 'exec'), namespace)
 		opener = mock.MagicMock()
+		opener.supports_no_redirects = True
 		response = opener.open.return_value.__enter__.return_value
 		response.status = 200
-		response.read.return_value = b'{"status":"completed","output_text":"ok","model":"snapshot"}'
+		response.read.return_value = b'{"status":"completed","output_text":"ok","model":"model"}'
 		transport = namespace['HttpProviderTransport'](opener=opener)
 		result = transport.openai(namespace['ProviderTransportConfig']('model', api_key='key'), 'prompt')
-		self.assertEqual((result.text, result.model), ('ok', 'snapshot'))
+		self.assertEqual((result.text, result.model), ('ok', 'model'))
 		self.assertIsInstance(result, namespace['ProviderResponse'])
 
 	def test_embedded_dependencies_reject_unsupported_relative_imports(self):
