@@ -286,6 +286,79 @@ class ModelRegistryTests(unittest.TestCase):
                 with closing(sqlite3.connect(self.db)) as db:
                     self.assertEqual(db.execute("SELECT count(*) FROM ai_model_deployment_acceptance_history WHERE model=?",(model,)).fetchone()[0],3)
 
+    def test_same_model_identity_is_accepted_independently_per_deployment(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree = ast.parse(generate_release_agent_v238()['agent'])
+        names = ('model_registry_schema', 'select_local_model', 'eligible_model_for_inference')
+        nodes = [[node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name][-1]
+                 for name in names]
+        namespace = dict(vars(model_registry))
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), '<generated-scoped-acceptance>', 'exec'), namespace)
+        for runtime, select, eligible in (
+            ('package', model_registry.select_local_model, model_registry.eligible_model_for_inference),
+            ('generated', namespace['select_local_model'], namespace['eligible_model_for_inference']),
+        ):
+            with self.subTest(runtime=runtime):
+                model = 'shared-tag-' + runtime
+                with closing(sqlite3.connect(self.db)) as db, db:
+                    db.execute('UPDATE resolver_settings SET data=? WHERE id=1',
+                               (json.dumps({'local_model':'', 'emergency_stop':True}),))
+                endpoint_a, endpoint_b = 'https://ai-a.example', 'https://ai-b.example'
+                provider_a, provider_b = 'provider-a-' + runtime, 'provider-b-' + runtime
+                deployment_a, deployment_b = 'deployment-a-' + runtime, 'deployment-b-' + runtime
+                register_local_model(self.db, model, self.digest, capabilities=['diagnosis'])
+                self.benchmark(model)
+                observed = time.time()
+                discover_providers(self.db, Mock(discover=Mock(return_value=[
+                    {'provider':provider_a, 'kind':'ollama', 'backend':'local', 'endpoint':endpoint_a,
+                     'deployment_id':deployment_a, 'capabilities':['diagnosis']},
+                    {'provider':provider_b, 'kind':'ollama', 'backend':'local', 'endpoint':endpoint_b,
+                     'deployment_id':deployment_b, 'capabilities':['diagnosis']},
+                ])), now=observed)
+                verifier = Mock()
+                verifier.verify_artifact_digest.return_value = self.digest
+
+                def accept(provider, endpoint, deployment, action, expected_current, now):
+                    env = {
+                        'INFRAOPS_AI_LOCAL_PROVIDER':'ollama',
+                        'INFRAOPS_LOCAL_AI_URL':endpoint,
+                        'INFRAOPS_OLLAMA_IDENTITY_ORIGIN':endpoint,
+                        'INFRAOPS_AI_LOCAL_PROVIDER_ID':provider,
+                        'INFRAOPS_AI_LOCAL_DEPLOYMENT_ID':deployment,
+                    }
+                    with patch.dict('os.environ', env, clear=True):
+                        return select(
+                            self.db, model, self.digest, expected_current, action=action,
+                            provider_id=provider, provider_kind='ollama', endpoint=endpoint,
+                            deployment_id=deployment, artifact_verifier=verifier, now=now,
+                        )
+
+                accepted_at = observed + 1
+                accept(provider_a, endpoint_a, deployment_a, 'promote', '', accepted_at)
+                identity_b = {
+                    'provider_id':provider_b, 'provider_kind':'ollama', 'endpoint':endpoint_b,
+                    'deployment_id':deployment_b,
+                }
+                self.assertIsNone(eligible(self.db, model, 'diagnosis', 'local', **identity_b, now=accepted_at))
+                accept(provider_b, endpoint_b, deployment_b, 'revalidate', model, accepted_at + 1)
+                identity_a = {
+                    'provider_id':provider_a, 'provider_kind':'ollama', 'endpoint':endpoint_a,
+                    'deployment_id':deployment_a,
+                }
+                self.assertEqual(eligible(self.db, model, 'diagnosis', 'local', **identity_a, now=accepted_at + 1), model)
+                self.assertEqual(eligible(self.db, model, 'diagnosis', 'local', **identity_b, now=accepted_at + 1), model)
+                with closing(sqlite3.connect(self.db)) as db:
+                    rows = db.execute(
+                        'SELECT provider,deployment_id,artifact_sha256 FROM ai_model_deployment_acceptance WHERE model=? ORDER BY provider',
+                        (model,),
+                    ).fetchall()
+                    self.assertEqual(rows, sorted([
+                        (provider_a, deployment_a, self.digest),
+                        (provider_b, deployment_b, self.digest),
+                    ]))
+
     def test_provider_discovery_lifecycle_capability_selection_and_fallback(self):
         class Discovery:
             def discover(self):
