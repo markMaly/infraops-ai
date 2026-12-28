@@ -17,7 +17,11 @@ class EventStorePort(Protocol):
     """Persistent append-only event log with idempotency and rebuild."""
 
     def append(self, event: Mapping[str, Any]) -> dict[str, Any]:
-        """Append one event. Duplicate idempotency_key → duplicate detected, no double-write."""
+        """Append one immutable event; reject conflicting event IDs or reused keys.
+
+        A matching idempotency_key identifies a retry and preserves the original
+        event_id and observed_at. A distinct observation requires a new key.
+        """
 
     def get(self, event_id: str) -> InfrastructureEvent | None: ...
 

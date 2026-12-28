@@ -63,7 +63,10 @@ from resolver.domain.contracts.events import (
     infrastructure_event,
 )
 from resolver.domain.policies.enforcement import evaluate_and_enforce
-from resolver.infrastructure.persistence.event_store import SqliteEventStore
+from resolver.infrastructure.persistence.event_store import (
+    SqliteEventStore,
+    _event_identity_matches,
+)
 
 # Re-export for tests / callers (EDA-010 redesign surface).
 __all__ = (
@@ -931,12 +934,15 @@ class SqliteEventBus:
                 aggregate_id = str(row.get("subject") or row.get("aggregate_id") or "unknown")
                 dup = db.execute(
                     """
-                    SELECT outbox_id FROM bus_outbox
-                    WHERE event_id=? AND status IN ('pending','processing','retry')
+                    SELECT outbox_id, body FROM bus_outbox
+                    WHERE event_id=? ORDER BY outbox_id ASC LIMIT 1
                     """,
                     (str(row["event_id"]),),
                 ).fetchone()
                 if dup:
+                    prior = json.loads(dup[1])
+                    if not isinstance(prior, dict) or not _event_identity_matches(prior, row):
+                        raise ValueError("event_id_identity_conflict")
                     if _admit is not None:
                         raise RuntimeError("incident_outbox_conflict")
                     db.execute("COMMIT")

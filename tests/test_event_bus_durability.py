@@ -124,6 +124,46 @@ class EventBusAtomicPublishTests(unittest.TestCase):
         counts = self.bus.outbox_status_counts()
         self.assertEqual(counts.get("pending", 0), 1)
 
+    def test_concurrent_publication_creates_one_event_and_outbox_row(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        events = [
+            infrastructure_event(
+                type="discovery.observation", source="concurrent", subject="dev-1",
+                observed_at=stamp, idempotency_key="concurrent-publish",
+                payload={"status": "up"},
+            )
+            for stamp in (100.0, 101.0)
+        ]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(self.bus.publish, events))
+        self.assertTrue(all(result["ok"] for result in results))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM infra_events").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM bus_outbox").fetchone()[0], 1)
+
+    def test_republishing_delivered_event_does_not_create_new_outbox_work(self):
+        calls = []
+        self.bus.register_consumer(
+            consumer_id="once", handler=lambda event: calls.append(event["event_id"]) or {"persisted": True},
+            idempotency_key="register-once",
+        )
+        event = infrastructure_event(
+            type="discovery.observation", source="test", subject="dev-replay",
+            idempotency_key="replay-after-delivery",
+        )
+        self.assertTrue(self.bus.publish(event)["published"])
+        self.bus.drain_outbox()
+        self.assertEqual(calls, [event["event_id"]])
+
+        duplicate = self.bus.publish(event)
+        self.assertEqual(duplicate["status"], "duplicate_outbox")
+        self.assertFalse(duplicate["published"])
+        self.bus.drain_outbox()
+        self.assertEqual(calls, [event["event_id"]])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM bus_outbox").fetchone()[0], 1)
+
     def test_split_db_fail_closed(self):
         other = Path(self.tmp.name) / "other.db"
         store = SqliteEventStore(other)

@@ -40,6 +40,8 @@ class InfrastructureEvent(TypedDict):
     observed_at: float | None
     evidence_class: EvidenceClass
     authority: EventAuthority
+    # event_id is immutable identity; idempotency_key groups retries of one logical event.
+    # observed_at is occurrence time (None means unknown), never append/retry time.
     # P2-C durable identity / causality (optional for backward-compatible projections)
     event_id: NotRequired[str]
     causation_id: NotRequired[str]
@@ -89,7 +91,12 @@ def infrastructure_event(
     payload: Mapping[str, Any] | None = None,
     schema_version: str = EVENT_SCHEMA_VERSION,
 ) -> InfrastructureEvent:
-    """Build a typed event. Authority never upgrades above admission."""
+    """Build an event with immutable identity and observation-time semantics.
+
+    Rebuild retries with the same idempotency_key; use a new event_id/key for a
+    distinct observation. observed_at describes when it occurred, not when appended.
+    Authority never upgrades above admission.
+    """
     import uuid
 
     auth: EventAuthority = "admission" if authority == "admission" else "none"
