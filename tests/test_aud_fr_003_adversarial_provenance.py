@@ -640,7 +640,9 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
         self.assertEqual(reason, "disjoint_acceptance_trust_root_required")
 
     def test_composed_gate_denies_failed_attestation_and_does_not_consume(self):
+        import sqlite3
         import time
+        from contextlib import closing, nullcontext
         from unittest.mock import patch
         from authorization_ledger import AuthorizationLedger
 
@@ -671,6 +673,11 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             ledger = Path(td) / "ledger.db"
             AuthorizationLedger.initialize(ledger)
+
+            def ledger_count():
+                with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as db:
+                    return db.execute("SELECT COUNT(*) FROM authorization_consumption").fetchone()[0]
+
             args = dict(
                 provenance=provenance, acceptance=acceptance,
                 expect_source_sha=provenance["source_sha"],
@@ -690,7 +697,6 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
                 staging_root=Path(td),
             )
             # The protected staging primitive has its own filesystem tests.
-            from contextlib import nullcontext
             with patch("protected_archive_staging.stage_archive",
                        side_effect=lambda *a, **kw: nullcontext(Path(td) / "snapshot.tar.gz")):
                 with patch("github_attestation_verifier.verify_archive_attestation",
@@ -699,6 +705,12 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
                     self.assertFalse(ok)
                     self.assertEqual(reason, "github_attestation_denied")
                     self.assertFalse(evidence["deploy_authorized"])
+                    # Even the in-process consuming path must deny failed attestation.
+                    ok, reason, evidence = self.deploy_authorization.verify_and_consume(**args)
+                    self.assertFalse(ok)
+                    self.assertEqual(reason, "github_attestation_denied")
+                    self.assertFalse(evidence["deploy_authorized"])
+                    self.assertEqual(ledger_count(), 0)
                 expired = self.trp.sign_document(
                     body | {"issued_at": now - 300, "expires_at": now - 1},
                     operator, key_source="operator",
@@ -731,12 +743,23 @@ class AudFr003AdversarialProvenanceTests(unittest.TestCase):
                         self.assertFalse(ok2)
                         self.assertEqual(reason2, "verified_inputs_installer_boundary_not_integrated")
                         self.assertFalse(evidence2["ledger_consumed"])
-            import sqlite3
-            from contextlib import closing
-            with closing(sqlite3.connect(ledger)) as db:
-                self.assertEqual(db.execute(
-                    "SELECT COUNT(*) FROM authorization_consumption"
-                ).fetchone()[0], 1)
+                        self.assertEqual(ledger_count(), 0)
+
+                        # Only the in-process installer admission may consume the
+                        # verified approval, and then both paths must deny replay.
+                        ok, reason, evidence = self.deploy_authorization.verify_and_consume(**args)
+                        self.assertTrue(ok)
+                        self.assertEqual(reason, "verified_single_use_inputs")
+                        self.assertTrue(evidence["ledger_consumed"])
+                        self.assertFalse(evidence["production_go"])
+                        self.assertEqual(ledger_count(), 1)
+                        for gate in (self.deploy_authorization.authorize,
+                                     self.deploy_authorization.verify_and_consume):
+                            ok, reason, evidence = gate(**args)
+                            self.assertFalse(ok)
+                            self.assertEqual(reason, "authorization_already_consumed")
+                            self.assertFalse(evidence["deploy_authorized"])
+                            self.assertEqual(ledger_count(), 1)
 
 
 if __name__ == "__main__":
