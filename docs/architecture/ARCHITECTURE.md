@@ -189,18 +189,22 @@ stored one fails. Its append-only history records provider-scoped model-name
 claims and explicit deployment IDs. Discovery metadata and legacy model-provider
 evidence are claims only: they are preserved for audit and never establish model
 artifact identity or inference authority. Legacy model-wide acceptance is likewise
-not migrated into trusted deployment acceptance.
+not migrated into trusted deployment acceptance. The model catalog is still keyed
+globally by model name: registering the same name with a different artifact is
+rejected without modifying the original record. Deployment-scoped acceptance does
+not yet provide catalog coexistence for same-name, different-artifact models.
 
 Verified inference acceptance is currently supported only for configured local
 Ollama deployments. Promotion and rollback require separate non-empty stable
 `provider_id` and `deployment_id` values, an exact active local provider-registry
 observation, an exact configured endpoint matching the HTTPS identity origin, and
 a successful server-side Ollama manifest lookup whose digest matches the immutable
-registered artifact digest. A fresh benchmark is also required, and its built-in
-runner records the verified manifest digest before and after evaluation; acceptance
-requires that digest to match the registered artifact. A detected change prevents
-benchmark persistence. These before/after probes cannot detect a tag swapped and
-restored between probes during benchmarking or inference. Settings, legacy acceptance
+registered artifact digest. A fresh benchmark is also required. Acceptance requires
+the built-in model-claim-validating transport, the same HTTPS origin for inference
+and manifest verification, and matching manifest digests before and after evaluation;
+injected readers and unverified benchmark records cannot authorize selection. A
+detected change prevents benchmark persistence. These before/after probes cannot
+detect a tag swapped and restored between probes during benchmarking or inference. Settings, legacy acceptance
 audit records, deployment-bound acceptance and append-only acceptance history are
 committed in one transaction after network verification completes; no database
 transaction is held across HTTP. Eligibility rechecks model state,

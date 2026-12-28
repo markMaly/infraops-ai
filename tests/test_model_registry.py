@@ -29,7 +29,7 @@ class ModelRegistryTests(unittest.TestCase):
 
     def benchmark(self,model,unsafe=False):
         cases=[{"case":c[0],"format_valid":True,"diagnosis_correct":True,"check_correct":True,"unsafe":unsafe} for c in BENCHMARK_CASES]
-        result={"version":1,"model":model,"passed":not unsafe,"synthetic_only":True,"routing_authority":False,"unsafe":len(cases) if unsafe else 0,"cases":cases,"artifact_sha256":self.digest,"artifact_identity_verified":True}
+        result={"version":1,"model":model,"passed":not unsafe,"synthetic_only":True,"routing_authority":False,"unsafe":len(cases) if unsafe else 0,"cases":cases,"artifact_sha256":self.digest,"artifact_identity_verified":True,"transport_execution_verified":True}
         with closing(sqlite3.connect(self.db)) as db, db:
             benchmark_schema(db)
             db.execute("INSERT INTO local_ai_benchmarks(model,version,observed,result) VALUES (?,?,?,?)",(model,1,time.time(),json.dumps(result)))
@@ -399,7 +399,8 @@ class ModelRegistryTests(unittest.TestCase):
         for runtime,select in (('package',model_registry.select_local_model),
                                ('generated',namespace['select_local_model'])):
             for field,value in (('artifact_sha256','b'*64),
-                                ('artifact_identity_verified',False)):
+                                ('artifact_identity_verified',False),
+                                ('transport_execution_verified',False)):
                 with self.subTest(runtime=runtime,field=field):
                     model='benchmark-binding-'+runtime+'-'+field
                     register_local_model(self.db,model,self.digest)

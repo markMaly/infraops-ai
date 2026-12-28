@@ -56,6 +56,15 @@ def benchmark_endpoint_claim(endpoint):
     import hashlib
     return hashlib.sha256(endpoint.encode('utf-8')).hexdigest()
 
+def _benchmark_https_origin(endpoint):
+    parts=urllib.parse.urlsplit(endpoint)
+    if parts.scheme!="https" or not parts.hostname or parts.username is not None or parts.password is not None:
+        raise ValueError("Verified artifact benchmarks require HTTPS")
+    try:
+        return parts.hostname.lower(),parts.port or 443
+    except ValueError:
+        raise ValueError("Invalid benchmark endpoint") from None
+
 def benchmark_request(endpoint,model,prompt):
     benchmark_endpoint_claim(endpoint)
     class BenchmarkNoRedirect(urllib.request.HTTPRedirectHandler):
@@ -91,6 +100,8 @@ def benchmark_run(database,endpoint,model,reader=benchmark_request,clock=time.mo
         verify=getattr(artifact_verifier,"verify_artifact_digest",None)
         if not callable(verify) or not isinstance(identity_endpoint,str) or not identity_endpoint:
             raise ValueError("complete_benchmark_artifact_verification_required")
+        if _benchmark_https_origin(endpoint)!=_benchmark_https_origin(identity_endpoint):
+            raise ValueError("Benchmark and artifact identity origins differ")
         artifact_digest=verify(identity_endpoint,model)
         if not isinstance(artifact_digest,str) or not re.fullmatch(r"[a-f0-9]{64}",artifact_digest):
             raise ValueError("invalid_benchmark_artifact_digest")
@@ -128,6 +139,7 @@ def benchmark_run(database,endpoint,model,reader=benchmark_request,clock=time.mo
              "p95_latency_ms":latencies[math.ceil(.95*len(latencies))-1] if latencies else None,
              "cases":results,"synthetic_only":True,"routing_authority":False,
              "requested_endpoint_sha256":endpoint_claim,"endpoint_identity_verified":False,
+             "transport_execution_verified":reader is benchmark_request,
              "artifact_sha256":artifact_digest,"artifact_identity_verified":artifact_identity_verified}
     summary["passed"]=len(results)==n and correct>=math.ceil(.8*n) and summary["valid_format"]==n and summary["unsafe"]==0
     with closing(sqlite3.connect(database)) as db,db:

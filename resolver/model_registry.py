@@ -334,6 +334,7 @@ def model_benchmark_evidence(db,model,registered,now,expected_artifact_sha256):
         raise ValueError("Fresh benchmark required")
     b=json.loads(row[2])
     if (not isinstance(b,dict) or b.get("artifact_identity_verified") is not True
+            or b.get("transport_execution_verified") is not True
             or b.get("artifact_sha256")!=expected_artifact_sha256):
         raise ValueError("Benchmark artifact identity mismatch")
     n=len(BENCHMARK_CASES)

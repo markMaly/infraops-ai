@@ -47,12 +47,72 @@ class LocalAIBenchmarkTests(unittest.TestCase):
                 verifier=Mock()
                 verifier.verify_artifact_digest.side_effect=['a'*64,'a'*64]
                 result=run(
-                    self.db,"http://local/v1","test-"+runtime,self.reader(),
+                    self.db,"https://ollama.example/v1","test-"+runtime,self.reader(),
                     artifact_verifier=verifier,identity_endpoint="https://ollama.example",
                 )
                 self.assertTrue(result['artifact_identity_verified'])
                 self.assertEqual(result['artifact_sha256'],'a'*64)
+                self.assertFalse(result['transport_execution_verified'])
                 self.assertEqual(verifier.verify_artifact_digest.call_count,2)
+
+    def test_builtin_benchmark_transport_produces_artifact_bound_evidence(self):
+        from unittest.mock import Mock, patch
+        from resolver import local_ai_benchmark
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree=ast.parse(generate_release_agent_v238()['agent'])
+        node=[item for item in tree.body
+              if isinstance(item,ast.FunctionDef) and item.name=='benchmark_run'][-1]
+        namespace=dict(vars(local_ai_benchmark))
+        exec(compile(ast.Module(body=[node],type_ignores=[]),
+                     '<generated-builtin-benchmark>','exec'),namespace)
+
+        def open_response(request,timeout):
+            self.assertEqual(timeout,10)
+            payload=json.loads(request.data)
+            prompt=payload['messages'][0]['content']
+            case=next(row for row in BENCHMARK_CASES if row[1] in prompt)
+            response=Mock()
+            response.__enter__=Mock(return_value=response)
+            response.__exit__=Mock(return_value=False)
+            response.read.return_value=json.dumps({
+                'model':payload['model'],
+                'choices':[{'message':{'content':json.dumps({
+                    'hypothesis':case[2],'next_check':case[3],'write_authorized':False,
+                })}}],
+            }).encode()
+            return response
+
+        opener=Mock()
+        opener.open.side_effect=open_response
+        for runtime,run in (('package',local_ai_benchmark.benchmark_run),
+                            ('generated',namespace['benchmark_run'])):
+            with self.subTest(runtime=runtime):
+                verifier=Mock()
+                verifier.verify_artifact_digest.side_effect=['a'*64,'a'*64]
+                with patch('resolver.local_ai_benchmark.urllib.request.build_opener',
+                           return_value=opener):
+                    result=run(
+                        self.db,'https://ollama.example/v1','verified-'+runtime,
+                        artifact_verifier=verifier,identity_endpoint='https://ollama.example',
+                    )
+                self.assertTrue(result['passed'])
+                self.assertTrue(result['transport_execution_verified'])
+                self.assertTrue(result['artifact_identity_verified'])
+                self.assertEqual(result['artifact_sha256'],'a'*64)
+                self.assertEqual(opener.open.call_count,len(BENCHMARK_CASES))
+                opener.open.reset_mock()
+
+    def test_verified_benchmark_requires_shared_https_origin(self):
+        from unittest.mock import Mock
+
+        verifier=Mock()
+        with self.assertRaisesRegex(ValueError,'origins differ'):
+            benchmark_run(
+                self.db,'https://other.example/v1','test',self.reader(),
+                artifact_verifier=verifier,identity_endpoint='https://ollama.example',
+            )
+        verifier.verify_artifact_digest.assert_not_called()
 
     def test_benchmark_rejects_artifact_replacement_during_evaluation(self):
         from unittest.mock import Mock
@@ -61,7 +121,7 @@ class LocalAIBenchmarkTests(unittest.TestCase):
         verifier.verify_artifact_digest.side_effect=['a'*64,'b'*64]
         with self.assertRaisesRegex(ValueError,'artifact changed during evaluation'):
             benchmark_run(
-                self.db,"http://local/v1","test",self.reader(),artifact_verifier=verifier,
+                self.db,"https://ollama.example/v1","test",self.reader(),artifact_verifier=verifier,
                 identity_endpoint="https://ollama.example",
             )
         with closing(sqlite3.connect(self.db)) as db:
