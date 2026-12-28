@@ -228,7 +228,9 @@ class Eda018PolicyRebuildOverlayTests(unittest.TestCase):
                 subject=f"p-{i}",
                 idempotency_key=f"r5-018-{i}",
             )
-            row = self.store.append(ev)
+            appended = self.store.append(ev)
+            row = self.store.get(appended["event_id"])
+            self.assertIsNotNone(row)
             self.store.apply_projection_event(
                 "policy", row, effect_overlay=policy_observe_effect(row)
             )

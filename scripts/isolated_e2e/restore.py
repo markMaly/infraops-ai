@@ -140,6 +140,9 @@ def _seed_recovery_history(database, now):
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         required = {"resolver_settings", "resolver_cases", "resolver_episodes", "resolver_journal",
                     "resolver_outcomes", "incidents", "recovery_reservations", "infra_events", "bus_outbox"}
+        from resolver.recovery_orchestration import recovery_reservation_schema
+        recovery_reservation_schema(db)
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not required <= tables:
             raise RuntimeError("agent_database_schema_incomplete:" + ",".join(sorted(required - tables)))
         settings = {"emergency_stop": False, "auto_mode": "safe", "ai_mode": "offline"}

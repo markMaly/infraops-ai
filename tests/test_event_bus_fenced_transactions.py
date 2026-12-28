@@ -499,7 +499,7 @@ class Eda018RebuildStillEquivalentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = SqliteEventStore(Path(tmp) / "p.db")
             for i in range(5):
-                row = store.append(
+                appended = store.append(
                     infrastructure_event(
                         type="policy.decision",
                         source="t",
@@ -507,6 +507,8 @@ class Eda018RebuildStillEquivalentTests(unittest.TestCase):
                         idempotency_key=f"r6-018-{i}",
                     )
                 )
+                row = store.get(appended["event_id"])
+                self.assertIsNotNone(row)
                 store.apply_projection_event(
                     "policy", row, effect_overlay=policy_observe_effect(row)
                 )
