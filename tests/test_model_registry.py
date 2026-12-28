@@ -29,7 +29,7 @@ class ModelRegistryTests(unittest.TestCase):
 
     def benchmark(self,model,unsafe=False):
         cases=[{"case":c[0],"format_valid":True,"diagnosis_correct":True,"check_correct":True,"unsafe":unsafe} for c in BENCHMARK_CASES]
-        result={"version":1,"model":model,"passed":not unsafe,"synthetic_only":True,"routing_authority":False,"unsafe":len(cases) if unsafe else 0,"cases":cases}
+        result={"version":1,"model":model,"passed":not unsafe,"synthetic_only":True,"routing_authority":False,"unsafe":len(cases) if unsafe else 0,"cases":cases,"artifact_sha256":self.digest,"artifact_identity_verified":True}
         with closing(sqlite3.connect(self.db)) as db, db:
             benchmark_schema(db)
             db.execute("INSERT INTO local_ai_benchmarks(model,version,observed,result) VALUES (?,?,?,?)",(model,1,time.time(),json.dumps(result)))
@@ -385,6 +385,37 @@ class ModelRegistryTests(unittest.TestCase):
                         'SELECT capability FROM ai_model_capabilities WHERE model=?',
                         (model,),
                     ).fetchall(), [('diagnosis',)])
+
+    def test_selection_rejects_unbound_or_mismatched_benchmark_artifact(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree=ast.parse(generate_release_agent_v238()['agent'])
+        node=[item for item in tree.body
+              if isinstance(item,ast.FunctionDef) and item.name=='select_local_model'][-1]
+        namespace=dict(vars(model_registry))
+        exec(compile(ast.Module(body=[node],type_ignores=[]),
+                     '<generated-benchmark-artifact-gate>','exec'),namespace)
+        for runtime,select in (('package',model_registry.select_local_model),
+                               ('generated',namespace['select_local_model'])):
+            for field,value in (('artifact_sha256','b'*64),
+                                ('artifact_identity_verified',False)):
+                with self.subTest(runtime=runtime,field=field):
+                    model='benchmark-binding-'+runtime+'-'+field
+                    register_local_model(self.db,model,self.digest)
+                    self.benchmark(model)
+                    with closing(sqlite3.connect(self.db)) as db,db:
+                        row=db.execute(
+                            'SELECT id,result FROM local_ai_benchmarks WHERE model=? ORDER BY id DESC LIMIT 1',
+                            (model,),
+                        ).fetchone()
+                        result=json.loads(row[1])
+                        result[field]=value
+                        db.execute('UPDATE local_ai_benchmarks SET result=? WHERE id=?',
+                                   (json.dumps(result),row[0]))
+                    with self.assertRaisesRegex(ValueError,'Benchmark artifact identity mismatch'):
+                        select(self.db,model,self.digest,'')
+                    self.assertEqual(self.current()['local_model'],'')
 
     def test_provider_discovery_lifecycle_capability_selection_and_fallback(self):
         class Discovery:

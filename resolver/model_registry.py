@@ -326,13 +326,16 @@ def model_registry_metrics(database):
     return "\n".join(lines)+("\n" if lines else "")
 
 
-def model_benchmark_evidence(db,model,registered,now):
+def model_benchmark_evidence(db,model,registered,now,expected_artifact_sha256):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_ai_benchmarks'").fetchone():
         raise ValueError("Fresh benchmark required")
     row=db.execute("SELECT version,observed,result FROM local_ai_benchmarks WHERE model=? ORDER BY id DESC LIMIT 1",(model,)).fetchone()
     if not row or row[0]!=BENCHMARK_VERSION or not max(registered,now-7*86400)<=row[1]<=now:
         raise ValueError("Fresh benchmark required")
     b=json.loads(row[2])
+    if (not isinstance(b,dict) or b.get("artifact_identity_verified") is not True
+            or b.get("artifact_sha256")!=expected_artifact_sha256):
+        raise ValueError("Benchmark artifact identity mismatch")
     n=len(BENCHMARK_CASES)
     if not isinstance(b,dict) or b.get("version")!=BENCHMARK_VERSION or b.get("model")!=model or b.get("passed") is not True or b.get("synthetic_only") is not True or b.get("routing_authority") is not False:
         raise ValueError("Benchmark did not pass")
@@ -386,7 +389,7 @@ def select_local_model(database,model,observed_digest,expected_current,*,action=
             raise ValueError("Current model changed")
         if action=="rollback" and not db.execute("SELECT 1 FROM ai_model_switches WHERE selected=?",(model,)).fetchone():
             raise ValueError("Rollback target was never selected")
-        evidence=model_benchmark_evidence(db,model,row[1],now)
+        evidence=model_benchmark_evidence(db,model,row[1],now,row[0])
         if all(deployment_identity):
             deployment=db.execute("SELECT 1 FROM ai_provider_registry WHERE provider=? AND kind=? AND backend='local' AND endpoint=? AND deployment_id=? AND state='active' AND observed<=? AND observed>=?",(provider_id,provider_kind,endpoint,deployment_id,now,now-7*86400)).fetchone()
             if deployment is None:

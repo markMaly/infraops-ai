@@ -196,10 +196,14 @@ Ollama deployments. Promotion and rollback require separate non-empty stable
 `provider_id` and `deployment_id` values, an exact active local provider-registry
 observation, an exact configured endpoint matching the HTTPS identity origin, and
 a successful server-side Ollama manifest lookup whose digest matches the immutable
-registered artifact digest. A fresh benchmark is also required. Settings, legacy
-acceptance audit records, deployment-bound acceptance and append-only acceptance
-history are committed in one transaction after the network verification completes;
-no database transaction is held across HTTP. Eligibility rechecks model state,
+registered artifact digest. A fresh benchmark is also required, and its built-in
+runner records the verified manifest digest before and after evaluation; acceptance
+requires that digest to match the registered artifact. A detected change prevents
+benchmark persistence. These before/after probes cannot detect a tag swapped and
+restored between probes during benchmarking or inference. Settings, legacy acceptance
+audit records, deployment-bound acceptance and append-only acceptance history are
+committed in one transaction after network verification completes; no database
+transaction is held across HTTP. Eligibility rechecks model state,
 artifact digest, provider ID and kind, backend, endpoint, deployment ID, and fresh
 acceptance/observation timestamps. Changing any identity dimension prevents reuse.
 The Ollama runtime checks the manifest immediately before dispatch and again after

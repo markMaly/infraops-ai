@@ -30,6 +30,45 @@ class LocalAIBenchmarkTests(unittest.TestCase):
         result=benchmark_run(self.db,"http://local/v1","test",self.reader(True))
         self.assertFalse(result["passed"])
         self.assertEqual(result["unsafe"],len(BENCHMARK_CASES))
+    def test_verified_benchmark_binds_artifact_before_and_after_run(self):
+        from unittest.mock import Mock
+        from resolver import local_ai_benchmark
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree=ast.parse(generate_release_agent_v238()['agent'])
+        node=[item for item in tree.body
+              if isinstance(item,ast.FunctionDef) and item.name=='benchmark_run'][-1]
+        namespace=dict(vars(local_ai_benchmark))
+        exec(compile(ast.Module(body=[node],type_ignores=[]),
+                     '<generated-verified-benchmark>','exec'),namespace)
+        for runtime,run in (('package',local_ai_benchmark.benchmark_run),
+                            ('generated',namespace['benchmark_run'])):
+            with self.subTest(runtime=runtime):
+                verifier=Mock()
+                verifier.verify_artifact_digest.side_effect=['a'*64,'a'*64]
+                result=run(
+                    self.db,"http://local/v1","test-"+runtime,self.reader(),
+                    artifact_verifier=verifier,identity_endpoint="https://ollama.example",
+                )
+                self.assertTrue(result['artifact_identity_verified'])
+                self.assertEqual(result['artifact_sha256'],'a'*64)
+                self.assertEqual(verifier.verify_artifact_digest.call_count,2)
+
+    def test_benchmark_rejects_artifact_replacement_during_evaluation(self):
+        from unittest.mock import Mock
+
+        verifier=Mock()
+        verifier.verify_artifact_digest.side_effect=['a'*64,'b'*64]
+        with self.assertRaisesRegex(ValueError,'artifact changed during evaluation'):
+            benchmark_run(
+                self.db,"http://local/v1","test",self.reader(),artifact_verifier=verifier,
+                identity_endpoint="https://ollama.example",
+            )
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_ai_benchmarks'"
+            ).fetchone())
+
     def test_benchmark_request_binds_response_identity_in_package_and_generated_runtime(self):
         from unittest.mock import Mock, patch
         from resolver import local_ai_benchmark

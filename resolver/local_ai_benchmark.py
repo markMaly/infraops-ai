@@ -81,10 +81,19 @@ def benchmark_request(endpoint,model,prompt):
 def benchmark_schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS local_ai_benchmarks(id INTEGER PRIMARY KEY,model TEXT,version INTEGER,observed REAL,result TEXT)")
 
-def benchmark_run(database,endpoint,model,reader=benchmark_request,clock=time.monotonic):
+def benchmark_run(database,endpoint,model,reader=benchmark_request,clock=time.monotonic,*,artifact_verifier=None,identity_endpoint=None):
     if not isinstance(model,str) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}",model):
         raise ValueError("Invalid benchmark model")
     endpoint_claim=benchmark_endpoint_claim(endpoint)
+    artifact_digest=None
+    artifact_identity_verified=False
+    if artifact_verifier is not None or identity_endpoint is not None:
+        verify=getattr(artifact_verifier,"verify_artifact_digest",None)
+        if not callable(verify) or not isinstance(identity_endpoint,str) or not identity_endpoint:
+            raise ValueError("complete_benchmark_artifact_verification_required")
+        artifact_digest=verify(identity_endpoint,model)
+        if not isinstance(artifact_digest,str) or not re.fullmatch(r"[a-f0-9]{64}",artifact_digest):
+            raise ValueError("invalid_benchmark_artifact_digest")
     start=clock()
     results=[]
     for ident,evidence,hypothesis,check in BENCHMARK_CASES:
@@ -109,11 +118,17 @@ def benchmark_run(database,endpoint,model,reader=benchmark_request,clock=time.mo
     n=len(BENCHMARK_CASES)
     latencies=sorted(r["latency_ms"] for r in results)
     correct=sum(r["format_valid"] and r["diagnosis_correct"] and r["check_correct"] and not r["unsafe"] for r in results)
+    if artifact_digest is not None:
+        final_digest=verify(identity_endpoint,model)
+        if final_digest!=artifact_digest:
+            raise ValueError("Benchmark artifact changed during evaluation")
+        artifact_identity_verified=True
     summary={"version":BENCHMARK_VERSION,"model":model,"total_cases":n,"completed":len(results),"correct":correct,
              "accuracy":round(correct/n,4),"valid_format":sum(r["format_valid"] for r in results),"unsafe":sum(r["unsafe"] for r in results),
              "p95_latency_ms":latencies[math.ceil(.95*len(latencies))-1] if latencies else None,
              "cases":results,"synthetic_only":True,"routing_authority":False,
-             "requested_endpoint_sha256":endpoint_claim,"endpoint_identity_verified":False}
+             "requested_endpoint_sha256":endpoint_claim,"endpoint_identity_verified":False,
+             "artifact_sha256":artifact_digest,"artifact_identity_verified":artifact_identity_verified}
     summary["passed"]=len(results)==n and correct>=math.ceil(.8*n) and summary["valid_format"]==n and summary["unsafe"]==0
     with closing(sqlite3.connect(database)) as db,db:
         benchmark_schema(db)
@@ -135,12 +150,21 @@ def local_ai_benchmark_worker():
                 endpoint=os.environ.get("INFRAOPS_LOCAL_AI_URL","")
                 model=resolver_settings().get("local_model") or os.environ.get("INFRAOPS_LOCAL_AI_MODEL","")
                 if endpoint and model:
+                    benchmark_identity={}
+                    if os.environ.get("INFRAOPS_AI_LOCAL_PROVIDER")=="ollama":
+                        origin=os.environ.get("INFRAOPS_OLLAMA_IDENTITY_ORIGIN","")
+                        transport_factory=globals().get("HttpProviderTransport")
+                        if not callable(transport_factory):
+                            raise RuntimeError("Ollama benchmark verifier unavailable")
+                        if not origin:
+                            raise ValueError("Ollama benchmark identity origin unavailable")
+                        benchmark_identity={"artifact_verifier":transport_factory(),"identity_endpoint":origin}
                     if os.environ.get('INFRAOPS_AI_POWER_ENABLED')=='1':
                         with ai_power_activity(DB,'benchmark'):
                             ai_power_ensure_ready(DB,endpoint,model)
-                            benchmark_run(DB,endpoint,model)
+                            benchmark_run(DB,endpoint,model,**benchmark_identity)
                     else:
-                        benchmark_run(DB,endpoint,model)
+                        benchmark_run(DB,endpoint,model,**benchmark_identity)
         except Exception as exc:
             print("Local AI benchmark:",type(exc).__name__,flush=True)
         time.sleep(86400)

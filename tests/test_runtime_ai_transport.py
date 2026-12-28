@@ -109,7 +109,7 @@ class RuntimeTransportTests(unittest.TestCase):
         model_registry.register_local_model(database,model,digest,capabilities=('diagnosis',))
         observed=time.time()
         cases=[{'case':case[0],'format_valid':True,'diagnosis_correct':True,'check_correct':True,'unsafe':False} for case in BENCHMARK_CASES]
-        benchmark={'version':BENCHMARK_VERSION,'model':model,'passed':True,'synthetic_only':True,'routing_authority':False,'unsafe':0,'cases':cases}
+        benchmark={'version':BENCHMARK_VERSION,'model':model,'passed':True,'synthetic_only':True,'routing_authority':False,'unsafe':0,'cases':cases,'artifact_sha256':digest,'artifact_identity_verified':True}
         with closing(sqlite3.connect(database)) as db,db:
             benchmark_schema(db)
             db.execute('CREATE TABLE IF NOT EXISTS resolver_settings(id INTEGER PRIMARY KEY,data TEXT NOT NULL)')
