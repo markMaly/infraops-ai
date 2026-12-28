@@ -359,6 +359,33 @@ class ModelRegistryTests(unittest.TestCase):
                         (provider_b, deployment_b, self.digest),
                     ]))
 
+    def test_same_model_name_with_different_artifact_fails_closed(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree = ast.parse(generate_release_agent_v238()['agent'])
+        node = [item for item in tree.body
+                if isinstance(item, ast.FunctionDef) and item.name == 'register_local_model'][-1]
+        namespace = dict(vars(model_registry))
+        exec(compile(ast.Module(body=[node], type_ignores=[]), '<generated-collision-check>', 'exec'), namespace)
+        for runtime, register in (('package', model_registry.register_local_model),
+                                  ('generated', namespace['register_local_model'])):
+            with self.subTest(runtime=runtime):
+                model = 'collision-tag-' + runtime
+                digest = 'a' * 64
+                register(self.db, model, digest, capabilities=['diagnosis'])
+                with self.assertRaisesRegex(ValueError, 'Model tag already bound'):
+                    register(self.db, model, 'b' * 64, capabilities=['diagnosis'])
+                with closing(sqlite3.connect(self.db)) as db:
+                    self.assertEqual(db.execute(
+                        'SELECT artifact_sha256,state FROM ai_model_registry WHERE model=?',
+                        (model,),
+                    ).fetchone(), (digest, 'candidate'))
+                    self.assertEqual(db.execute(
+                        'SELECT capability FROM ai_model_capabilities WHERE model=?',
+                        (model,),
+                    ).fetchall(), [('diagnosis',)])
+
     def test_provider_discovery_lifecycle_capability_selection_and_fallback(self):
         class Discovery:
             def discover(self):
