@@ -15,6 +15,8 @@ import sqlite3
 import stat
 import time
 
+from resolver.infrastructure.persistence.private_file_security import windows_private_acl
+
 TABLES=("incidents","incident_aliases","resolver_cases","resolver_journal",
         "resolver_memory","resolver_episodes","resolver_outcomes",
         "jira_delivery","jira_open_cases","resolver_jira_outbox",
@@ -43,7 +45,14 @@ def quote(name):
 
 def identity(path):
     info=path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_uid!=os.geteuid() or info.st_mode&0o077:
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1:
+        raise ValueError("Expected private operator-owned snapshot")
+    if os.name == "nt":
+        if getattr(info,"st_file_attributes",0)&getattr(stat,"FILE_ATTRIBUTE_REPARSE_POINT",0x400):
+            raise ValueError("Expected private operator-owned snapshot")
+        windows_private_acl(path)
+        return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns)
+    if info.st_uid!=os.geteuid() or info.st_mode&0o077:
         raise ValueError("Expected private operator-owned snapshot")
     return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
 
