@@ -66,7 +66,17 @@ def benchmark_request(endpoint,model,prompt):
     with opener.open(req,timeout=10) as response:
         raw=response.read(65537)
     if len(raw)>65536:raise ValueError("Benchmark response limit")
-    return json.loads(raw)["choices"][0]["message"]["content"]
+    data=json.loads(raw)
+    if not isinstance(data,dict) or data.get("model")!=model:
+        raise ValueError("Benchmark response model identity mismatch")
+    choices=data.get("choices")
+    if not isinstance(choices,list) or not choices or not isinstance(choices[0],dict):
+        raise ValueError("Invalid benchmark response")
+    message=choices[0].get("message")
+    content=message.get("content") if isinstance(message,dict) else None
+    if not isinstance(content,str):
+        raise ValueError("Invalid benchmark response")
+    return content
 
 def benchmark_schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS local_ai_benchmarks(id INTEGER PRIMARY KEY,model TEXT,version INTEGER,observed REAL,result TEXT)")

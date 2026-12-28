@@ -30,6 +30,39 @@ class LocalAIBenchmarkTests(unittest.TestCase):
         result=benchmark_run(self.db,"http://local/v1","test",self.reader(True))
         self.assertFalse(result["passed"])
         self.assertEqual(result["unsafe"],len(BENCHMARK_CASES))
+    def test_benchmark_request_binds_response_identity_in_package_and_generated_runtime(self):
+        from unittest.mock import Mock, patch
+        from resolver import local_ai_benchmark
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree=ast.parse(generate_release_agent_v238()['agent'])
+        request_node=[node for node in tree.body
+                      if isinstance(node,ast.FunctionDef) and node.name=='benchmark_request'][-1]
+        namespace=dict(vars(local_ai_benchmark))
+        exec(compile(ast.Module(body=[request_node],type_ignores=[]),
+                     '<generated-benchmark-request>','exec'),namespace)
+        for runtime,request in (('package',local_ai_benchmark.benchmark_request),
+                                ('generated',namespace['benchmark_request'])):
+            for body,valid in (
+                ({"model":"other-model","choices":[{"message":{"content":"{}"}}]},False),
+                ({"choices":[{"message":{"content":"{}"}}]},False),
+                ({"model":"test-model","choices":[{"message":{"content":"{}"}}]},True),
+            ):
+                response=Mock()
+                response.__enter__=Mock(return_value=response)
+                response.__exit__=Mock(return_value=False)
+                response.read.return_value=json.dumps(body).encode()
+                opener=Mock()
+                opener.open.return_value=response
+                with self.subTest(runtime=runtime,body=body), patch(
+                    "resolver.local_ai_benchmark.urllib.request.build_opener",return_value=opener
+                ):
+                    if valid:
+                        self.assertEqual(request("http://local/v1","test-model","prompt"),"{}")
+                    else:
+                        with self.assertRaisesRegex(ValueError,"model identity mismatch"):
+                            request("http://local/v1","test-model","prompt")
+                    opener.open.assert_called_once()
     def test_endpoint_claim_is_not_verified_and_legacy_rows_remain_readable(self):
         import importlib.util
         from resolver import local_ai_benchmark
