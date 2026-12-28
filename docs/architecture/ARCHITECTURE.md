@@ -189,10 +189,18 @@ stored one fails. Its append-only history records provider-scoped model-name
 claims and explicit deployment IDs. Discovery metadata and legacy model-provider
 evidence are claims only: they are preserved for audit and never establish model
 artifact identity or inference authority. Legacy model-wide acceptance is likewise
-not migrated into trusted deployment acceptance. The model catalog is still keyed
-globally by model name: registering the same name with a different artifact is
-rejected without modifying the original record. Deployment-scoped acceptance does
-not yet provide catalog coexistence for same-name, different-artifact models.
+not migrated into trusted deployment acceptance. The legacy model catalog remains
+globally keyed by model name and rejects a different artifact under that name.
+New deployment-scoped catalog and capability records bind model name and artifact
+to provider, provider kind, backend, endpoint, and deployment ID, allowing the same
+name to coexist with different artifacts on distinct observed deployments. These
+records are created only by explicit registration or by a fresh verified promotion;
+legacy catalog rows are copied into a scope only after current benchmark, endpoint,
+provider-observation, and live artifact checks pass. Existing deployment-acceptance
+records are preserved but are not attached to the new catalog by migration; they
+require fresh scoped registration/revalidation before inference eligibility. Scope-
+specific quarantine and retirement are independent, and scoped lifecycle changes do
+not alter another provider's same-name model.
 
 Verified inference acceptance is currently supported only for configured local
 Ollama deployments. Promotion and rollback require separate non-empty stable
@@ -218,8 +226,8 @@ digest, so these checks cannot detect an artifact swapped and restored during on
 request. The response is not cryptographically bound to the accepted artifact;
 deployments that require that guarantee must not treat Ollama name-based dispatch as
 artifact-bound inference. The generated release runtime is flattened from the same
-resolver module and has package/generated regression coverage for migration and
-acceptance.
+resolver module and has package/generated regression coverage for scoped identity,
+lifecycle, migration, and acceptance.
 
 Other local provider kinds and all cloud providers remain fail-closed for registry
 inference. Cloud identity evidence is not assigned a fabricated artifact digest;

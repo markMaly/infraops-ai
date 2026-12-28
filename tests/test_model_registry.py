@@ -359,6 +359,82 @@ class ModelRegistryTests(unittest.TestCase):
                         (provider_b, deployment_b, self.digest),
                     ]))
 
+    def test_revalidation_rejects_an_explicit_different_configured_deployment(self):
+        from types import SimpleNamespace
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree=ast.parse(generate_release_agent_v238()['agent'])
+        node=[item for item in tree.body if isinstance(item,ast.FunctionDef) and item.name=='model_registry_request'][-1]
+        namespace=dict(vars(model_registry))
+        exec(compile(ast.Module(body=[node],type_ignores=[]),'<generated-scoped-revalidation>','exec'),namespace)
+        configured=SimpleNamespace(provider='ollama',provider_id='provider-a',deployment_id='deployment-a',endpoint='https://one.example')
+        body={'action':'revalidate','model':'same-tag','expected_current':'same-tag','identity_reviewed':True,'provider_id':'provider-a','provider_kind':'ollama','endpoint':'https://one.example','deployment_id':'deployment-a'}
+        environment={'INFRAOPS_OLLAMA_IDENTITY_ORIGIN':configured.endpoint,'INFRAOPS_LOCAL_AI_URL':configured.endpoint,'INFRAOPS_AI_LOCAL_PROVIDER':'ollama'}
+        for runtime,request in (('package',model_registry.model_registry_request),('generated',namespace['model_registry_request'])):
+            with self.subTest(runtime=runtime),patch.dict('os.environ',environment,clear=True):
+                if runtime=='package':
+                    config_patch=patch.object(model_registry,'resolve_provider_config',return_value=configured)
+                    select_patch=patch.object(model_registry,'select_local_model',return_value={'status':'selected'})
+                else:
+                    config_patch=patch.dict(namespace,{'resolve_provider_config':Mock(return_value=configured)})
+                    select_patch=patch.dict(namespace,{'select_local_model':Mock(return_value={'status':'selected'})})
+                with config_patch,select_patch:
+                    self.assertEqual(request(':memory:',body)['status'],'selected')
+                    wrong={**body,'provider_id':'provider-b'}
+                    with self.assertRaisesRegex(ValueError,'differs from configured Ollama deployment'):
+                        request(':memory:',wrong)
+
+    def test_same_model_name_has_independent_provider_deployment_artifacts(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree=ast.parse(generate_release_agent_v238()['agent'])
+        names=('model_registry_schema','register_local_model','select_local_model','transition_model')
+        nodes=[[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name==name][-1] for name in names]
+        namespace=dict(vars(model_registry))
+        exec(compile(ast.Module(body=nodes,type_ignores=[]),'<generated-scoped-model-registry>','exec'),namespace)
+        for runtime,register,select,transition in (('package',model_registry.register_local_model,model_registry.select_local_model,model_registry.transition_model),
+                                        ('generated',namespace['register_local_model'],namespace['select_local_model'],namespace['transition_model'])):
+            with self.subTest(runtime=runtime),tempfile.TemporaryDirectory() as folder:
+                database=Path(folder)/'registry.sqlite'
+                with closing(sqlite3.connect(database)) as db,db:
+                    db.execute('CREATE TABLE resolver_settings(id INTEGER PRIMARY KEY,data TEXT)')
+                    db.execute('INSERT INTO resolver_settings VALUES(1,?)',(json.dumps({'local_model':''}),))
+                digest_a,digest_b='a'*64,'b'*64
+                provider_a={'provider':'provider-a','kind':'ollama','backend':'local','endpoint':'https://one.example','deployment_id':'deployment-a','capabilities':['diagnosis'],'metadata':{'models':['same-tag']}}
+                provider_b={'provider':'provider-b','kind':'ollama','backend':'local','endpoint':'https://two.example','deployment_id':'deployment-b','capabilities':['diagnosis'],'metadata':{'models':['same-tag']}}
+                discover_providers(database,Mock(discover=Mock(return_value=[provider_a,provider_b])),now=time.time())
+                register(database,'same-tag',digest_a,capabilities=['diagnosis'],provider_id='provider-a',provider_kind='ollama',endpoint=provider_a['endpoint'],deployment_id='deployment-a')
+                register(database,'same-tag',digest_b,capabilities=['diagnosis'],provider_id='provider-b',provider_kind='ollama',endpoint=provider_b['endpoint'],deployment_id='deployment-b')
+                self.assertEqual(len(model_registry.model_management_snapshot(database)['deployment_models']),2)
+                cases=[{'case':case[0],'format_valid':True,'diagnosis_correct':True,'check_correct':True,'unsafe':False} for case in BENCHMARK_CASES]
+                def save_benchmark(digest):
+                    result={'version':1,'model':'same-tag','passed':True,'synthetic_only':True,'routing_authority':False,'unsafe':0,'cases':cases,'artifact_sha256':digest,'artifact_identity_verified':True,'transport_execution_verified':True}
+                    with closing(sqlite3.connect(database)) as db,db:
+                        benchmark_schema(db)
+                        db.execute('INSERT INTO local_ai_benchmarks(model,version,observed,result) VALUES(?,?,?,?)',('same-tag',1,time.time(),json.dumps(result)))
+                for provider,digest,action,expected_current in ((provider_a,digest_a,'promote',''),(provider_b,digest_b,'revalidate','same-tag')):
+                    save_benchmark(digest)
+                    env={'INFRAOPS_AI_LOCAL_PROVIDER':'ollama','INFRAOPS_LOCAL_AI_URL':provider['endpoint'],'INFRAOPS_OLLAMA_IDENTITY_ORIGIN':provider['endpoint'],'INFRAOPS_AI_LOCAL_PROVIDER_ID':provider['provider'],'INFRAOPS_AI_LOCAL_DEPLOYMENT_ID':provider['deployment_id']}
+                    verifier=Mock()
+                    verifier.verify_artifact_digest.return_value=digest
+                    with patch.dict('os.environ',env,clear=True):
+                        accepted=select(database,'same-tag',digest,expected_current,action=action,provider_id=provider['provider'],provider_kind='ollama',endpoint=provider['endpoint'],deployment_id=provider['deployment_id'],artifact_verifier=verifier)
+                    self.assertTrue(accepted['inference_eligible'])
+                for provider,digest in ((provider_a,digest_a),(provider_b,digest_b)):
+                    identity={'provider_id':provider['provider'],'provider_kind':'ollama','endpoint':provider['endpoint'],'deployment_id':provider['deployment_id']}
+                    self.assertEqual(eligible_model_for_inference(database,'same-tag','diagnosis','local',**identity,observed_artifact_sha256=digest),'same-tag')
+                    self.assertIsNone(eligible_model_for_inference(database,'same-tag','diagnosis','local',**identity,observed_artifact_sha256='c'*64))
+                    self.assertEqual(select_model_for_capability(database,'diagnosis',backend='local',**identity)['model'],'same-tag')
+                identity_a={'provider_id':'provider-a','provider_kind':'ollama','endpoint':provider_a['endpoint'],'deployment_id':'deployment-a'}
+                identity_b={'provider_id':'provider-b','provider_kind':'ollama','endpoint':provider_b['endpoint'],'deployment_id':'deployment-b'}
+                transition(database,'same-tag','quarantined',**identity_a)
+                self.assertIsNone(eligible_model_for_inference(database,'same-tag','diagnosis','local',**identity_a))
+                self.assertEqual(eligible_model_for_inference(database,'same-tag','diagnosis','local',**identity_b),'same-tag')
+                with self.assertRaisesRegex(ValueError,'quarantined_model_immutable'):
+                    transition(database,'same-tag','active',**identity_a)
+
     def test_same_model_name_with_different_artifact_fails_closed(self):
         from resolver import model_registry
         from scripts.release_agent_artifact import generate_release_agent_v238
@@ -728,6 +804,37 @@ class ModelRegistryTests(unittest.TestCase):
                     self.assertEqual(db.execute("SELECT deployment_id FROM ai_provider_registry WHERE provider='legacy'").fetchone(),("",))
                     self.assertEqual(db.execute("SELECT deployment_id FROM ai_provider_observation_history WHERE provider='legacy'").fetchone(),("",))
                     self.assertEqual(db.execute("SELECT count(*) FROM ai_model_deployment_acceptance").fetchone()[0],0)
+
+    def test_deployment_catalog_migration_preserves_prior_acceptance_without_trusting_it(self):
+        from resolver import model_registry
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree=ast.parse(generate_release_agent_v238()['agent'])
+        names=('model_registry_schema','_model_registry_eligible','eligible_model_for_inference')
+        nodes=[[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name==name][-1] for name in names]
+        namespace=dict(vars(model_registry))
+        exec(compile(ast.Module(body=nodes,type_ignores=[]),'<generated-catalog-migration>','exec'),namespace)
+        for runtime,migrate,eligible in (('package',model_registry.model_registry_schema,model_registry.eligible_model_for_inference),
+                                         ('generated',namespace['model_registry_schema'],namespace['eligible_model_for_inference'])):
+            with self.subTest(runtime=runtime),tempfile.TemporaryDirectory() as folder:
+                database=Path(folder)/'previous.sqlite'
+                observed=time.time()
+                acceptance=('legacy-provider','ollama','local','https://legacy.example','legacy-deployment','same-tag',self.digest,'b'*64,observed,'verified_ollama_manifest')
+                with closing(sqlite3.connect(database)) as db,db:
+                    db.execute('CREATE TABLE ai_model_registry(model TEXT PRIMARY KEY,artifact_sha256 TEXT NOT NULL,registered REAL NOT NULL,state TEXT NOT NULL)')
+                    db.execute('INSERT INTO ai_model_registry VALUES(?,?,?,?)',('same-tag',self.digest,observed,'validated'))
+                    db.execute('CREATE TABLE ai_model_capabilities(model TEXT NOT NULL,capability TEXT NOT NULL,priority INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(model,capability))')
+                    db.execute('INSERT INTO ai_model_capabilities VALUES(?,?,?)',('same-tag','diagnosis',0))
+                    db.execute('CREATE TABLE ai_provider_registry(provider TEXT PRIMARY KEY,kind TEXT NOT NULL,backend TEXT NOT NULL,endpoint TEXT NOT NULL,state TEXT NOT NULL,capabilities_json TEXT NOT NULL,observed REAL NOT NULL,metadata_json TEXT NOT NULL,deployment_id TEXT NOT NULL)')
+                    db.execute('INSERT INTO ai_provider_registry VALUES(?,?,?,?,?,?,?,?,?)',(acceptance[0],acceptance[1],acceptance[2],acceptance[3],'active','[]',observed,'{}',acceptance[4]))
+                    db.execute('CREATE TABLE ai_model_deployment_acceptance(provider TEXT NOT NULL,provider_kind TEXT NOT NULL,backend TEXT NOT NULL,endpoint TEXT NOT NULL,deployment_id TEXT NOT NULL,model TEXT NOT NULL,artifact_sha256 TEXT NOT NULL,benchmark_digest TEXT NOT NULL,accepted REAL NOT NULL,source TEXT NOT NULL,PRIMARY KEY(provider,deployment_id,endpoint,model))')
+                    db.execute('INSERT INTO ai_model_deployment_acceptance VALUES(?,?,?,?,?,?,?,?,?,?)',acceptance)
+                with closing(sqlite3.connect(database)) as db,db:
+                    migrate(db)
+                    migrate(db)
+                    self.assertEqual(db.execute('SELECT * FROM ai_model_deployment_acceptance').fetchone(),acceptance)
+                identity={'provider_id':acceptance[0],'provider_kind':acceptance[1],'endpoint':acceptance[3],'deployment_id':acceptance[4]}
+                self.assertIsNone(eligible(database,'same-tag','diagnosis','local',**identity,now=observed+1))
 
     def test_registry_schema_migration_rolls_back_partial_ddl_and_is_repeatable(self):
         from resolver import model_registry

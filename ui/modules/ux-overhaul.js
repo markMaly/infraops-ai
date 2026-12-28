@@ -1273,11 +1273,13 @@ async function adaptiveModelRegistrySettings(parent){
     body.replaceChildren(message);
     message.textContent='Registry evidence loaded.';
     message.className='success';
-    const models=Array.isArray(data?.models)?data.models:[];
+    const globalModels=Array.isArray(data?.models)?data.models:[];
+    const deploymentModels=Array.isArray(data?.deployment_models)?data.deployment_models:[];
+    const models=[...globalModels,...deploymentModels];
     const providers=Array.isArray(data?.providers)?data.providers:[];
     const active=models.filter(model=>['active','validated'].includes(model.state));
     body.append(statusBadge(data?.feature||'JI-12.1','running'));
-    body.append(el('p',`${models.length} registered model(s) · ${providers.length} discovered provider(s) · ${active.length} active/validated model(s)`,'muted'));
+    body.append(el('p',`${models.length} model identity record(s), including ${deploymentModels.length} provider/deployment-scoped · ${providers.length} discovered provider(s) · ${active.length} active/validated model(s)`,'muted'));
     const activeNames=active.map(model=>model.model).join(', ')||'None';
     body.append(el('p',`Current active/validated models: ${activeNames}`,'muted'));
     const refresh=button('Reload registry evidence',draw,'chip');
@@ -1287,17 +1289,40 @@ async function adaptiveModelRegistrySettings(parent){
      providers.forEach(provider=>providerList.append(el('li',`${provider.provider} · ${provider.kind} · ${provider.backend} · ${provider.state}`)));
      body.append(el('h3','Provider discovery evidence'),providerList);
     }else body.append(el('p','No provider discovery evidence is available.','warning'));
+    const localProviders=providers.filter(provider=>provider.backend==='local'&&provider.state==='active'&&provider.deployment_id);
+    if(localProviders.length){
+     const form=el('form');
+     const modelName=el('input');modelName.required=true;modelName.maxLength=128;modelName.pattern='[A-Za-z0-9._:/-]{1,128}';modelName.setAttribute('aria-label','Model name');
+     const artifactDigest=el('input');artifactDigest.required=true;artifactDigest.minLength=64;artifactDigest.maxLength=64;artifactDigest.pattern='[a-f0-9]{64}';artifactDigest.setAttribute('aria-label','Verified artifact SHA-256');
+     const providerChoice=el('select');providerChoice.setAttribute('aria-label','Observed local provider deployment');
+     localProviders.forEach((provider,index)=>{const option=el('option',`${provider.provider} · ${provider.kind} · ${provider.endpoint} · ${provider.deployment_id}`);option.value=String(index);providerChoice.append(option);});
+     const capabilityChoice=el('select');capabilityChoice.multiple=true;capabilityChoice.setAttribute('aria-label','Model capabilities');
+     ['diagnosis','planning','verification','structured_output','tool_use'].forEach(value=>{const option=el('option',value);option.value=value;option.selected=value==='diagnosis';capabilityChoice.append(option);});
+     const field=(name,control)=>{const label=el('label',name);label.append(control);return label;};
+     const submit=button('Register deployment model',()=>{},'primary');submit.type='submit';
+     form.append(field('Model name',modelName),field('Artifact SHA-256',artifactDigest),field('Active observed local deployment',providerChoice),field('Capabilities (select multiple)',capabilityChoice),submit);
+     form.addEventListener('submit',async event=>{
+      event.preventDefault();submit.disabled=true;
+      try{
+       const provider=localProviders[Number(providerChoice.value)];
+       await post({action:'register',model:modelName.value.trim(),artifact_sha256:artifactDigest.value.trim(),capabilities:Array.from(capabilityChoice.selectedOptions,option=>option.value),provider_id:provider.provider,provider_kind:provider.kind,endpoint:provider.endpoint,deployment_id:provider.deployment_id});
+      }finally{submit.disabled=false;}
+     });
+     body.append(el('h3','Register deployment-scoped candidate'),form,el('p','Discovery identifies a provider but does not verify its model or artifact. Registration creates a candidate only; benchmark and live identity checks are required before inference.','muted'));
+    }else body.append(el('p','No active local deployment identity is available for scoped model registration.','warning'));
     if(!models.length){
-     body.append(el('p','No models are registered. Register a digest-bound model through the authenticated operator API before selecting one.','warning'));
-     return;
+     body.append(el('p','No models are registered. Register an artifact-bound model candidate for an active observed local deployment.','warning'));
     }
     const list=el('ul');
     models.slice(0,20).forEach(model=>{
+     const scoped=Boolean(model.provider_id);
+     const identity=scoped?{provider_id:model.provider_id,provider_kind:model.provider_kind,endpoint:model.endpoint,deployment_id:model.deployment_id}:{};
+     const scopeLabel=scoped?`${model.provider_id} · ${model.deployment_id} · ${model.endpoint}`:'legacy/global catalog';
      const row=el('li');
-     row.append(el('span',`${model.model} · ${model.state} · digest ${String(model.artifact_sha256||'').slice(0,12)}`));
+     row.append(el('span',`${model.model} · ${scopeLabel} · ${model.state} · digest ${String(model.artifact_sha256||'').slice(0,12)}`));
      const actions=el('span','', 'row');
-     if(model.state!=='retired')actions.append(button('Set active state',()=>{if(window.confirm(`Set ${model.model} to active? Inference eligibility is checked separately.`))post({action:'lifecycle',model:model.model,state:'active',reason:'operator_enabled'});},'chip'));
-     if(model.state!=='retired')actions.append(button('Disable',()=>{if(window.confirm(`Disable ${model.model}? Inference will fail closed until a replacement is eligible.`))post({action:'lifecycle',model:model.model,state:'quarantined',reason:'operator_disabled'});},'chip'));
+     if(!['retired','quarantined'].includes(model.state))actions.append(button('Set active state',()=>{if(window.confirm(`Set ${model.model} active for ${scopeLabel}? Inference eligibility is checked separately.`))post({action:'lifecycle',model:model.model,state:'active',reason:'operator_enabled',...identity});},'chip'));
+     if(!['retired','quarantined'].includes(model.state))actions.append(button('Disable',()=>{if(window.confirm(`Quarantine ${model.model} for ${scopeLabel}? Inference will fail closed for this deployment.`))post({action:'lifecycle',model:model.model,state:'quarantined',reason:'operator_disabled',...identity});},'chip'));
      if(model.state==='active'||model.state==='validated'){
       actions.append(button('Revalidate deployment',async()=>{
        try{
@@ -1305,10 +1330,10 @@ async function adaptiveModelRegistrySettings(parent){
         const current=config?.settings?.local_model||'';
         if(current!==model.model)throw new Error('Model is not the configured active model');
         if(!window.confirm(`Revalidate ${model.model} against the live Ollama deployment? A fresh benchmark and policy checks are still required.`))return;
-        await post({action:'revalidate',model:model.model,expected_current:current,identity_reviewed:true});
+        await post({action:'revalidate',model:model.model,expected_current:current,identity_reviewed:true,...identity});
        }catch(error){message.textContent=`Model revalidation failed: ${error?.message||'unavailable'}`;message.className='error';}
       },'chip'));
-      actions.append(button('Retire',()=>{if(window.confirm(`Retire ${model.model}? Retired models cannot be reactivated.`))post({action:'lifecycle',model:model.model,state:'retired',reason:'operator_retired'});},'chip'));
+      actions.append(button('Retire',()=>{if(window.confirm(`Retire ${model.model} for ${scopeLabel}? Retired models cannot be reactivated.`))post({action:'lifecycle',model:model.model,state:'retired',reason:'operator_retired',...identity});},'chip'));
      }
      row.append(actions);list.append(row);
     });

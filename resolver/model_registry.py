@@ -38,7 +38,10 @@ def model_registry_schema(db):
         db.execute("CREATE TABLE IF NOT EXISTS ai_model_deployment_acceptance (provider TEXT NOT NULL, provider_kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, deployment_id TEXT NOT NULL, model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL, source TEXT NOT NULL, PRIMARY KEY(provider, deployment_id, endpoint, model))")
         db.execute("CREATE TABLE IF NOT EXISTS ai_model_deployment_acceptance_history (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, provider_kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, deployment_id TEXT NOT NULL, model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, benchmark_digest TEXT NOT NULL, accepted REAL NOT NULL, source TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS ai_model_capabilities (model TEXT NOT NULL, capability TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(model, capability), FOREIGN KEY(model) REFERENCES ai_model_registry(model))")
+        db.execute("CREATE TABLE IF NOT EXISTS ai_model_deployment_catalog (provider TEXT NOT NULL, provider_kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, deployment_id TEXT NOT NULL, model TEXT NOT NULL, artifact_sha256 TEXT NOT NULL, registered REAL NOT NULL, state TEXT NOT NULL, PRIMARY KEY(provider, provider_kind, backend, endpoint, deployment_id, model))")
+        db.execute("CREATE TABLE IF NOT EXISTS ai_model_deployment_capabilities (provider TEXT NOT NULL, provider_kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, deployment_id TEXT NOT NULL, model TEXT NOT NULL, capability TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(provider, provider_kind, backend, endpoint, deployment_id, model, capability))")
         db.execute("CREATE TABLE IF NOT EXISTS ai_model_lifecycle (id INTEGER PRIMARY KEY, model TEXT NOT NULL, previous TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL, observed REAL NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS ai_model_deployment_lifecycle (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, provider_kind TEXT NOT NULL, backend TEXT NOT NULL, endpoint TEXT NOT NULL, deployment_id TEXT NOT NULL, model TEXT NOT NULL, previous TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL, observed REAL NOT NULL)")
     except BaseException:
         db.execute("ROLLBACK TO SAVEPOINT model_registry_schema_migration")
         db.execute("RELEASE SAVEPOINT model_registry_schema_migration")
@@ -48,20 +51,38 @@ def model_registry_schema(db):
 def valid_model_name(model):
     return isinstance(model,str) and bool(re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}",model))
 
-def register_local_model(database,model,digest,*,capabilities=(),priority=0):
+def register_local_model(database,model,digest,*,capabilities=(),priority=0,provider_id=None,provider_kind=None,endpoint=None,deployment_id=None):
     if not valid_model_name(model) or not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):
         raise ValueError("Invalid model identity")
     caps = _validate_capabilities(capabilities)
+    identity=(provider_id,provider_kind,"local",endpoint,deployment_id)
+    scoped=any(value is not None for value in (provider_id,provider_kind,endpoint,deployment_id))
+    if scoped and (not all(identity) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}",provider_id)
+            or not isinstance(provider_kind,str) or not provider_kind
+            or not isinstance(endpoint,str) or not endpoint
+            or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}",deployment_id)):
+        raise ValueError("Complete provider deployment identity required")
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("BEGIN IMMEDIATE")
         model_registry_schema(db)
-        row=db.execute("SELECT artifact_sha256 FROM ai_model_registry WHERE model=?",(model,)).fetchone()
-        if row and row[0]!=digest:
-            raise ValueError("Model tag already bound; register an immutable new model name")
-        db.execute("INSERT OR IGNORE INTO ai_model_registry VALUES (?,?,?,'candidate')",(model,digest,time.time()))
-        for capability in caps:
-            db.execute("INSERT INTO ai_model_capabilities(model,capability,priority) VALUES (?,?,?) ON CONFLICT(model,capability) DO UPDATE SET priority=excluded.priority",(model,capability,int(priority)))
-    return {"model":model,"status":"registered","capabilities":list(caps),"authority":"none"}
+        if scoped:
+            provider=db.execute("SELECT 1 FROM ai_provider_registry WHERE provider=? AND kind=? AND backend='local' AND endpoint=? AND deployment_id=? AND state='active'",(provider_id,provider_kind,endpoint,deployment_id)).fetchone()
+            if provider is None:
+                raise ValueError("Active provider deployment observation required")
+            row=db.execute("SELECT artifact_sha256 FROM ai_model_deployment_catalog WHERE provider=? AND provider_kind=? AND backend='local' AND endpoint=? AND deployment_id=? AND model=?",(provider_id,provider_kind,endpoint,deployment_id,model)).fetchone()
+            if row and row[0]!=digest:
+                raise ValueError("Model tag already bound within provider deployment")
+            db.execute("INSERT OR IGNORE INTO ai_model_deployment_catalog VALUES (?,?,?,?,?,?,?,?,'candidate')",(*identity,model,digest,time.time()))
+            for capability in caps:
+                db.execute("INSERT INTO ai_model_deployment_capabilities(provider,provider_kind,backend,endpoint,deployment_id,model,capability,priority) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(provider,provider_kind,backend,endpoint,deployment_id,model,capability) DO UPDATE SET priority=excluded.priority",(*identity,model,capability,int(priority)))
+        else:
+            row=db.execute("SELECT artifact_sha256 FROM ai_model_registry WHERE model=?",(model,)).fetchone()
+            if row and row[0]!=digest:
+                raise ValueError("Model tag already bound; register an immutable new model name")
+            db.execute("INSERT OR IGNORE INTO ai_model_registry VALUES (?,?,?,'candidate')",(model,digest,time.time()))
+            for capability in caps:
+                db.execute("INSERT INTO ai_model_capabilities(model,capability,priority) VALUES (?,?,?) ON CONFLICT(model,capability) DO UPDATE SET priority=excluded.priority",(model,capability,int(priority)))
+    return {"model":model,"status":"registered","capabilities":list(caps),"provider_id":provider_id if scoped else None,"deployment_id":deployment_id if scoped else None,"authority":"none"}
 
 
 def _validate_capabilities(capabilities):
@@ -117,14 +138,23 @@ def discover_providers(database, discovery: ProviderDiscoveryPort, *, now=None):
     return {"providers": len(normalized), "observed": observed, "authority": "none"}
 
 
-def transition_model(database, model, state, *, reason="operator", now=None):
+def transition_model(database, model, state, *, reason="operator", now=None,provider_id=None,provider_kind=None,endpoint=None,deployment_id=None):
     if not valid_model_name(model) or state not in LIFECYCLE_STATES:
         raise ValueError("invalid_model_lifecycle")
+    identity=(provider_id,provider_kind,endpoint,deployment_id)
+    scoped=any(value is not None for value in identity)
+    if scoped and (not all(identity) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}",provider_id)
+            or not isinstance(provider_kind,str) or not provider_kind or not isinstance(endpoint,str)
+            or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}",deployment_id)):
+        raise ValueError("complete_model_deployment_identity_required")
     observed = time.time() if now is None else float(now)
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("BEGIN IMMEDIATE")
         model_registry_schema(db)
-        row=db.execute("SELECT state FROM ai_model_registry WHERE model=?",(model,)).fetchone()
+        if scoped:
+            row=db.execute("SELECT state FROM ai_model_deployment_catalog WHERE provider=? AND provider_kind=? AND backend='local' AND endpoint=? AND deployment_id=? AND model=?",(provider_id,provider_kind,endpoint,deployment_id,model)).fetchone()
+        else:
+            row=db.execute("SELECT state FROM ai_model_registry WHERE model=?",(model,)).fetchone()
         if not row:
             raise ValueError("model_not_registered")
         previous=row[0]
@@ -132,9 +162,13 @@ def transition_model(database, model, state, *, reason="operator", now=None):
             raise ValueError("retired_model_immutable")
         if previous == "quarantined" and state not in ("quarantined", "retired"):
             raise ValueError("quarantined_model_immutable")
-        db.execute("UPDATE ai_model_registry SET state=? WHERE model=?",(state,model))
-        db.execute("INSERT INTO ai_model_lifecycle(model,previous,state,reason,observed) VALUES (?,?,?,?,?)",(model,previous,state,str(reason),observed))
-    return {"model":model,"previous":previous,"state":state,"observed":observed,"authority":"none"}
+        if scoped:
+            db.execute("UPDATE ai_model_deployment_catalog SET state=? WHERE provider=? AND provider_kind=? AND backend='local' AND endpoint=? AND deployment_id=? AND model=?",(state,provider_id,provider_kind,endpoint,deployment_id,model))
+            db.execute("INSERT INTO ai_model_deployment_lifecycle(provider,provider_kind,backend,endpoint,deployment_id,model,previous,state,reason,observed) VALUES (?,?,'local',?,?,?,?,?,?,?)",(provider_id,provider_kind,endpoint,deployment_id,model,previous,state,str(reason),observed))
+        else:
+            db.execute("UPDATE ai_model_registry SET state=? WHERE model=?",(state,model))
+            db.execute("INSERT INTO ai_model_lifecycle(model,previous,state,reason,observed) VALUES (?,?,?,?,?)",(model,previous,state,str(reason),observed))
+    return {"model":model,"previous":previous,"state":state,"observed":observed,"provider_id":provider_id if scoped else None,"deployment_id":deployment_id if scoped else None,"authority":"none"}
 
 
 def select_model_for_capability(
@@ -156,9 +190,15 @@ def select_model_for_capability(
         raise ValueError("provider_backend_required_for_identity_filter")
     with closing(sqlite3.connect(database)) as db:
         model_registry_schema(db)
-        query = "SELECT r.model,r.artifact_sha256,c.priority FROM ai_model_registry r JOIN ai_model_capabilities c ON c.model=r.model WHERE c.capability=? AND r.state IN ('validated','active')"
-        args = [capability]
-        if backend is not None:
+        scoped_identity=all(value is not None for value in (provider_id,provider_kind,endpoint,deployment_id))
+        if scoped_identity:
+            query = "SELECT model,artifact_sha256,priority FROM (SELECT r.model AS model,r.artifact_sha256 AS artifact_sha256,c.priority AS priority,r.registered AS registered FROM ai_model_deployment_catalog r JOIN ai_model_deployment_capabilities c ON c.provider=r.provider AND c.provider_kind=r.provider_kind AND c.backend=r.backend AND c.endpoint=r.endpoint AND c.deployment_id=r.deployment_id AND c.model=r.model WHERE c.capability=? AND r.state IN ('validated','active') AND r.provider=? AND r.provider_kind=? AND r.backend=? AND r.endpoint=? AND r.deployment_id=? UNION ALL SELECT r.model,r.artifact_sha256,c.priority,r.registered FROM ai_model_registry r JOIN ai_model_capabilities c ON c.model=r.model WHERE c.capability=? AND r.state IN ('validated','active') AND NOT EXISTS (SELECT 1 FROM ai_model_deployment_catalog d WHERE d.provider=? AND d.provider_kind=? AND d.backend=? AND d.endpoint=? AND d.deployment_id=? AND d.model=r.model))"
+            query += " WHERE EXISTS (SELECT 1 FROM ai_provider_registry p WHERE p.provider=? AND p.kind=? AND p.backend=? AND p.endpoint=? AND p.deployment_id=? AND p.state='active')"
+            args = [capability,provider_id,provider_kind,backend,endpoint,deployment_id,capability,provider_id,provider_kind,backend,endpoint,deployment_id,provider_id,provider_kind,backend,endpoint,deployment_id]
+        else:
+            query = "SELECT r.model,r.artifact_sha256,c.priority FROM ai_model_registry r JOIN ai_model_capabilities c ON c.model=r.model WHERE c.capability=? AND r.state IN ('validated','active')"
+            args = [capability]
+        if backend is not None and not scoped_identity:
             query += " AND EXISTS (SELECT 1 FROM ai_provider_registry p WHERE p.backend=? AND p.state='active'"
             args.append(backend)
             if provider_id is not None:
@@ -174,7 +214,8 @@ def select_model_for_capability(
                 query += " AND p.deployment_id=?"
                 args.append(deployment_id)
             query += ")"
-        rows=db.execute(query+" ORDER BY c.priority DESC,r.registered ASC,r.model ASC",args).fetchall()
+        ordering=" ORDER BY priority DESC,registered ASC,model ASC" if scoped_identity else " ORDER BY c.priority DESC,r.registered ASC,r.model ASC"
+        rows=db.execute(query+ordering,args).fetchall()
     for candidate,digest,_priority in rows:
         eligible = (
             eligible_model_for_inference(
@@ -208,8 +249,12 @@ def _model_registry_eligible(
     model_registry_schema(db)
     row = db.execute("""SELECT a.artifact_sha256,a.accepted,p.observed
         FROM ai_model_deployment_acceptance AS a
-        JOIN ai_model_registry AS r ON r.model=a.model AND r.artifact_sha256=a.artifact_sha256
-        JOIN ai_model_capabilities AS c ON c.model=r.model AND c.capability=?
+        JOIN ai_model_deployment_catalog AS r ON r.provider=a.provider AND r.provider_kind=a.provider_kind
+            AND r.backend=a.backend AND r.endpoint=a.endpoint AND r.deployment_id=a.deployment_id
+            AND r.model=a.model AND r.artifact_sha256=a.artifact_sha256
+        JOIN ai_model_deployment_capabilities AS c ON c.provider=r.provider
+            AND c.provider_kind=r.provider_kind AND c.backend=r.backend AND c.endpoint=r.endpoint
+            AND c.deployment_id=r.deployment_id AND c.model=r.model AND c.capability=?
         JOIN ai_provider_registry AS p ON p.provider=a.provider AND p.kind=a.provider_kind
             AND p.backend=a.backend AND p.endpoint=a.endpoint AND p.deployment_id=a.deployment_id
         WHERE a.model=? AND a.provider=? AND a.provider_kind=? AND a.backend=?
@@ -262,13 +307,16 @@ def eligible_replacement_for_inference(
         raise ValueError("invalid_provider_deployment_identity")
     with closing(sqlite3.connect(database)) as db:
         model_registry_schema(db)
-        query = """SELECT r.model FROM ai_model_registry AS r
-            JOIN ai_model_capabilities AS c ON c.model=r.model AND c.capability=?
-            JOIN ai_provider_registry AS p ON p.backend=?
+        query = """SELECT r.model FROM ai_model_deployment_catalog AS r
+            JOIN ai_model_deployment_capabilities AS c ON c.provider=r.provider
+                AND c.provider_kind=r.provider_kind AND c.backend=r.backend AND c.endpoint=r.endpoint
+                AND c.deployment_id=r.deployment_id AND c.model=r.model AND c.capability=?
+            JOIN ai_provider_registry AS p ON p.provider=r.provider AND p.kind=r.provider_kind
+                AND p.backend=r.backend AND p.endpoint=r.endpoint AND p.deployment_id=r.deployment_id
             JOIN ai_model_deployment_acceptance AS a ON a.model=r.model AND a.artifact_sha256=r.artifact_sha256
                 AND a.provider=p.provider AND a.provider_kind=p.kind AND a.backend=p.backend
                 AND a.endpoint=p.endpoint AND a.deployment_id=p.deployment_id
-            WHERE p.state='active' AND r.state IN ('validated','active')"""
+            WHERE p.backend=? AND p.state='active' AND r.state IN ('validated','active')"""
         args = [capability, backend]
         if provider_id is not None:
             query += " AND p.provider=?"
@@ -297,10 +345,12 @@ def model_management_snapshot(database):
     with closing(sqlite3.connect(database)) as db:
         model_registry_schema(db)
         models=db.execute("SELECT model,artifact_sha256,registered,state FROM ai_model_registry ORDER BY registered DESC LIMIT 100").fetchall()
+        deployment_models=db.execute("SELECT provider,provider_kind,backend,endpoint,deployment_id,model,artifact_sha256,registered,state FROM ai_model_deployment_catalog ORDER BY registered DESC LIMIT 100").fetchall()
         providers=db.execute("SELECT provider,kind,backend,endpoint,state,capabilities_json,observed,deployment_id FROM ai_provider_registry ORDER BY provider").fetchall()
         lifecycle=db.execute("SELECT model,previous,state,reason,observed FROM ai_model_lifecycle ORDER BY id DESC LIMIT 100").fetchall()
+        deployment_lifecycle=db.execute("SELECT provider,provider_kind,backend,endpoint,deployment_id,model,previous,state,reason,observed FROM ai_model_deployment_lifecycle ORDER BY id DESC LIMIT 100").fetchall()
         acceptances=db.execute("SELECT provider,provider_kind,backend,endpoint,deployment_id,model,artifact_sha256,benchmark_digest,accepted,source FROM ai_model_deployment_acceptance ORDER BY accepted DESC LIMIT 100").fetchall()
-    return {"models":[dict(zip(("model","artifact_sha256","registered","state"),row)) for row in models],"providers":[{**dict(zip(("provider","kind","backend","endpoint","state","observed","deployment_id"),row[:5]+row[6:])),"capabilities":json.loads(row[5])} for row in providers],"deployment_acceptances":[dict(zip(("provider_id","provider_kind","backend","endpoint","deployment_id","model","artifact_sha256","benchmark_digest","accepted","source"),row)) for row in acceptances],"lifecycle":[dict(zip(("model","previous","state","reason","observed"),row)) for row in lifecycle],"feature":"JI-12.1","authority":"none","production_go":False}
+    return {"models":[dict(zip(("model","artifact_sha256","registered","state"),row)) for row in models],"deployment_models":[dict(zip(("provider_id","provider_kind","backend","endpoint","deployment_id","model","artifact_sha256","registered","state"),row)) for row in deployment_models],"providers":[{**dict(zip(("provider","kind","backend","endpoint","state","observed","deployment_id"),row[:5]+row[6:])),"capabilities":json.loads(row[5])} for row in providers],"deployment_acceptances":[dict(zip(("provider_id","provider_kind","backend","endpoint","deployment_id","model","artifact_sha256","benchmark_digest","accepted","source"),row)) for row in acceptances],"lifecycle":[dict(zip(("model","previous","state","reason","observed"),row)) for row in lifecycle],"deployment_lifecycle":[dict(zip(("provider_id","provider_kind","backend","endpoint","deployment_id","model","previous","state","reason","observed"),row)) for row in deployment_lifecycle],"feature":"JI-12.1","authority":"none","production_go":False}
 
 def model_registry_metrics(database):
     snapshot=model_management_snapshot(database)
@@ -379,7 +429,11 @@ def select_local_model(database,model,observed_digest,expected_current,*,action=
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("BEGIN IMMEDIATE")
         model_registry_schema(db)
-        row=db.execute("SELECT artifact_sha256,registered,state FROM ai_model_registry WHERE model=?",(model,)).fetchone()
+        scoped_row=None
+        if all(deployment_identity):
+            scoped_row=db.execute("SELECT artifact_sha256,registered,state FROM ai_model_deployment_catalog WHERE provider=? AND provider_kind=? AND backend='local' AND endpoint=? AND deployment_id=? AND model=?",(provider_id,provider_kind,endpoint,deployment_id,model)).fetchone()
+        legacy_row=db.execute("SELECT artifact_sha256,registered,state FROM ai_model_registry WHERE model=?",(model,)).fetchone()
+        row=scoped_row or legacy_row
         if not row or row[0]!=observed_digest or row[2] in ("quarantined", "retired"):
             raise ValueError("Model artifact unavailable, quarantined or retired")
         settings=db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
@@ -400,7 +454,14 @@ def select_local_model(database,model,observed_digest,expected_current,*,action=
                 raise ValueError("Model feedback requires review")
         data["local_model"]=model
         db.execute("UPDATE resolver_settings SET data=? WHERE id=1",(json.dumps(data,allow_nan=False),))
-        db.execute("UPDATE ai_model_registry SET state='validated' WHERE model=?",(model,))
+        if all(deployment_identity):
+            if scoped_row is None:
+                db.execute("INSERT INTO ai_model_deployment_catalog VALUES (?,?,?,?,?,?,?,?,'validated')",(provider_id,provider_kind,"local",endpoint,deployment_id,model,row[0],row[1]))
+                db.execute("INSERT INTO ai_model_deployment_capabilities(provider,provider_kind,backend,endpoint,deployment_id,model,capability,priority) SELECT ?,?,'local',?,?,?,capability,priority FROM ai_model_capabilities WHERE model=?",(provider_id,provider_kind,endpoint,deployment_id,model,model))
+            else:
+                db.execute("UPDATE ai_model_deployment_catalog SET state='validated' WHERE provider=? AND provider_kind=? AND backend='local' AND endpoint=? AND deployment_id=? AND model=?",(provider_id,provider_kind,endpoint,deployment_id,model))
+        if legacy_row is not None and legacy_row[0]==row[0]:
+            db.execute("UPDATE ai_model_registry SET state='validated' WHERE model=?",(model,))
         db.execute("""INSERT INTO ai_model_acceptance_history(model,artifact_sha256,benchmark_digest,accepted,source)
             SELECT a.model,a.artifact_sha256,a.benchmark_digest,a.accepted,'legacy_snapshot' FROM ai_model_acceptance a
             WHERE a.model=? AND NOT EXISTS (SELECT 1 FROM ai_model_acceptance_history h
@@ -437,14 +498,14 @@ def model_registry_request(database,body,*,artifact_verifier=None):
         raise ValueError("Invalid model registry request")
     action=body.get("action")
     if action=="register" and set(body).issuperset({"action","model","artifact_sha256"}):
-        allowed={"action","model","artifact_sha256","capabilities","priority"}
+        allowed={"action","model","artifact_sha256","capabilities","priority","provider_id","provider_kind","endpoint","deployment_id"}
         if not set(body).issubset(allowed):
             raise ValueError("Invalid model registry action")
-        return register_local_model(database,body["model"],body["artifact_sha256"],capabilities=body.get("capabilities",()),priority=body.get("priority",0))
+        return register_local_model(database,body["model"],body["artifact_sha256"],capabilities=body.get("capabilities",()),priority=body.get("priority",0),provider_id=body.get("provider_id"),provider_kind=body.get("provider_kind"),endpoint=body.get("endpoint"),deployment_id=body.get("deployment_id"))
     if action=="discover":
         raise ValueError("provider_discovery_requires_server_side_observation")
-    if action=="lifecycle" and set(body).issuperset({"action","model","state"}) and set(body).issubset({"action","model","state","reason"}):
-        return transition_model(database,body["model"],body["state"],reason=body.get("reason","operator"))
+    if action=="lifecycle" and set(body).issuperset({"action","model","state"}) and set(body).issubset({"action","model","state","reason","provider_id","provider_kind","endpoint","deployment_id"}):
+        return transition_model(database,body["model"],body["state"],reason=body.get("reason","operator"),provider_id=body.get("provider_id"),provider_kind=body.get("provider_kind"),endpoint=body.get("endpoint"),deployment_id=body.get("deployment_id"))
     if action=="select" and set(body).issuperset({"action","capability"}) and set(body).issubset({"action","capability","backend","provider_id","provider_kind","endpoint","deployment_id"}):
         filters={key:body.get(key) for key in ("backend","provider_id","provider_kind","endpoint","deployment_id")}
         verify_config=None
@@ -478,13 +539,18 @@ def model_registry_request(database,body,*,artifact_verifier=None):
         return result
     if action=="snapshot" and set(body)=={"action"}:
         return model_management_snapshot(database)
-    if action=="revalidate" and set(body)=={"action","model","expected_current","identity_reviewed"} and body["identity_reviewed"] is True:
+    revalidation_fields={"action","model","expected_current","identity_reviewed"}
+    deployment_fields={"provider_id","provider_kind","endpoint","deployment_id"}
+    if action=="revalidate" and revalidation_fields.issubset(body) and set(body).issubset(revalidation_fields|deployment_fields) and body["identity_reviewed"] is True:
         import os
         origin=os.environ.get("INFRAOPS_OLLAMA_IDENTITY_ORIGIN","")
         endpoint=os.environ.get("INFRAOPS_LOCAL_AI_URL","")
         config=resolve_provider_config("local",kind=os.environ.get("INFRAOPS_AI_LOCAL_PROVIDER"),model=body["model"],endpoint=endpoint)
         if config.provider!="ollama" or not endpoint or origin.rstrip("/")!=config.endpoint.rstrip("/"):
             raise ValueError("Model identity origin must match the configured Ollama endpoint")
+        requested_identity=tuple(body.get(key) for key in ("provider_id","provider_kind","endpoint","deployment_id"))
+        if any(value is not None for value in requested_identity) and requested_identity!=(config.provider_id,config.provider,config.endpoint,config.deployment_id):
+            raise ValueError("Requested model deployment differs from configured Ollama deployment")
         return select_local_model(
             database,body["model"],None,body["expected_current"],action="revalidate",
             provider_id=config.provider_id,provider_kind=config.provider,endpoint=config.endpoint,
