@@ -210,6 +210,25 @@ class RuntimeTransportTests(unittest.TestCase):
         self.env['eligible_model_for_inference'].assert_called_once_with(
             self.env['DB'],'test-model','diagnosis','local',provider_id=None,provider_kind='openai_compat',endpoint='http://localhost:11434/v1',deployment_id=None)
 
+    def test_ollama_rejects_mismatched_transport_response_identity(self):
+        from resolver.domain.contracts.provider_inference import ProviderResponse
+
+        class MismatchedTransport:
+            def verify_artifact_digest(self, _endpoint, _model):
+                return 'a' * 64
+
+            def ollama(self, _config, _prompt):
+                return ProviderResponse('Untrusted mismatched output.', 1, 1, 'other-model', 'request-1')
+
+        self.settings['ai_mode'] = 'local_only'
+        with patch.dict(self.env, {'INFRAOPS_AI_LOCAL_PROVIDER': 'ollama',
+                                   'INFRAOPS_LOCAL_AI_URL': 'https://ai.example',
+                                   'INFRAOPS_OLLAMA_IDENTITY_ORIGIN': 'https://ai.example'}):
+            self.env['HttpProviderTransport'] = MismatchedTransport
+            with self.assertRaisesRegex(RuntimeError, 'Configured AI backends unavailable'):
+                self.ai(self.case, 'analysis', 'private', 'session')
+        self.assertEqual(self.env['eligible_model_for_inference'].call_count, 1)
+
     def test_cloud_revocation_during_reservation_prevents_dispatch(self):
         self.settings['ai_mode']='cloud_only'
         self.env['eligible_model_for_inference'].side_effect=[self.settings['analysis_model'],None]

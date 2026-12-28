@@ -660,6 +660,8 @@ def resolver_ai(case, stage, prompt, session, jira_references=None, *, runtime_p
 		except ProviderTransportError as exc:
 			raise RuntimeError(str(exc)) from exc
 		if provider_kind == 'ollama':
+			if result.model != config.model:
+				raise RuntimeError('Ollama response model identity mismatch')
 			check_model_eligibility('local', local_config, transport)
 		if not result.text.strip():
 			raise ValueError('Empty local model response')
