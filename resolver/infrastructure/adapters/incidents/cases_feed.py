@@ -45,10 +45,17 @@ class ResolverCasesIncidentFeed:
                 select_cols.append("started")
             if "last_received" in cols:
                 select_cols.append("last_received")
+            incident_cols = {r[1] for r in db.execute("PRAGMA table_info(incidents)")}
+            projection = ", ".join(f"c.{col}" for col in select_cols)
+            join = ""
+            if {"id", "event"} <= incident_cols:
+                select_cols.append("event")
+                projection += ", i.event"
+                join = " LEFT JOIN incidents i ON i.id = c.id"
             sql = (
-                f"SELECT {', '.join(select_cols)} FROM resolver_cases "
-                "WHERE grafana='firing' AND phase NOT IN ('resolved') "
-                "ORDER BY id LIMIT 200"
+                f"SELECT {projection} FROM resolver_cases c{join} "
+                "WHERE c.grafana='firing' AND c.phase NOT IN ('resolved') "
+                "ORDER BY c.id LIMIT 200"
             )
             try:
                 raw_rows = db.execute(sql).fetchall()
@@ -59,14 +66,17 @@ class ResolverCasesIncidentFeed:
         for raw in raw_rows:
             row = dict(zip(select_cols, raw))
             detail = {}
-            raw_detail = row.get("detail")
-            if isinstance(raw_detail, str) and raw_detail:
+            # Live cases store status text in detail. Older feeds may embed JSON there.
+            for payload in (row.get("event"), row.get("detail")):
+                if not isinstance(payload, (str, bytes)) or not payload:
+                    continue
                 try:
-                    parsed = json.loads(raw_detail)
-                    if isinstance(parsed, dict):
-                        detail = parsed
-                except json.JSONDecodeError:
-                    detail = {}
+                    parsed = json.loads(payload)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    continue
+                if isinstance(parsed, dict):
+                    detail = parsed
+                    break
             labels = detail.get("labels") if isinstance(detail.get("labels"), dict) else {}
             alertname = (
                 labels.get("alertname")

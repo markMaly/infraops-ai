@@ -37,6 +37,8 @@ _ADVISORY_GET = frozenset({
     "/api/digital-twin/predictive/readiness", "/api/digital-twin/predictive",
 })
 
+_PHASE9_GET = frozenset({"/v1/phase9/smarthome", "/v1/phase9/incidents"})
+
 _NETWORK_PATHS = frozenset(
     (
         "/v1/network/intelligence",
@@ -256,7 +258,11 @@ def _wrap_handler(base_handler: type) -> type:
                 return self._parity_deny()
             if path in _ADVISORY_GET:
                 return self._advisory_read(path)
-            if path in ("/v1/phase9/smarthome", "/v1/phase9/incidents"):
+            if (path in _PHASE9_GET or path in _NETWORK_PATHS) and not self._advisory_admin():
+                if hasattr(self, "respond"):
+                    return self.respond(403, json.dumps({"ok": False, "error": "administrator_required"}))
+                return self.send_error(403)
+            if path in _PHASE9_GET:
                 return self._phase9_read(path)
             if path in _NETWORK_PATHS:
                 body = network_http_payload(path)

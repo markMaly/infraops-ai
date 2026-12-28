@@ -277,8 +277,7 @@ def ensure_execution_schema(database):
 
     Concurrent first enrollment serializes on a per-database thread lock and
     uses BEGIN IMMEDIATE so peers wait for the winner instead of observing a
-    partial ledger. ``database is locked`` is retried; fail only when a partial
-    ledger remains after the winner finishes.
+    partial ledger. Lock retries share a single contention budget.
     """
     path = Path(database)
     if not _trusted_existing_database(path):
@@ -304,23 +303,22 @@ def ensure_execution_schema(database):
                     observed REAL NOT NULL,
                     detail TEXT
                 )"""
-    # Partial-drop detection stays bounded; lock waits use SQLite busy_timeout.
-    deadline = time.monotonic() + 0.25
-    last_missing = None
-    with _schema_enroll_thread_lock(path):
+    budget = _SCHEMA_ENROLL_BUSY_MS / 1000.0
+    lock_deadline = time.monotonic() + budget
+    lock = _schema_enroll_thread_lock(path)
+    if not lock.acquire(timeout=budget):
+        raise sqlite3.OperationalError("database is locked")
+    try:
+        # Partial-drop detection is separate from the longer busy wait for DDL.
+        deadline = time.monotonic() + 0.25
+        last_missing = None
         while True:
+            remaining = lock_deadline - time.monotonic()
+            if remaining <= 0:
+                raise sqlite3.OperationalError("database is locked")
             try:
-                with closing(
-                    sqlite3.connect(path, timeout=_SCHEMA_ENROLL_BUSY_MS / 1000.0)
-                ) as db:
-                    db.execute(f"PRAGMA busy_timeout={_SCHEMA_ENROLL_BUSY_MS}")
-                    try:
-                        db.execute("BEGIN IMMEDIATE")
-                    except sqlite3.OperationalError as exc:
-                        if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
-                            raise
-                        time.sleep(0.01)
-                        continue
+                with closing(sqlite3.connect(path, timeout=remaining)) as db:
+                    db.execute("BEGIN IMMEDIATE")
                     try:
                         names = {
                             row[0]
@@ -353,16 +351,6 @@ def ensure_execution_schema(database):
                                 return path
                             last_missing = still_missing
                             _commit_open_transaction(db)
-                    except sqlite3.OperationalError as exc:
-                        try:
-                            if db.in_transaction:
-                                db.execute("ROLLBACK")
-                        except sqlite3.Error:
-                            pass
-                        if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
-                            raise
-                        time.sleep(0.01)
-                        continue
                     except Exception:
                         try:
                             if db.in_transaction:
@@ -373,13 +361,18 @@ def ensure_execution_schema(database):
             except sqlite3.OperationalError as exc:
                 if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
                     raise
-                time.sleep(0.01)
+                remaining = lock_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                time.sleep(min(0.01, remaining))
                 continue
             if time.monotonic() >= deadline:
                 raise RuntimeError(
                     "missing_safety_ledger:" + ",".join(last_missing or ["unknown"])
                 )
             time.sleep(0.01)
+    finally:
+        lock.release()
 
 
 def _hermetic_mutation_runtime():
