@@ -220,6 +220,10 @@ class RuntimeTransportTests(unittest.TestCase):
             def ollama(self, _config, _prompt):
                 return ProviderResponse('Untrusted mismatched output.', 1, 1, 'other-model', 'request-1')
 
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        generated_agent = generate_release_agent_v238()['agent']
+        self.assertIn(b'if result.model != config.model:', generated_agent)
         self.settings['ai_mode'] = 'local_only'
         with patch.dict(self.env, {'INFRAOPS_AI_LOCAL_PROVIDER': 'ollama',
                                    'INFRAOPS_LOCAL_AI_URL': 'https://ai.example',
