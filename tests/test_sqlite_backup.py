@@ -1,5 +1,6 @@
 import hashlib
 import importlib.util
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -29,7 +30,9 @@ class SQLiteBackupTests(unittest.TestCase):
             db.commit()
             checksum = BACKUP.online_backup(self.source, self.dest)
             self.assertEqual(checksum, hashlib.sha256(self.dest.read_bytes()).hexdigest())
-            self.assertEqual(self.dest.stat().st_mode & 0o777, 0o600)
+            if os.name != "nt":
+                self.assertEqual(self.dest.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(BACKUP.verify_backup(self.dest, checksum), checksum)
             with closing(sqlite3.connect(self.dest)) as copy:
                 self.assertEqual(copy.execute("SELECT id FROM incidents ORDER BY id").fetchall(), [("first",), ("second",)])
                 self.assertEqual(copy.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
@@ -79,9 +82,12 @@ class SQLiteBackupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"standalone"):
             BACKUP.verify_backup(self.dest,expected)
         sidecar.unlink()
-        self.dest.chmod(0o644)
-        with self.assertRaisesRegex(ValueError,"private"):
-            BACKUP.verify_backup(self.dest,expected)
+        if os.name != "nt":
+            self.dest.chmod(0o644)
+            with self.assertRaisesRegex(ValueError,"private"):
+                BACKUP.verify_backup(self.dest,expected)
+        else:
+            self.assertEqual(BACKUP.verify_backup(self.dest, expected), expected)
 
     def test_invalid_timeout_and_checksum_rejected(self):
         for timeout in (True,float("nan"),float("inf"),0,-1,3601):
@@ -112,7 +118,8 @@ class SQLiteBackupTests(unittest.TestCase):
         self.assertEqual(BACKUP.stage_recovery(self.dest,candidate,expected),expected)
         self.assertEqual(candidate.read_bytes(),self.dest.read_bytes())
         self.assertEqual(self.source.read_bytes(),original)
-        self.assertEqual(candidate.stat().st_mode & 0o777,0o600)
+        if os.name != "nt":
+            self.assertEqual(candidate.stat().st_mode & 0o777,0o600)
         self.assertEqual(BACKUP.verify_backup(candidate,expected),expected)
 
     def test_stage_recovery_never_overwrites_live_database_or_sidecars(self):

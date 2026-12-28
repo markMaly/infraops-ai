@@ -58,7 +58,7 @@ def prepare_recovery(source, destination, expected_sha256):
                 db.execute("INSERT OR IGNORE INTO jira_delivery SELECT incident,generation,'uncertain',NULL,? FROM resolver_jira_outbox",(stamp,))
                 db.execute("UPDATE jira_delivery SET state='uncertain',updated=? WHERE state<>'sent'",(stamp,))
         digest=hashlib.sha256()
-        with candidate.open("rb") as stream:
+        with candidate.open("rb+") as stream:
             for chunk in iter(lambda:stream.read(1048576),b""):
                 digest.update(chunk)
             os.fsync(stream.fileno())
