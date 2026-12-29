@@ -324,5 +324,315 @@ class GithubOidcAndCiMatrixTests(unittest.TestCase):
                 collect_ci_matrix._authoritative_runs(rows, "a" * 40)
 
 
+_SHA = "a" * 40
+_REPO = {"id": 1481354243, "full_name": collect_ci_matrix.REPOSITORY}
+
+
+def _workflow_run(stem, run_id, *, attempt=1, number=1, status="completed",
+                  conclusion="success", updated_at="2026-12-28T00:00:00Z"):
+    workflow_id, _ = collect_ci_matrix.WORKFLOWS[stem]
+    return {
+        "id": run_id,
+        "workflow_id": workflow_id,
+        "path": f".github/workflows/{stem}.yml",
+        "head_sha": _SHA,
+        "event": "pull_request",
+        "run_number": number,
+        "run_attempt": attempt,
+        "status": status,
+        "conclusion": conclusion,
+        "updated_at": updated_at,
+        "repository": _REPO,
+        "head_repository": _REPO,
+    }
+
+
+def _job(name, job_id, run_id, attempt, *, conclusion="success", status="completed"):
+    return {
+        "id": job_id,
+        "name": name,
+        "run_id": run_id,
+        "run_attempt": attempt,
+        "head_sha": _SHA,
+        "status": status,
+        "conclusion": conclusion,
+        "check_run_url": f"{collect_ci_matrix.API}/check-runs/{job_id}",
+    }
+
+
+def _check(name, job_id, run_id, *, conclusion="success", status="completed", **overrides):
+    row = {
+        "id": job_id,
+        "name": name,
+        "head_sha": _SHA,
+        "status": status,
+        "conclusion": conclusion,
+        "app": {"slug": "github-actions", "id": 15368},
+        "details_url": (
+            f"https://github.com/{collect_ci_matrix.REPOSITORY}/actions/runs/{run_id}/job/{job_id}"
+        ),
+    }
+    row.update(overrides)
+    return row
+
+
+def _runs_page(runs):
+    return {"total_count": len(runs), "workflow_runs": list(runs)}
+
+
+def _jobs_page(jobs):
+    return {"total_count": len(jobs), "jobs": list(jobs)}
+
+
+def _complete_suite(*, attempt=1, conclusion="success", status="completed",
+                    updated_at="2026-12-28T00:00:00Z", job_status=None, job_conclusion=None):
+    """Stable six-workflow observation with every required check present."""
+    stems = list(collect_ci_matrix.WORKFLOWS)
+    runs = [
+        _workflow_run(stem, 10 + index, attempt=attempt, status=status,
+                      conclusion=conclusion, updated_at=updated_at)
+        for index, stem in enumerate(stems)
+    ]
+    responses = [_runs_page(runs)]
+    job_id = 100
+    observed_status = job_status or status
+    observed_conclusion = job_conclusion if job_conclusion is not None else conclusion
+    for run in runs:
+        _, names = collect_ci_matrix.WORKFLOWS[
+            next(stem for stem in stems if collect_ci_matrix.WORKFLOWS[stem][0] == run["workflow_id"])
+        ]
+        jobs = []
+        checks = []
+        for name in sorted(names):
+            jobs.append(_job(name, job_id, run["id"], run["run_attempt"],
+                             conclusion=observed_conclusion, status=observed_status))
+            checks.append(_check(name, job_id, run["id"],
+                                 conclusion=observed_conclusion, status=observed_status))
+            job_id += 1
+        responses.append(_jobs_page(jobs))
+        responses.extend(checks)
+    responses.append(_runs_page(runs))
+    return responses, runs
+
+
+def _complete_conclusions():
+    names = set(collect_ci_matrix.SECURITY_CHECKS) | set(collect_ci_matrix.UNIQUE_CHECKS)
+    names.update({"prod-equivalent-accept", "extended"})
+    return {name: "success" for name in names}
+
+
+class CiMatrixCollectionRaceTests(unittest.TestCase):
+    def test_running_to_completed_transition_during_collection_retries_fresh(self):
+        import tempfile
+        from unittest.mock import patch
+
+        running, _ = _complete_suite(
+            status="in_progress", conclusion=None, updated_at="2026-12-28T00:00:00Z",
+            job_status="in_progress", job_conclusion=None,
+        )
+        # Opening snapshot is running; closing snapshot is completed.
+        completed, _ = _complete_suite(
+            status="completed", conclusion="success", updated_at="2026-12-28T00:10:00Z",
+        )
+        racing = list(running)
+        racing[-1] = completed[-1]
+        responses = racing + completed
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "matrix.json"
+            with patch.dict("os.environ", {"GITHUB_TOKEN": "fixture"}), patch.object(
+                collect_ci_matrix, "_http_json", side_effect=responses
+            ), patch.object(collect_ci_matrix.time, "sleep"):
+                result = collect_ci_matrix.main([
+                    "--sha", _SHA, "--out", str(output),
+                    "--wait-for-complete", "--timeout-seconds", "30", "--poll-seconds", "5",
+                ])
+            matrix = json.loads(output.read_text())
+        self.assertEqual(result, 0)
+        self.assertTrue(matrix["security_suite"])
+        self.assertTrue(matrix["unique_required_ci"])
+        self.assertTrue(matrix["collected_after_suite"])
+        self.assertEqual(matrix["observed_conclusions"]["tests"], "success")
+
+    def test_replaced_rerun_attempt_discards_prior_success(self):
+        from unittest.mock import patch
+
+        first = _workflow_run("resolver-tests", 7, attempt=1, conclusion="success")
+        rerun = _workflow_run(
+            "resolver-tests", 7, attempt=2, status="completed", conclusion="failure",
+            updated_at="2026-12-28T00:20:00Z",
+        )
+        job_ok = _job("tests", 20, 7, 1, conclusion="success")
+        check_ok = _check("tests", 20, 7, conclusion="success")
+        opening = _runs_page([first])
+        closing = _runs_page([rerun])
+        with patch.object(collect_ci_matrix, "_http_json", side_effect=[
+            opening, _jobs_page([job_ok]), check_ok, closing,
+        ]), self.assertRaises(ValueError) as ctx:
+            collect_ci_matrix.fetch_check_conclusions(_SHA, token="fixture")
+        self.assertEqual(str(ctx.exception), "runs_changed_during_collection")
+
+        job_fail = _job("tests", 21, 7, 2, conclusion="failure")
+        check_fail = _check("tests", 21, 7, conclusion="failure")
+        fresh = _runs_page([rerun])
+        with patch.object(collect_ci_matrix, "_http_json", side_effect=[
+            fresh, _jobs_page([job_fail]), check_fail, fresh,
+        ]) as http:
+            result = collect_ci_matrix.fetch_check_conclusions(_SHA, token="fixture")
+        self.assertEqual(result["tests"], "failure")
+        self.assertIn("/runs/7/attempts/2/jobs?", http.call_args_list[1].args[0])
+        self.assertFalse(
+            collect_ci_matrix.matrix_from_conclusions(result, source_sha=_SHA)["unique_required_ci"]
+        )
+
+    def test_main_rerun_requires_fresh_failed_evidence(self):
+        import tempfile
+        from unittest.mock import patch
+
+        failed = _complete_conclusions()
+        failed["tests"] = "failure"
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "matrix.json"
+            with patch.dict("os.environ", {"GITHUB_TOKEN": "fixture"}), patch.object(
+                collect_ci_matrix, "fetch_check_conclusions",
+                side_effect=[
+                    ValueError("runs_changed_during_collection"),
+                    failed,
+                ],
+            ), patch.object(collect_ci_matrix.time, "sleep"):
+                result = collect_ci_matrix.main([
+                    "--sha", _SHA, "--out", str(output),
+                    "--timeout-seconds", "30", "--poll-seconds", "5",
+                ])
+            matrix = json.loads(output.read_text())
+        self.assertEqual(result, 1)
+        self.assertFalse(matrix["unique_required_ci"])
+        self.assertEqual(matrix["observed_conclusions"]["tests"], "failure")
+        self.assertFalse(matrix.get("ok") is True)
+
+    def test_continuously_changing_snapshots_timeout(self):
+        import tempfile
+        from unittest.mock import patch
+
+        clock = {"now": 1000.0}
+
+        def monotonic():
+            return clock["now"]
+
+        def sleeper(seconds):
+            clock["now"] += max(float(seconds), 1.0)
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "matrix.json"
+            with patch.dict("os.environ", {"GITHUB_TOKEN": "fixture"}), patch.object(
+                collect_ci_matrix, "fetch_check_conclusions",
+                side_effect=ValueError("runs_changed_during_collection"),
+            ), patch.object(collect_ci_matrix.time, "monotonic", side_effect=monotonic), patch.object(
+                collect_ci_matrix.time, "sleep", side_effect=sleeper
+            ):
+                result = collect_ci_matrix.main([
+                    "--sha", _SHA, "--out", str(output),
+                    "--wait-for-complete", "--timeout-seconds", "12", "--poll-seconds", "5",
+                ])
+            matrix = json.loads(output.read_text())
+        self.assertEqual(result, 1)
+        self.assertEqual(matrix["reason"], "wait_timed_out")
+        self.assertTrue(matrix["wait_timed_out"])
+        self.assertFalse(matrix["security_suite"])
+        self.assertFalse(matrix["unique_required_ci"])
+        self.assertEqual(matrix.get("last_observation"), {})
+
+    def test_identity_duplicates_inconsistent_and_missing_stay_fail_closed(self):
+        from unittest.mock import patch
+
+        run = _workflow_run("resolver-tests", 7, attempt=2)
+        page = _runs_page([run])
+        valid_job = _job("tests", 20, 7, 2)
+        valid_check = _check("tests", 20, 7)
+
+        with self.subTest(case="invalid_identity"):
+            bad = _check("tests", 20, 7, head_sha="b" * 40)
+            with patch.object(collect_ci_matrix, "_http_json", side_effect=[
+                page, _jobs_page([valid_job]), bad, page,
+            ]):
+                result = collect_ci_matrix.fetch_check_conclusions(_SHA, token="fixture")
+            self.assertEqual(result["tests"], "untrusted_identity")
+            self.assertFalse(
+                collect_ci_matrix.matrix_from_conclusions(result, source_sha=_SHA)["unique_required_ci"]
+            )
+
+        with self.subTest(case="duplicate_jobs"):
+            jobs = [_job("tests", 20, 7, 2), _job("tests", 21, 7, 2)]
+            checks = [_check("tests", 20, 7), _check("tests", 21, 7)]
+            with patch.object(collect_ci_matrix, "_http_json", side_effect=[
+                page, _jobs_page(jobs), *checks, page,
+            ]):
+                result = collect_ci_matrix.fetch_check_conclusions(_SHA, token="fixture")
+            self.assertEqual(result["tests"], "ambiguous")
+            self.assertFalse(
+                collect_ci_matrix.matrix_from_conclusions(result, source_sha=_SHA)["unique_required_ci"]
+            )
+
+        with self.subTest(case="inconsistent_conclusions"):
+            mismatched = _check("tests", 20, 7, conclusion="failure")
+            with patch.object(collect_ci_matrix, "_http_json", side_effect=[
+                page, _jobs_page([valid_job]), mismatched, page,
+            ]), self.assertRaises(ValueError) as ctx:
+                collect_ci_matrix.fetch_check_conclusions(_SHA, token="fixture")
+            self.assertEqual(str(ctx.exception), "inconsistent_conclusion")
+
+        with self.subTest(case="missing_checks"):
+            with patch.object(collect_ci_matrix, "_http_json", side_effect=[
+                page, _jobs_page([]), page,
+            ]):
+                result = collect_ci_matrix.fetch_check_conclusions(_SHA, token="fixture")
+            self.assertNotIn("tests", result)
+            self.assertFalse(
+                collect_ci_matrix.matrix_from_conclusions(result, source_sha=_SHA)["unique_required_ci"]
+            )
+
+        with self.subTest(case="terminal_identity_not_retried"):
+            import tempfile
+            with tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "matrix.json"
+                with patch.dict("os.environ", {"GITHUB_TOKEN": "fixture"}), patch.object(
+                    collect_ci_matrix, "fetch_check_conclusions",
+                    side_effect=ValueError("invalid_job_binding"),
+                ):
+                    self.assertEqual(collect_ci_matrix.main(
+                        ["--sha", _SHA, "--out", str(output), "--wait-for-complete"]
+                    ), 1)
+                matrix = json.loads(output.read_text())
+                self.assertEqual(matrix["reason"], "invalid_job_binding")
+                self.assertFalse(matrix["unique_required_ci"])
+
+    def test_successful_stable_complete_collection(self):
+        from unittest.mock import patch
+
+        responses, runs = _complete_suite()
+        with patch.object(collect_ci_matrix, "_http_json", side_effect=responses):
+            conclusions = collect_ci_matrix.fetch_check_conclusions(_SHA, token="fixture")
+        matrix = collect_ci_matrix.matrix_from_conclusions(conclusions, source_sha=_SHA)
+        self.assertTrue(matrix["security_suite"])
+        self.assertTrue(matrix["unique_required_ci"])
+        self.assertTrue(matrix["prod_equivalent_accept"])
+        self.assertTrue(matrix["extended"])
+        self.assertEqual(conclusions["tests"], "success")
+        self.assertEqual(len(runs), 6)
+
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "matrix.json"
+            with patch.dict("os.environ", {"GITHUB_TOKEN": "fixture"}), patch.object(
+                collect_ci_matrix, "_http_json", side_effect=list(responses)
+            ):
+                result = collect_ci_matrix.main([
+                    "--sha", _SHA, "--out", str(output), "--wait-for-complete",
+                ])
+            written = json.loads(output.read_text())
+        self.assertEqual(result, 0)
+        self.assertTrue(written["collected_after_suite"])
+        self.assertTrue(written["incomplete_is_not_pass"])
+
+
 if __name__ == "__main__":
     unittest.main()

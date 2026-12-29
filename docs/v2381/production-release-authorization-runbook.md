@@ -6,15 +6,17 @@
 
 **PR:** `#56`
 
-**Current frozen candidate:** `ab35daa31258ce9c3467fb3561f11d2954d57f75`
+**Historical frozen candidate (PR-era, not current HEAD):** `ab35daa31258ce9c3467fb3561f11d2954d57f75`
 
-**Git tree:** `d020f0242d59ef362f051f02d5579f8342e1d49d`
+**Historical Git tree:** `d020f0242d59ef362f051f02d5579f8342e1d49d`
 
-**Status:** NO-GO until independently signed main-push provenance, acceptance and operator authorization are available.
+**Status:** NO-GO until independently signed main-push provenance, acceptance and operator authorization are available. This document does not claim current `main`-push evidence before merge. Independent acceptance remains `HOLD`. `production_go=false`.
 
 This runbook records preparation only. It does not create private keys, trust roots, signatures, approval ledgers or deployments. Never execute a deployment command until the explicitly authorized operator step is reached.
 
-## Frozen engineering identity
+## Historical frozen engineering identity
+
+These values describe an earlier frozen PR candidate. They are historical only. After merge, bind provenance, acceptance, approval and deployment to the resulting `main` commit and its verified image. Do not reuse this table as current release evidence.
 
 | Item | Value |
 |---|---|
@@ -102,12 +104,13 @@ Required order:
 5. Download the exact build archive and evidence from the matching main workflow run.
 6. Countersign provenance with the provenance key.
 7. Independently review and sign acceptance `PASS`.
-8. Complete live-NUC backup, restore rehearsal and non-consuming preflight.
+8. Complete non-authorizing live-NUC readiness, backup and restore rehearsal. These checks do not require the legacy authorization file and do not admit deployment.
 9. Operator signs the 1800-second, one-target approval for the exact NUC, source, tree and image.
-10. Prepare or verify the protected authorization ledger.
-11. Run the actual signed installer, which consumes the ledger exactly once.
-12. Run shadow-only deployment verification.
-13. Treat physical writes and production registries as a separate future authorization.
+10. Prepare or verify the protected authorization ledger, write `expected.json`, and write the short-lived legacy software authorization file.
+11. Run the authorized unified preflight. `scripts/production_preflight.py` and `deploy.py --preflight-only` require the legacy authorization file and signers. This step is not a substitute for ledger consumption.
+12. Run the actual signed installer, which consumes the ledger exactly once.
+13. Run shadow-only deployment verification.
+14. Treat physical writes and production registries as a separate future authorization.
 
 Do not supply an ephemeral key or use `HOLD`/`FAIL` acceptance as production evidence.
 
@@ -258,9 +261,11 @@ A replay or second installer attempt must stop with `authorization_already_consu
 
 No separate `deploy-authorization.json` output is an installer authority. The actual authority is the in-process verification and ledger consumption in `nuc_install.prepare()`.
 
-## NUC preflight and backup before operator approval
+## Non-authorizing NUC readiness and backup before operator approval
 
-Complete backup and non-consuming preflight on the production NUC before issuing the 1800-second operator approval.
+Complete observation-only readiness, backup and restore rehearsal on the production NUC before issuing the 1800-second operator approval.
+
+These steps do **not** admit deployment. Do not run `scripts/production_preflight.py` or `deploy.py --preflight-only` here: both require `/root/infraops-release-authorization.json`, and that file must not exist yet.
 
 Perform these steps only from `/opt/infraops-auto`:
 
@@ -281,18 +286,9 @@ systemctl stop infraops-auto-deploy.service || true
 
 python3 -B /opt/infraops-auto/scripts/nuc_readiness.py preflight
 python3 -B /opt/infraops-auto/scripts/nuc_readiness.py live
-python3 -B /opt/infraops-auto/scripts/deploy.py \
-  --repo /opt/infraops-auto \
-  --config /root/infraops-deploy.json \
-  --ref "$SOURCE" \
-  --authorization /root/infraops-release-authorization.json \
-  --signers /etc/infraops-allowed-signers \
-  --production-config /root/infraops-production.config.json \
-  --discover \
-  --preflight-only
 ```
 
-Stop on any missing service, unknown Emergency Stop, changed hostname, source drift, pending deployment or preflight FAIL.
+Stop on any missing service, unknown Emergency Stop, changed hostname, source drift or readiness FAIL.
 
 Before issuing the operator approval, create an independent backup of `/opt/infraops-ai/data/history.db` and all enrolled SQLite databases. Verify the backup SHA-256 and rehearse restoration into a private directory outside `/opt/infraops-ai` and `/var/lib/infraops-deploy` live paths.
 
@@ -319,30 +315,11 @@ python3 -B /opt/infraops-auto/scripts/restore_rehearsal.py \
 
 Stop on database busy state, checksum mismatch, missing tables, `integrity_check` failure, schema incompatibility, missing incident history or a service-start attempt.
 
-## Deployment
+## Authorized preflight and deployment
 
-After operator approval, backup/rehearsal, preflight and exact expected-image binding pass:
+Write `expected.json` and the short-lived legacy software authorization file only after backup/rehearsal, independent acceptance `PASS` and the 1800-second operator approval. Then run the authorized unified preflight. `production_preflight.py` fails closed with `authorization_missing` when that file is absent. Never skip or weaken this admission gate.
 
-Write the short-lived legacy software authorization file, but only after backup and preflight:
-
-```bash
-python3 -B /opt/infraops-auto/scripts/release_authorization.py write \
-  --path /root/infraops-release-authorization.json \
-  --commit "$SOURCE" \
-  --operator "operator@$(hostname)" \
-  --scope software_install_only
-```
-
-Then execute the actual installer:
-
-```bash
-set -euo pipefail
-export INFRAOPS_ALLOW_PRODUCTION_DEPLOY=1
-export INFRAOPS_REQUIRE_INTERACTIVE_CONFIRM=1
-bash /opt/infraops-auto/deploy/install.sh "$SOURCE"
-```
-
-Before this command, write `/root/infraops-release/expected.json` exactly once with the approved source, tree, image and NUC target:
+Write `/root/infraops-release/expected.json` exactly once with the approved source, tree, image and NUC target:
 
 ```bash
 TARGET="$(hostname)"
@@ -365,7 +342,40 @@ PY
 chmod 600 /root/infraops-release/expected.json
 ```
 
-Expected: software install only, shadow mode, physical writes disabled and the candidate image exact-match.
+Then write the short-lived legacy software authorization file:
+
+```bash
+python3 -B /opt/infraops-auto/scripts/release_authorization.py write \
+  --path /root/infraops-release-authorization.json \
+  --commit "$SOURCE" \
+  --operator "operator@$(hostname)" \
+  --scope software_install_only
+```
+
+Run the authorized unified preflight only after the authorization file, signers and production config exist:
+
+```bash
+python3 -B /opt/infraops-auto/scripts/deploy.py \
+  --repo /opt/infraops-auto \
+  --config /root/infraops-deploy.json \
+  --ref "$SOURCE" \
+  --authorization /root/infraops-release-authorization.json \
+  --signers /etc/infraops-allowed-signers \
+  --production-config /root/infraops-production.config.json \
+  --discover \
+  --preflight-only
+```
+
+Stop unless the unified preflight decision is an admitted software-only result with no errors. Then execute the actual installer:
+
+```bash
+set -euo pipefail
+export INFRAOPS_ALLOW_PRODUCTION_DEPLOY=1
+export INFRAOPS_REQUIRE_INTERACTIVE_CONFIRM=1
+bash /opt/infraops-auto/deploy/install.sh "$SOURCE"
+```
+
+Expected: software install only, shadow mode, physical writes disabled and the candidate image exact-match. The installer still consumes the ledger exactly once in `nuc_install.prepare()`.
 
 ## Rollback
 
@@ -431,7 +441,7 @@ No merge, key enrollment, acceptance signature, deployment authorization or depl
 ## Remaining blockers
 
 - The current trust-root file is empty.
-- The frozen PR evidence is not main-push bound.
+- Current PR evidence is not main-push bound. Historical frozen-candidate identities above are not current `main` evidence.
 - Independent acceptance is currently `HOLD` with an ephemeral CI acceptance key.
 - No real provenance/acceptance/operator keys are enrolled.
 - No protected authorization ledger or signed operator approval exists.

@@ -82,6 +82,10 @@ WORKFLOWS = {
     "staging-acceptance": (445284144, {"staging", "prod-equivalent-accept"}),
 }
 API = f"https://api.github.com/repos/{REPOSITORY}"
+# A workflow status/attempt/updated_at change between the opening and closing
+# snapshots is transient: discard the whole observation and collect again.
+# Identity, provenance and conclusion mismatches stay terminal.
+TRANSIENT_SNAPSHOT_REASONS = frozenset({"runs_changed_during_collection"})
 
 
 def _positive_id(value):
@@ -273,8 +277,18 @@ def main(argv: list[str] | None = None) -> int:
             return fail("wait_timed_out")
         try:
             conclusions = fetch_check_conclusions(args.sha, token=token, repository=args.repository)
-        except (OSError, http.client.HTTPException, ValueError) as exc:
-            return fail(str(exc) if type(exc) is ValueError else type(exc).__name__)
+        except ValueError as exc:
+            reason = str(exc)
+            if reason in TRANSIENT_SNAPSHOT_REASONS:
+                # Never reuse jobs or conclusions from an inconsistent snapshot.
+                matrix = {}
+                if time.monotonic() >= deadline:
+                    return fail("wait_timed_out")
+                time.sleep(min(max(5, args.poll_seconds), max(0, deadline - time.monotonic())))
+                continue
+            return fail(reason)
+        except (OSError, http.client.HTTPException) as exc:
+            return fail(type(exc).__name__)
         matrix = matrix_from_conclusions(conclusions, source_sha=args.sha)
         complete = all(
             matrix.get(k) is True
