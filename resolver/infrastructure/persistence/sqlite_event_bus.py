@@ -67,6 +67,11 @@ from resolver.infrastructure.persistence.event_store import (
     SqliteEventStore,
     _event_identity_matches,
 )
+from resolver.infrastructure.persistence.lease_renewal import (
+    next_renewal_wait_seconds,
+    renewal_interval_seconds,
+    renewal_join_timeout_seconds,
+)
 
 # Re-export for tests / callers (EDA-010 redesign surface).
 __all__ = (
@@ -281,6 +286,8 @@ class SqliteEventBus:
         self._dlq_resolve_pre_write_hook: Callable[[], None] | None = None
         self._dlq_resolve_pre_commit_hook: Callable[[], None] | None = None
         self._metrics = _Metrics()
+        # In-flight delivery renew workers; joined on delivery teardown / shutdown.
+        self._renewal_threads: set[threading.Thread] = set()
         self.ensure_schema()
         # ARCH-006: sync durable policy generation across workers sharing the DB.
         self._policy_generation = self._load_or_init_durable_policy_generation(
@@ -1147,6 +1154,12 @@ class SqliteEventBus:
             exclude_outbox_ids=active,
         )
         with self._lock:
+            # Active handler renewers keep running until that delivery tears down.
+            workers = [
+                thread
+                for thread in self._renewal_threads
+                if thread.is_alive() and str(thread.name).startswith("eda-batch-renew-")
+            ]
             self._metrics.shutdown_stops += 1
             self._trace(
                 "shutdown",
@@ -1154,8 +1167,18 @@ class SqliteEventBus:
                 active_handler_claims=len(active),
                 retained_active=len(active),
             )
+        join_timeout = renewal_join_timeout_seconds(self.lease_seconds)
+        for thread in workers:
+            if thread.is_alive() and thread is not threading.current_thread():
+                thread.join(timeout=join_timeout)
 
-    def renew_lease(self, outbox_id: int, fencing_token: int) -> dict[str, Any]:
+    def renew_lease(
+        self,
+        outbox_id: int,
+        fencing_token: int,
+        *,
+        record_failure: bool = True,
+    ) -> dict[str, Any]:
         """EDA-006/011/026: extend lease only with fresh time after write lock.
 
         Expired leases must not renew (EDA-011). EDA-027: never rewrite consumer
@@ -1235,9 +1258,10 @@ class SqliteEventBus:
                 "lease_expires_at": lease_until,
                 "worker_id": self.worker_id,
             }
-        with self._lock:
-            self._metrics.fenced_rejects += 1
-            self._metrics.lease_renewal_failures += 1
+        if record_failure:
+            with self._lock:
+                self._metrics.fenced_rejects += 1
+                self._metrics.lease_renewal_failures += 1
         return {
             "ok": False,
             "renewed": False,
@@ -1890,6 +1914,169 @@ class SqliteEventBus:
             "reason": "consumer_claim_renew_failed",
         }
 
+    def renew_delivery_leases(
+        self,
+        *,
+        consumer_id: str,
+        event_id: str,
+        consumer_fence: int,
+        outbox_id: int | None = None,
+        outbox_fence: int | None = None,
+    ) -> dict[str, Any]:
+        """Extend consumer-claim and outbox leases in one writer transaction.
+
+        A partial renew must not leave one lease live and the other expired.
+        Expired claims are never revived (EDA-011). Time is sampled after the
+        write lock (EDA-026). Replay without an outbox renews only the claim.
+        """
+        claim_until = 0.0
+        outbox_until = 0.0
+        reason = "consumer_claim_renew_failed"
+        claim_changed = 0
+        outbox_changed = 0
+        require_outbox = outbox_id is not None and outbox_fence is not None
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                now = time.time()
+                claim_until = now + self.lease_seconds
+                outbox_until = claim_until
+                claim_row = db.execute(
+                    """
+                    SELECT worker_id, fencing_token, lease_expires_at, status
+                    FROM bus_consumer_claims
+                    WHERE consumer_id=? AND event_id=?
+                    """,
+                    (consumer_id, event_id),
+                ).fetchone()
+                if not claim_row:
+                    reason = "consumer_claim_renew_failed"
+                else:
+                    wid, ftok, lease_exp, status = claim_row
+                    if status != "processing":
+                        reason = "consumer_claim_renew_failed"
+                    elif wid != self.worker_id or int(ftok or 0) != int(consumer_fence):
+                        reason = "consumer_claim_renew_failed"
+                    elif lease_exp is None or float(lease_exp) <= now:
+                        reason = "consumer_lease_expired"
+                    else:
+                        cur = db.execute(
+                            """
+                            UPDATE bus_consumer_claims
+                            SET lease_expires_at=?
+                            WHERE consumer_id=? AND event_id=?
+                              AND worker_id=? AND fencing_token=?
+                              AND status='processing'
+                              AND lease_expires_at IS NOT NULL
+                              AND lease_expires_at > ?
+                            """,
+                            (
+                                claim_until,
+                                consumer_id,
+                                event_id,
+                                self.worker_id,
+                                int(consumer_fence),
+                                now,
+                            ),
+                        )
+                        claim_changed = int(cur.rowcount or 0)
+                        if not claim_changed:
+                            reason = "consumer_claim_renew_failed"
+                if claim_changed and require_outbox:
+                    out_row = db.execute(
+                        """
+                        SELECT claimed_by, fencing_token, lease_expires_at, status
+                        FROM bus_outbox WHERE outbox_id=?
+                        """,
+                        (int(outbox_id),),
+                    ).fetchone()
+                    if not out_row:
+                        reason = "claim_missing"
+                        claim_changed = 0
+                    else:
+                        claimed_by, current_token, lease_exp, status = out_row
+                        if status != "processing":
+                            reason = "not_processing"
+                            claim_changed = 0
+                        elif claimed_by != self.worker_id or int(current_token or 0) != int(
+                            outbox_fence
+                        ):
+                            reason = "fencing_token_mismatch_or_lost_claim"
+                            claim_changed = 0
+                        elif lease_exp is None or float(lease_exp) <= now:
+                            reason = "lease_expired"
+                            claim_changed = 0
+                        else:
+                            cur = db.execute(
+                                """
+                                UPDATE bus_outbox
+                                SET lease_expires_at=?
+                                WHERE outbox_id=? AND status='processing'
+                                  AND claimed_by=? AND fencing_token=?
+                                  AND lease_expires_at IS NOT NULL
+                                  AND lease_expires_at > ?
+                                """,
+                                (
+                                    outbox_until,
+                                    int(outbox_id),
+                                    self.worker_id,
+                                    int(outbox_fence),
+                                    now,
+                                ),
+                            )
+                            outbox_changed = int(cur.rowcount or 0)
+                            if not outbox_changed:
+                                reason = "lease_race_lost"
+                                claim_changed = 0
+                if claim_changed and (outbox_changed or not require_outbox):
+                    db.execute("COMMIT")
+                    reason = "ok"
+                else:
+                    db.execute("ROLLBACK")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+        if reason == "ok":
+            renew_count = 1 + (1 if require_outbox else 0)
+            with self._lock:
+                self._metrics.lease_renewals += renew_count
+                self._trace(
+                    "delivery_lease_renew",
+                    consumer_id=consumer_id,
+                    event_id=event_id,
+                    outbox_id=outbox_id,
+                    consumer_fence=int(consumer_fence),
+                    outbox_fence=int(outbox_fence) if outbox_fence is not None else None,
+                    lease_expires_at=claim_until,
+                )
+            payload = {
+                "ok": True,
+                "renewed": True,
+                "consumer_id": consumer_id,
+                "event_id": event_id,
+                "fencing_token": int(consumer_fence),
+                "lease_expires_at": claim_until,
+                "worker_id": self.worker_id,
+            }
+            if require_outbox:
+                payload["outbox_id"] = int(outbox_id)
+                payload["outbox_fence"] = int(outbox_fence)
+                payload["outbox_lease_expires_at"] = outbox_until
+            return payload
+        with self._lock:
+            self._metrics.lease_renewal_failures += 1
+            self._metrics.fenced_rejects += 1
+        return {
+            "ok": False,
+            "renewed": False,
+            "consumer_id": consumer_id,
+            "event_id": event_id,
+            "fencing_token": int(consumer_fence),
+            "outbox_id": int(outbox_id) if outbox_id is not None else None,
+            "reason": reason,
+            "worker_id": self.worker_id,
+        }
+
     def _complete_outbox(
         self,
         *,
@@ -2139,57 +2326,36 @@ class SqliteEventBus:
 
         # EDA-010/026: renew immediately after claim+semaphore. Building the
         # execution context must not sit between claim and first renew.
+        # Pair claim+outbox in one transaction so the two leases cannot diverge.
         try:
-            claimed_consumer = self.renew_consumer_claim(
+            claimed_delivery = self.renew_delivery_leases(
                 consumer_id=consumer.consumer_id,
                 event_id=event_id,
-                fencing_token=claim_token,
+                consumer_fence=claim_token,
+                outbox_id=int(outbox_id) if outbox_id is not None else None,
+                outbox_fence=int(outbox_fence) if outbox_fence is not None else None,
             )
         except Exception as exc:  # noqa: BLE001
-            claimed_consumer = {
+            claimed_delivery = {
                 "renewed": False,
                 "reason": f"renew_exception:{type(exc).__name__}:{exc}",
             }
-        if not claimed_consumer.get("renewed"):
+        if not claimed_delivery.get("renewed"):
             self._semaphore.release()
             self._release_consumer_claim(
                 consumer_id=consumer.consumer_id,
                 event_id=event_id,
                 fencing_token=claim_token,
-                reason=str(claimed_consumer.get("reason") or "consumer_claim_renew_failed"),
+                reason=str(claimed_delivery.get("reason") or "consumer_claim_renew_failed"),
             )
             return {
                 "status": "error",
                 "consumer_id": consumer.consumer_id,
                 "event_id": event_id,
-                "error": str(claimed_consumer.get("reason") or "consumer_claim_renew_failed"),
+                "error": str(claimed_delivery.get("reason") or "consumer_claim_renew_failed"),
                 "physical_writes": False,
                 "cancelled": True,
             }
-        if outbox_id is not None and outbox_fence is not None:
-            try:
-                claimed_outbox = self.renew_lease(int(outbox_id), int(outbox_fence))
-            except Exception as exc:  # noqa: BLE001
-                claimed_outbox = {
-                    "renewed": False,
-                    "reason": f"renew_exception:{type(exc).__name__}:{exc}",
-                }
-            if not claimed_outbox.get("renewed"):
-                self._semaphore.release()
-                self._release_consumer_claim(
-                    consumer_id=consumer.consumer_id,
-                    event_id=event_id,
-                    fencing_token=claim_token,
-                    reason=str(claimed_outbox.get("reason") or "outbox_renew_failed"),
-                )
-                return {
-                    "status": "error",
-                    "consumer_id": consumer.consumer_id,
-                    "event_id": event_id,
-                    "error": str(claimed_outbox.get("reason") or "outbox_renew_failed"),
-                    "physical_writes": False,
-                    "cancelled": True,
-                }
 
         # EDA-010/016/017 redesign: fenced ExecutionContext + continuous claim renew
         # (dispatch outbox AND replay consumer claims). Cancel stops effects via fence.
@@ -2268,7 +2434,8 @@ class SqliteEventBus:
         )
         delivery_holder.append(delivery)
         renew_stop = threading.Event()
-        interval = max(0.01, self.lease_seconds / 3.0)
+        renew_ready = threading.Event()
+        last_lease_expires_at = float(claimed_delivery.get("lease_expires_at") or 0.0)
 
         def _signal_cancel(reason: str) -> None:
             delivery.signal_cancel(reason)
@@ -2283,84 +2450,87 @@ class SqliteEventBus:
                     reason=reason,
                 )
 
+        def _renew_once() -> dict[str, Any]:
+            return self.renew_delivery_leases(
+                consumer_id=cid,
+                event_id=event_id,
+                consumer_fence=claim_token,
+                outbox_id=int(outbox_id) if outbox_id is not None else None,
+                outbox_fence=int(outbox_fence) if outbox_fence is not None else None,
+            )
+
         def _renew_loop() -> None:
-            # Renew-then-wait: first periodic renew runs immediately after the
-            # initial pre-handler renew so CI scheduling delay cannot expire a
-            # short lease during the first wait interval (EDA-010).
+            # Renew-then-wait. Probe cooperative cancel without treating a
+            # concurrent durable-lease read as a reason to skip a still-valid
+            # renew: expiry is decided by the writer transaction (EDA-011).
+            nonlocal last_lease_expires_at
+            first_cycle = True
             while not renew_stop.is_set():
                 try:
-                    if delivery.cancelled():
+                    if delivery.cancel_token.is_set():
                         _signal_cancel(delivery.cancel_reason())
                         break
-                    # Always renew consumer claim (EDA-016 replay + dispatch).
-                    # EDA-022: DB exceptions → immediate cancel (no protected commits).
-                    cr = self.renew_consumer_claim(
-                        consumer_id=cid,
-                        event_id=event_id,
-                        fencing_token=claim_token,
-                    )
-                    if not cr.get("renewed"):
+                    if delivery._policy_alive is not None and not delivery._policy_alive():
+                        _signal_cancel("policy_changed_or_stop_active")
+                        break
+                    renewed = _renew_once()
+                    if not renewed.get("renewed"):
                         _signal_cancel(
-                            str(cr.get("reason") or "consumer_claim_renew_failed")
+                            str(renewed.get("reason") or "consumer_claim_renew_failed")
                         )
                         break
-                    if cr.get("lease_expires_at") is not None:
-                        delivery.extend_deadline(float(cr["lease_expires_at"]))
-                    if renew_stop.is_set():
-                        break
-                    if outbox_id is not None and outbox_fence is not None:
-                        orr = self.renew_lease(int(outbox_id), int(outbox_fence))
-                        if not orr.get("renewed"):
-                            _signal_cancel(
-                                str(orr.get("reason") or "outbox_renew_failed")
-                            )
-                            break
-                        if orr.get("lease_expires_at") is not None:
-                            delivery.extend_deadline(float(orr["lease_expires_at"]))
+                    if renewed.get("lease_expires_at") is not None:
+                        last_lease_expires_at = float(renewed["lease_expires_at"])
+                        delivery.extend_deadline(last_lease_expires_at)
+                    if first_cycle:
+                        renew_ready.set()
+                        first_cycle = False
                 except Exception as exc:  # noqa: BLE001 — renew death must cancel
                     _signal_cancel(f"renew_exception:{type(exc).__name__}:{exc}")
                     break
-                if renew_stop.wait(interval):
+                remaining = (
+                    last_lease_expires_at - time.time()
+                    if last_lease_expires_at
+                    else None
+                )
+                wait_s = next_renewal_wait_seconds(
+                    lease_seconds=self.lease_seconds,
+                    remaining_wall_seconds=remaining,
+                )
+                if renew_stop.wait(wait_s):
                     break
+            renew_ready.set()
 
-        # Initial renew before effects.
+        # Initial paired renew before effects.
         try:
-            first_claim = self.renew_consumer_claim(
-                consumer_id=cid,
-                event_id=event_id,
-                fencing_token=claim_token,
-            )
+            first_delivery = _renew_once()
         except Exception as exc:  # noqa: BLE001
-            first_claim = {
+            first_delivery = {
                 "renewed": False,
                 "reason": f"renew_exception:{type(exc).__name__}:{exc}",
             }
-        if not first_claim.get("renewed"):
-            _signal_cancel(str(first_claim.get("reason") or "consumer_claim_renew_failed"))
-        else:
-            if first_claim.get("lease_expires_at") is not None:
-                delivery.extend_deadline(float(first_claim["lease_expires_at"]))
-            if outbox_id is not None and outbox_fence is not None:
-                try:
-                    first_out = self.renew_lease(int(outbox_id), int(outbox_fence))
-                except Exception as exc:  # noqa: BLE001
-                    first_out = {
-                        "renewed": False,
-                        "reason": f"renew_exception:{type(exc).__name__}:{exc}",
-                    }
-                if not first_out.get("renewed"):
-                    _signal_cancel(str(first_out.get("reason") or "outbox_renew_failed"))
-                elif first_out.get("lease_expires_at") is not None:
-                    delivery.extend_deadline(float(first_out["lease_expires_at"]))
+        if not first_delivery.get("renewed"):
+            _signal_cancel(
+                str(first_delivery.get("reason") or "consumer_claim_renew_failed")
+            )
+        elif first_delivery.get("lease_expires_at") is not None:
+            last_lease_expires_at = float(first_delivery["lease_expires_at"])
+            delivery.extend_deadline(last_lease_expires_at)
 
         renew_thread: threading.Thread | None = None
-        if not delivery.cancelled():
+        if not delivery.cancel_token.is_set():
             renew_thread = threading.Thread(
                 target=_renew_loop,
                 name=f"eda-fence-renew-{cid}-{event_id[:8]}",
                 daemon=True,
             )
+            with self._lock:
+                self._renewal_threads.add(renew_thread)
             renew_thread.start()
+            # Handler must not start until the renew worker has completed its
+            # first cycle or the start budget elapsed. Pre-handler renew already
+            # refreshed ownership, so a slow start cannot consume the whole lease.
+            renew_ready.wait(timeout=renewal_interval_seconds(self.lease_seconds) * 2.0)
 
         handler_error: str | None = None
         result: Mapping[str, Any] | None = None
@@ -2374,11 +2544,8 @@ class SqliteEventBus:
             else:
                 delivery.ensure_active()
                 result = consumer.handler(fenced_event)  # type: ignore[arg-type]
-                # After fenced UoW, claim may already be completed — only cancel
-                # signal rejects a stale handler return (EDA-010).
-                if delivery.cancelled():
-                    handler_error = delivery.cancel_reason()
-                    result = None
+                # After fenced UoW, claim may already be completed. Ownership is
+                # re-checked after the renew worker joins (EDA-010).
         except LeaseCancelledError as exc:
             handler_error = str(exc) or "lease_renewal_failed_cancelled"
         except Exception as exc:
@@ -2387,9 +2554,49 @@ class SqliteEventBus:
             renew_stop.set()
             try:
                 if renew_thread is not None and renew_thread.is_alive():
-                    renew_thread.join(timeout=max(0.05, self.lease_seconds / 3.0))
+                    renew_thread.join(
+                        timeout=renewal_join_timeout_seconds(self.lease_seconds)
+                    )
             finally:
+                if renew_thread is not None:
+                    with self._lock:
+                        self._renewal_threads.discard(renew_thread)
                 self._semaphore.release()
+
+        if handler_error is None and not delivery.cancel_token.is_set():
+            claim_still_processing = False
+            with closing(self._connect()) as db:
+                row = db.execute(
+                    """
+                    SELECT status FROM bus_consumer_claims
+                    WHERE consumer_id=? AND event_id=?
+                    """,
+                    (cid, event_id),
+                ).fetchone()
+            claim_still_processing = bool(row) and str(row[0]) == "processing"
+            if claim_still_processing:
+                # Refresh ownership after the handler and after the renew worker
+                # stops so acknowledgement is not racing an in-flight renew.
+                try:
+                    teardown_renew = _renew_once()
+                except Exception as exc:  # noqa: BLE001
+                    teardown_renew = {
+                        "renewed": False,
+                        "reason": f"renew_exception:{type(exc).__name__}:{exc}",
+                    }
+                if teardown_renew.get("renewed"):
+                    if teardown_renew.get("lease_expires_at") is not None:
+                        delivery.extend_deadline(float(teardown_renew["lease_expires_at"]))
+                else:
+                    handler_error = str(
+                        teardown_renew.get("reason") or "lease_renewal_failed_cancelled"
+                    )
+                    delivery.signal_cancel(handler_error)
+            # After fenced UoW, claim may already be completed — only cancel
+            # signal rejects a stale handler return (EDA-010).
+            if handler_error is None and delivery.cancelled():
+                handler_error = delivery.cancel_reason()
+                result = None
 
         if handler_error is not None:
             err = handler_error
@@ -2627,203 +2834,96 @@ class SqliteEventBus:
         with self._lock:
             consumers = list(self._consumers.values())
 
-        for outbox_id, event_id, sequence, aggregate_id, body, attempts, fencing_token in claimed:
-            if self._shutdown.is_set():
-                # EDA-009: requeue idle remaining claims; keep any active handler claims.
-                with self._lock:
-                    active = set(self._active_handler_claims)
-                self.recover_inflight(
-                    only_expired=False,
-                    worker_id=self.worker_id,
-                    exclude_outbox_ids=active,
-                )
-                break
-            agg = str(aggregate_id)
-            token = int(fencing_token)
-            if int(outbox_id) in failed_batch_renew:
-                # Confirmed lease loss / failed batch renew: never dispatch.
-                # Do not renew again here — that would attempt to resurrect.
-                reason = failed_batch_renew[int(outbox_id)]
-                ok = self._complete_outbox(
-                    outbox_id=int(outbox_id),
-                    status="retry",
-                    last_error=reason,
-                    available_at=time.time(),
-                    fencing_token=token,
-                )
-                if ok:
-                    retried += 1
-                    with self._lock:
-                        self._metrics.retries += 1
-                else:
-                    # Requeue failed (lost fence or DB error): recover this row
-                    # only. Sibling claimed rows must keep their own leases.
-                    completion_rejected += 1
-                    sibling_ids = {
-                        int(row[0]) for row in claimed if int(row[0]) != int(outbox_id)
-                    }
-                    with self._lock:
-                        active = set(self._active_handler_claims)
-                    self.recover_inflight(
-                        only_expired=False,
-                        worker_id=self.worker_id,
-                        exclude_outbox_ids=sibling_ids | active,
-                    )
-                results.append(
-                    {
-                        "status": "error",
-                        "outbox_id": outbox_id,
-                        "error": reason,
-                        "dispatched": False,
-                    }
-                )
-                continue
-            if agg in blocked_aggregates:
-                # Preserve per-aggregate order under retry: do not leapfrog.
-                self._complete_outbox(
-                    outbox_id=int(outbox_id),
-                    status="pending",
-                    last_error="aggregate_blocked_by_prior_retry",
-                    available_at=blocked_aggregates[agg],
-                    fencing_token=token,
-                )
-                results.append({"status": "aggregate_blocked", "outbox_id": outbox_id, "aggregate_id": agg})
-                continue
-            event = json.loads(body)
-            clamp_event_authority(event)
-            if sequence and not event.get("sequence"):
-                event["sequence"] = sequence
+        # Later claimed rows must not expire while an earlier handler runs.
+        heartbeat_stop = threading.Event()
+        pending_claimed = {
+            int(row[0]): int(row[6])
+            for row in claimed
+            if int(row[0]) not in failed_batch_renew
+        }
+        heartbeat_failed = failed_batch_renew
 
-            if not consumers:
-                # Do not mark done when no handlers are registered — leave recoverable.
-                self._complete_outbox(
-                    outbox_id=int(outbox_id),
-                    status="pending",
-                    last_error="no_consumers_registered",
-                    available_at=time.time(),
-                    fencing_token=token,
-                )
-                deferred_no_consumer += 1
-                results.append({"status": "no_consumers", "outbox_id": outbox_id})
-                continue
-
-            # Mark claim active before handlers run (EDA-009 retention under shutdown).
-            with self._lock:
-                self._active_handler_claims[int(outbox_id)] = token
-            # EDA-010: refresh the outbox lease immediately after claim. Delivery
-            # setup must not be the first renew — scheduler delay can exceed a
-            # short lease and EDA-011 then correctly refuses the expired renew.
-            claimed_renew = self.renew_lease(int(outbox_id), token)
-            if not claimed_renew.get("renewed"):
-                self._complete_outbox(
-                    outbox_id=int(outbox_id),
-                    status="retry",
-                    last_error=str(claimed_renew.get("reason") or "outbox_claim_renew_failed"),
-                    available_at=time.time(),
-                    fencing_token=token,
-                )
-                retried += 1
-                results.append(
-                    {
-                        "status": "error",
-                        "outbox_id": outbox_id,
-                        "error": str(claimed_renew.get("reason") or "outbox_claim_renew_failed"),
-                    }
-                )
-                with self._lock:
-                    self._active_handler_claims.pop(int(outbox_id), None)
-                continue
-
-            any_unavailable = False
-            any_error = False
-            last_error = None
-            matched = 0
-            try:
-                for consumer in consumers:
-                    outcome = self._deliver_one(
-                        consumer=consumer,
-                        event=event,
-                        outbox_id=int(outbox_id),
-                        replay=False,
-                    )
-                    results.append(outcome)
-                    status = outcome.get("status")
-                    if status == "filtered":
-                        continue
-                    matched += 1
-                    if status == "delivered":
-                        delivered += 1
-                    elif status == "unavailable":
-                        any_unavailable = True
-                        unavailable += 1
-                    elif status == "error":
-                        any_error = True
-                        last_error = outcome.get("error")
-                    elif status == "backpressure":
-                        any_error = True
-                        last_error = "backpressure"
-
-                if matched == 0:
-                    # Typed filters excluded everyone — leave pending for future consumers.
-                    self._complete_outbox(
-                        outbox_id=int(outbox_id),
-                        status="pending",
-                        last_error="no_matching_consumers",
-                        available_at=time.time(),
-                        fencing_token=token,
-                    )
-                    deferred_no_consumer += 1
+        def _heartbeat_claimed_outbox() -> None:
+            wait_s = renewal_interval_seconds(self.lease_seconds)
+            next_renew_at = time.monotonic() + wait_s
+            while not heartbeat_stop.is_set() and not self._shutdown.is_set():
+                remaining_wait = next_renew_at - time.monotonic()
+                if remaining_wait > 0:
+                    # Wake promptly on drain teardown; do not busy-poll.
+                    heartbeat_stop.wait(min(remaining_wait, 0.2))
                     continue
-
-                if any_unavailable:
-                    resume_at = time.time()
-                    blocked_aggregates[agg] = resume_at
-                    self._complete_outbox(
-                        outbox_id=int(outbox_id),
-                        status="pending",
-                        last_error="consumer_unavailable",
-                        available_at=resume_at,
-                        fencing_token=token,
-                    )
-                elif any_error:
-                    nxt_attempts = int(attempts) + 1
-                    if nxt_attempts >= self.max_attempts:
-                        # DLQ head still blocks later sequences until operator intervention;
-                        # mark aggregate blocked briefly so this batch does not leapfrog.
-                        blocked_aggregates[agg] = time.time() + 3600.0
-                        ok = self._complete_outbox(
-                            outbox_id=int(outbox_id),
-                            status="dlq",
-                            attempts=nxt_attempts,
-                            last_error=str(last_error or "max_attempts"),
-                            body=body,
-                            event_id=str(event_id),
-                            to_dlq=True,
-                            fencing_token=token,
+                next_renew_at = time.monotonic() + wait_s
+                with self._lock:
+                    snapshot = list(pending_claimed.items())
+                    active = set(self._active_handler_claims)
+                for claimed_oid, claimed_tok in snapshot:
+                    if claimed_oid in active:
+                        continue
+                    with self._lock:
+                        if claimed_oid not in pending_claimed:
+                            continue
+                    try:
+                        renewed = self.renew_lease(
+                            claimed_oid, claimed_tok, record_failure=False
                         )
-                        if ok:
-                            dlq += 1
-                            with self._lock:
-                                self._metrics.dlq += 1
-                        else:
-                            completion_rejected += 1
-                            results.append(
-                                {
-                                    "status": "completion_rejected",
-                                    "outbox_id": outbox_id,
-                                    "intended": "dlq",
-                                }
+                    except Exception as exc:  # noqa: BLE001
+                        with self._lock:
+                            heartbeat_failed[claimed_oid] = (
+                                f"renew_exception:{type(exc).__name__}:{exc}"
                             )
-                    else:
-                        backoff = self.base_backoff_seconds * (2 ** (nxt_attempts - 1))
-                        resume_at = time.time() + backoff
-                        blocked_aggregates[agg] = resume_at
+                            pending_claimed.pop(claimed_oid, None)
+                            self._metrics.fenced_rejects += 1
+                            self._metrics.lease_renewal_failures += 1
+                        continue
+                    if not renewed.get("renewed"):
+                        reason = str(
+                            renewed.get("reason") or "outbox_claim_renew_failed"
+                        )
+                        with self._lock:
+                            pending_claimed.pop(claimed_oid, None)
+                            # A row that already left processing is no longer a
+                            # heartbeat target; do not treat that as lease loss.
+                            if reason not in {"not_processing"}:
+                                heartbeat_failed[claimed_oid] = reason
+                                self._metrics.fenced_rejects += 1
+                                self._metrics.lease_renewal_failures += 1
+
+        heartbeat_thread: threading.Thread | None = None
+        if pending_claimed:
+            heartbeat_thread = threading.Thread(
+                target=_heartbeat_claimed_outbox,
+                name=f"eda-batch-renew-{self.worker_id}",
+                daemon=True,
+            )
+            with self._lock:
+                self._renewal_threads.add(heartbeat_thread)
+            heartbeat_thread.start()
+
+        try:
+                for outbox_id, event_id, sequence, aggregate_id, body, attempts, fencing_token in claimed:
+                    with self._lock:
+                        pending_claimed.pop(int(outbox_id), None)
+                    if self._shutdown.is_set():
+                        # EDA-009: requeue idle remaining claims; keep any active handler claims.
+                        with self._lock:
+                            active = set(self._active_handler_claims)
+                        self.recover_inflight(
+                            only_expired=False,
+                            worker_id=self.worker_id,
+                            exclude_outbox_ids=active,
+                        )
+                        break
+                    agg = str(aggregate_id)
+                    token = int(fencing_token)
+                    if int(outbox_id) in failed_batch_renew:
+                        # Confirmed lease loss / failed batch renew: never dispatch.
+                        # Do not renew again here — that would attempt to resurrect.
+                        reason = failed_batch_renew[int(outbox_id)]
                         ok = self._complete_outbox(
                             outbox_id=int(outbox_id),
                             status="retry",
-                            attempts=nxt_attempts,
-                            last_error=str(last_error),
-                            available_at=resume_at,
+                            last_error=reason,
+                            available_at=time.time(),
                             fencing_token=token,
                         )
                         if ok:
@@ -2831,35 +2931,220 @@ class SqliteEventBus:
                             with self._lock:
                                 self._metrics.retries += 1
                         else:
+                            # Requeue failed (lost fence or DB error): recover this row
+                            # only. Sibling claimed rows must keep their own leases.
                             completion_rejected += 1
-                            results.append(
-                                {
-                                    "status": "completion_rejected",
-                                    "outbox_id": outbox_id,
-                                    "intended": "retry",
-                                }
+                            sibling_ids = {
+                                int(row[0]) for row in claimed if int(row[0]) != int(outbox_id)
+                            }
+                            with self._lock:
+                                active = set(self._active_handler_claims)
+                            self.recover_inflight(
+                                only_expired=False,
+                                worker_id=self.worker_id,
+                                exclude_outbox_ids=sibling_ids | active,
                             )
-                else:
-                    # EDA-020: never pretend done when fenced complete rejects.
-                    ok = self._complete_outbox(
-                        outbox_id=int(outbox_id),
-                        status="done",
-                        attempts=int(attempts),
-                        fencing_token=token,
-                    )
-                    if not ok:
-                        completion_rejected += 1
                         results.append(
                             {
-                                "status": "completion_rejected",
+                                "status": "error",
                                 "outbox_id": outbox_id,
-                                "intended": "done",
+                                "error": reason,
+                                "dispatched": False,
                             }
                         )
-                        # Leave recoverable — expire→recover path; do not mark done.
-            finally:
+                        continue
+                    if agg in blocked_aggregates:
+                        # Preserve per-aggregate order under retry: do not leapfrog.
+                        self._complete_outbox(
+                            outbox_id=int(outbox_id),
+                            status="pending",
+                            last_error="aggregate_blocked_by_prior_retry",
+                            available_at=blocked_aggregates[agg],
+                            fencing_token=token,
+                        )
+                        results.append({"status": "aggregate_blocked", "outbox_id": outbox_id, "aggregate_id": agg})
+                        continue
+                    event = json.loads(body)
+                    clamp_event_authority(event)
+                    if sequence and not event.get("sequence"):
+                        event["sequence"] = sequence
+
+                    if not consumers:
+                        # Do not mark done when no handlers are registered — leave recoverable.
+                        self._complete_outbox(
+                            outbox_id=int(outbox_id),
+                            status="pending",
+                            last_error="no_consumers_registered",
+                            available_at=time.time(),
+                            fencing_token=token,
+                        )
+                        deferred_no_consumer += 1
+                        results.append({"status": "no_consumers", "outbox_id": outbox_id})
+                        continue
+
+                    # Mark claim active before handlers run (EDA-009 retention under shutdown).
+                    with self._lock:
+                        self._active_handler_claims[int(outbox_id)] = token
+                    # EDA-010: refresh the outbox lease immediately after claim. Delivery
+                    # setup must not be the first renew — scheduler delay can exceed a
+                    # short lease and EDA-011 then correctly refuses the expired renew.
+                    claimed_renew = self.renew_lease(int(outbox_id), token)
+                    if not claimed_renew.get("renewed"):
+                        self._complete_outbox(
+                            outbox_id=int(outbox_id),
+                            status="retry",
+                            last_error=str(claimed_renew.get("reason") or "outbox_claim_renew_failed"),
+                            available_at=time.time(),
+                            fencing_token=token,
+                        )
+                        retried += 1
+                        results.append(
+                            {
+                                "status": "error",
+                                "outbox_id": outbox_id,
+                                "error": str(claimed_renew.get("reason") or "outbox_claim_renew_failed"),
+                            }
+                        )
+                        with self._lock:
+                            self._active_handler_claims.pop(int(outbox_id), None)
+                        continue
+
+                    any_unavailable = False
+                    any_error = False
+                    last_error = None
+                    matched = 0
+                    try:
+                        for consumer in consumers:
+                            outcome = self._deliver_one(
+                                consumer=consumer,
+                                event=event,
+                                outbox_id=int(outbox_id),
+                                replay=False,
+                            )
+                            results.append(outcome)
+                            status = outcome.get("status")
+                            if status == "filtered":
+                                continue
+                            matched += 1
+                            if status == "delivered":
+                                delivered += 1
+                            elif status == "unavailable":
+                                any_unavailable = True
+                                unavailable += 1
+                            elif status == "error":
+                                any_error = True
+                                last_error = outcome.get("error")
+                            elif status == "backpressure":
+                                any_error = True
+                                last_error = "backpressure"
+
+                        if matched == 0:
+                            # Typed filters excluded everyone — leave pending for future consumers.
+                            self._complete_outbox(
+                                outbox_id=int(outbox_id),
+                                status="pending",
+                                last_error="no_matching_consumers",
+                                available_at=time.time(),
+                                fencing_token=token,
+                            )
+                            deferred_no_consumer += 1
+                            continue
+
+                        if any_unavailable:
+                            resume_at = time.time()
+                            blocked_aggregates[agg] = resume_at
+                            self._complete_outbox(
+                                outbox_id=int(outbox_id),
+                                status="pending",
+                                last_error="consumer_unavailable",
+                                available_at=resume_at,
+                                fencing_token=token,
+                            )
+                        elif any_error:
+                            nxt_attempts = int(attempts) + 1
+                            if nxt_attempts >= self.max_attempts:
+                                # DLQ head still blocks later sequences until operator intervention;
+                                # mark aggregate blocked briefly so this batch does not leapfrog.
+                                blocked_aggregates[agg] = time.time() + 3600.0
+                                ok = self._complete_outbox(
+                                    outbox_id=int(outbox_id),
+                                    status="dlq",
+                                    attempts=nxt_attempts,
+                                    last_error=str(last_error or "max_attempts"),
+                                    body=body,
+                                    event_id=str(event_id),
+                                    to_dlq=True,
+                                    fencing_token=token,
+                                )
+                                if ok:
+                                    dlq += 1
+                                    with self._lock:
+                                        self._metrics.dlq += 1
+                                else:
+                                    completion_rejected += 1
+                                    results.append(
+                                        {
+                                            "status": "completion_rejected",
+                                            "outbox_id": outbox_id,
+                                            "intended": "dlq",
+                                        }
+                                    )
+                            else:
+                                backoff = self.base_backoff_seconds * (2 ** (nxt_attempts - 1))
+                                resume_at = time.time() + backoff
+                                blocked_aggregates[agg] = resume_at
+                                ok = self._complete_outbox(
+                                    outbox_id=int(outbox_id),
+                                    status="retry",
+                                    attempts=nxt_attempts,
+                                    last_error=str(last_error),
+                                    available_at=resume_at,
+                                    fencing_token=token,
+                                )
+                                if ok:
+                                    retried += 1
+                                    with self._lock:
+                                        self._metrics.retries += 1
+                                else:
+                                    completion_rejected += 1
+                                    results.append(
+                                        {
+                                            "status": "completion_rejected",
+                                            "outbox_id": outbox_id,
+                                            "intended": "retry",
+                                        }
+                                    )
+                        else:
+                            # EDA-020: never pretend done when fenced complete rejects.
+                            ok = self._complete_outbox(
+                                outbox_id=int(outbox_id),
+                                status="done",
+                                attempts=int(attempts),
+                                fencing_token=token,
+                            )
+                            if not ok:
+                                completion_rejected += 1
+                                results.append(
+                                    {
+                                        "status": "completion_rejected",
+                                        "outbox_id": outbox_id,
+                                        "intended": "done",
+                                    }
+                                )
+                                # Leave recoverable — expire→recover path; do not mark done.
+                    finally:
+                        with self._lock:
+                            self._active_handler_claims.pop(int(outbox_id), None)
+
+        finally:
+            heartbeat_stop.set()
+            if heartbeat_thread is not None and heartbeat_thread.is_alive():
+                heartbeat_thread.join(
+                    timeout=renewal_join_timeout_seconds(self.lease_seconds)
+                )
+            if heartbeat_thread is not None:
                 with self._lock:
-                    self._active_handler_claims.pop(int(outbox_id), None)
+                    self._renewal_threads.discard(heartbeat_thread)
 
         with self._lock:
             self._metrics.drain_batches += 1
