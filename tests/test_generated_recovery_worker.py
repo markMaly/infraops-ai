@@ -204,3 +204,60 @@ class GeneratedRecoveryWorkerTests(unittest.TestCase):
         )
         graph = self.module.dependency_graph_load(self.database, time.time())
         self.assertEqual({node["id"] for node in graph["nodes"] if node["label"] == "nuc"}, {"malachov:nuc", "bernolakovo:nuc"})
+
+    def test_generated_worker_covers_switch_wan_dns_database_and_restore(self):
+        node = lambda ident, kind="HOST": {"id": ident, "node_type": kind, "site": "malachov", "label": ident}
+        self.prepare_graph(
+            [node("ap", "ACCESS_POINT"), node("switch", "SWITCH")],
+            [_edge("ap-switch", "ap", "switch", "REQUIRES_NETWORK")],
+            {"switch"},
+        )
+        held, decision = self.decide("ap-c", "ap")
+        self.assertEqual((held["phase"], decision, list(self.dispatches)), ("escalated", "INVESTIGATE_UPSTREAM", []))
+
+        self.prepare_graph(
+            [node("app", "APPLICATION"), node("starlink", "INTERNET_PROVIDER"), node("lte", "INTERNET_PROVIDER")],
+            [
+                {**_edge("app-star", "app", "starlink"), "group_id": "wan", "group_op": "ANY_OF", "criticality": "redundant"},
+                {**_edge("app-lte", "app", "lte"), "group_id": "wan", "group_op": "ANY_OF", "criticality": "redundant"},
+            ],
+            {"starlink", "lte"},
+        )
+        held, decision = self.decide("wan-e", "app")
+        self.assertEqual((held["phase"], decision, list(self.dispatches)), ("escalated", "INVESTIGATE_UPSTREAM", []))
+
+        self.prepare_graph(
+            [node("app", "APPLICATION"), node("dns1", "DNS_SERVER"), node("dns2", "DNS_SERVER")],
+            [
+                {**_edge("app-dns1", "app", "dns1", "REQUIRES_DNS"), "group_id": "dns", "group_op": "ANY_OF", "criticality": "redundant"},
+                {**_edge("app-dns2", "app", "dns2", "REQUIRES_DNS"), "group_id": "dns", "group_op": "ANY_OF", "criticality": "redundant"},
+            ],
+            {"dns1"},
+        )
+        held, decision = self.decide("dns-f", "app")
+        self.assertEqual(decision, "DIAGNOSE_FIRST", held)
+        self.assertEqual(self.dispatches, [])
+
+        self.prepare_graph(
+            [node("billing", "APPLICATION"), node("database", "DATABASE")],
+            [_edge("billing-db", "billing", "database", "REQUIRES_DATABASE")],
+            {"database"},
+        )
+        held, decision = self.decide("db-g", "billing")
+        self.assertEqual((held["phase"], decision, list(self.dispatches)), ("escalated", "INVESTIGATE_UPSTREAM", []))
+
+        self.prepare_graph(
+            [node("plex", "APPLICATION"), node("qnap", "STORAGE")],
+            [_edge("plex-qnap", "plex", "qnap", "STORED_ON")],
+            set(),
+        )
+        held, decision = self.decide("plex-j", "plex")
+        self.assertEqual(decision, "DIAGNOSE_FIRST", held)
+        self.assertEqual(self.dispatches, [])
+        self.prepare_graph(
+            [node("plex", "APPLICATION"), node("qnap", "STORAGE")],
+            [_edge("plex-qnap", "plex", "qnap", "STORED_ON")],
+            {"qnap"},
+        )
+        held, decision = self.decide("plex-j-relapse", "plex")
+        self.assertEqual((held["phase"], decision, list(self.dispatches)), ("escalated", "INVESTIGATE_UPSTREAM", []))
