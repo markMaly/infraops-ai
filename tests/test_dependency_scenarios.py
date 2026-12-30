@@ -293,7 +293,12 @@ class DependencySpecTests(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         ns = {}
-        exec(module._load("dependency_intelligence"), ns)
+        for name in (
+            "domain/contracts/observation_clock",
+            "domain/dependencies/model",
+            "domain/dependencies/evaluation",
+        ):
+            exec(module._load(name), ns)
         package = dependency_cascade(self.graph, ["crs328"], {}, NOW)
         generated = ns["dependency_cascade"](self.graph, ["crs328"], {}, NOW)
         self.assertEqual(package["states"].get("nuc"), generated["states"].get("nuc"))

@@ -7,7 +7,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 UI = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
-MODULES_JS = (ROOT / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="utf-8")
+MODULES_JS = (
+    (ROOT / "ui" / "modules" / "infrastructure-map.js").read_text(encoding="utf-8")
+    + "\n"
+    + (ROOT / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="utf-8")
+)
 
 
 class CommandCenterV238Tests(unittest.TestCase):

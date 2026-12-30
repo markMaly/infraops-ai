@@ -865,8 +865,23 @@ def _intelligent_infrastructure_modules() -> str:
         "application/use_cases/cascade_protection",
         # JARVIS 3.1: adaptive recovery and dependency intelligence. Flatten-safe;
         # runtime.py resolves these globals at call time. Default mode DISABLED.
-        "adaptive_recovery",
-        "dependency_intelligence",
+        "application/ports/recovery_memory",
+        "application/ports/dependency_graph",
+        "domain/contracts/observation_clock",
+        "domain/recovery/identity",
+        "domain/recovery/decisions",
+        "application/services/recovery_settings",
+        "infrastructure/persistence/recovery_memory",
+        "infrastructure/monitoring/recovery_metrics",
+        "domain/dependencies/model",
+        "domain/dependencies/evaluation",
+        "domain/dependencies/language",
+        "infrastructure/persistence/dependency_graph",
+        "infrastructure/adapters/dependency_observations",
+        "application/use_cases/dependency_analysis",
+        "application/use_cases/adaptive_recovery",
+        "application/use_cases/dependency_conversation",
+        "infrastructure/monitoring/recovery_observations",
     ):
         parts.append(_load(name))
     parts.append(

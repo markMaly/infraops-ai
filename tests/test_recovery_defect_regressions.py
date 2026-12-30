@@ -39,13 +39,11 @@ class AuditRemediationTests(unittest.TestCase):
         os.environ["INFRAOPS_ADAPTIVE_RECOVERY_MODE"] = "ENFORCED"
 
     def test_private_helpers_are_namespaced(self):
-        adaptive = Path("resolver/adaptive_recovery.py").read_text(encoding="utf-8")
-        dependency = Path("resolver/dependency_intelligence.py").read_text(encoding="utf-8")
-        self.assertNotIn("\ndef _now(", adaptive)
-        self.assertNotIn("\ndef _now(", dependency)
-        self.assertNotIn("\ndef failed_attempt_lookup(", adaptive)
-        self.assertNotIn("\ndef failed_attempt_record_on(", adaptive)
-        self.assertNotIn("\nCRITICALITY = ", dependency)
+        sources = "\n".join(path.read_text(encoding="utf-8") for path in Path("resolver").rglob("*.py") if "recovery" in path.as_posix() or "dependenc" in path.as_posix())
+        self.assertNotIn("\ndef _now(", sources)
+        self.assertNotIn("\ndef failed_attempt_lookup(", Path("resolver/infrastructure/persistence/recovery_memory.py").read_text(encoding="utf-8"))
+        self.assertNotIn("\ndef failed_attempt_record_on(", Path("resolver/infrastructure/persistence/recovery_memory.py").read_text(encoding="utf-8"))
+        self.assertNotIn("\nCRITICALITY = ", Path("resolver/domain/dependencies/model.py").read_text(encoding="utf-8"))
         upgrade = Path("upgrades/upgrade-infraops-v238.py").read_text(encoding="utf-8")
         self.assertNotIn('"learning_quality"', upgrade.split("_intelligent_infrastructure_modules", 1)[-1][:2500])
 
@@ -118,9 +116,10 @@ class AuditRemediationTests(unittest.TestCase):
         self.assertEqual(reused["reason"], "sample_reused")
 
     def test_runtime_stability_sample_is_not_placeholder(self):
-        source = Path("resolver/runtime.py").read_text(encoding="utf-8")
-        self.assertNotIn("sample={'status':'unknown'}", source)
-        self.assertIn("resolver_adaptive_stability_sample", source)
+        runtime = Path("resolver/runtime.py").read_text(encoding="utf-8")
+        source = Path("resolver/infrastructure/monitoring/recovery_observations.py").read_text(encoding="utf-8")
+        self.assertNotIn("sample={'status':'unknown'}", runtime)
+        self.assertIn("resolver_adaptive_stability_sample", runtime)
         self.assertIn("service_recovery_observe", source)
 
     def test_dependency_group_satisfaction_matrix(self):
@@ -196,7 +195,7 @@ class AuditRemediationTests(unittest.TestCase):
         self.assertFalse(answer["invented"])
 
     def test_runtime_calls_unified_decision(self):
-        source = Path("resolver/adaptive_recovery.py").read_text(encoding="utf-8")
+        source = Path("resolver/application/use_cases/adaptive_recovery.py").read_text(encoding="utf-8")
         self.assertIn("dependency_unified_decision", source)
         runtime = Path("resolver/runtime.py").read_text(encoding="utf-8")
         self.assertIn("adaptive_apply_runtime_decision", runtime)

@@ -290,6 +290,52 @@ def check_provider_ownership(resolver: Path = RESOLVER) -> list[str]:
     return errors
 
 
+DOC_NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
+CHECKED_DOC_DIRS = ("architecture", "operations", "development", "monitoring")
+
+
+def check_documentation_names(root: Path = ROOT) -> list[str]:
+    """New subject docs use lowercase kebab-case. Historical release records stay baselined."""
+    errors = []
+    docs = root / "docs"
+    for directory in CHECKED_DOC_DIRS:
+        base = docs / directory
+        if not base.is_dir():
+            continue
+        for path in sorted(base.glob("*.md")):
+            if path.name == "README.md":
+                continue
+            if path.name in {"ARCHITECTURE.md", "MODULE_CONSOLIDATION.md", "SQLITE_TOCTOU_AUDIT.md", "RUNTIME_INTEGRATION_MATRIX.md"}:
+                continue
+            if not DOC_NAME.fullmatch(path.name):
+                errors.append(f"prohibited_documentation_name:{path.relative_to(root).as_posix()}")
+    return errors
+
+
+def check_documentation_links(root: Path = ROOT) -> list[str]:
+    errors = []
+    docs = root / "docs"
+    link = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+    for path in [docs / "README.md", *(docs / name for name in CHECKED_DOC_DIRS)]:
+        files = [path] if path.is_file() else sorted(path.glob("*.md")) if path.is_dir() else []
+        for doc in files:
+            text = doc.read_text(encoding="utf-8", errors="ignore")
+            for target in link.findall(text):
+                if target.startswith(("http://", "https://", "#")):
+                    continue
+                resolved = (doc.parent / target.split("#", 1)[0]).resolve()
+                if not resolved.exists():
+                    errors.append(f"broken_documentation_link:{doc.relative_to(root).as_posix()}:{target}")
+    agents = root / "AGENTS.md"
+    if agents.is_file():
+        for target in link.findall(agents.read_text(encoding="utf-8")):
+            if target.startswith(("http://", "https://", "#")):
+                continue
+            if not (root / target).exists():
+                errors.append(f"broken_documentation_link:AGENTS.md:{target}")
+    return errors
+
+
 def main() -> int:
     errors: list[str] = []
     errors.extend(check_dependency_graph())
@@ -300,6 +346,8 @@ def main() -> int:
     errors.extend(check_operational_module_names())
     errors.extend(check_test_module_names())
     errors.extend(check_provider_ownership())
+    errors.extend(check_documentation_names())
+    errors.extend(check_documentation_links())
     # de-dupe preserve order
     seen = set()
     uniq = []
