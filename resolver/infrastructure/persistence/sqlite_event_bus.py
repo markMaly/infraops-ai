@@ -2563,38 +2563,45 @@ class SqliteEventBus:
                         self._renewal_threads.discard(renew_thread)
                 self._semaphore.release()
 
-        if handler_error is None and not delivery.cancel_token.is_set():
-            claim_still_processing = False
-            with closing(self._connect()) as db:
-                row = db.execute(
-                    """
-                    SELECT status FROM bus_consumer_claims
-                    WHERE consumer_id=? AND event_id=?
-                    """,
-                    (cid, event_id),
-                ).fetchone()
-            claim_still_processing = bool(row) and str(row[0]) == "processing"
-            if claim_still_processing:
-                # Refresh ownership after the handler and after the renew worker
-                # stops so acknowledgement is not racing an in-flight renew.
-                try:
-                    teardown_renew = _renew_once()
-                except Exception as exc:  # noqa: BLE001
-                    teardown_renew = {
-                        "renewed": False,
-                        "reason": f"renew_exception:{type(exc).__name__}:{exc}",
-                    }
-                if teardown_renew.get("renewed"):
-                    if teardown_renew.get("lease_expires_at") is not None:
-                        delivery.extend_deadline(float(teardown_renew["lease_expires_at"]))
-                else:
-                    handler_error = str(
-                        teardown_renew.get("reason") or "lease_renewal_failed_cancelled"
-                    )
-                    delivery.signal_cancel(handler_error)
+        if handler_error is None:
+            # Teardown renewal is skipped once cancellation is already signalled,
+            # but a cancelled delivery must still be rejected before ack even if
+            # the original lease has not yet expired.
+            if not delivery.cancel_token.is_set():
+                claim_still_processing = False
+                with closing(self._connect()) as db:
+                    row = db.execute(
+                        """
+                        SELECT status FROM bus_consumer_claims
+                        WHERE consumer_id=? AND event_id=?
+                        """,
+                        (cid, event_id),
+                    ).fetchone()
+                claim_still_processing = bool(row) and str(row[0]) == "processing"
+                if claim_still_processing:
+                    # Refresh ownership after the handler and after the renew worker
+                    # stops so acknowledgement is not racing an in-flight renew.
+                    try:
+                        teardown_renew = _renew_once()
+                    except Exception as exc:  # noqa: BLE001
+                        teardown_renew = {
+                            "renewed": False,
+                            "reason": f"renew_exception:{type(exc).__name__}:{exc}",
+                        }
+                    if teardown_renew.get("renewed"):
+                        if teardown_renew.get("lease_expires_at") is not None:
+                            delivery.extend_deadline(float(teardown_renew["lease_expires_at"]))
+                    else:
+                        handler_error = str(
+                            teardown_renew.get("reason") or "lease_renewal_failed_cancelled"
+                        )
+                        delivery.signal_cancel(handler_error)
             # After fenced UoW, claim may already be completed — only cancel
-            # signal rejects a stale handler return (EDA-010).
-            if handler_error is None and delivery.cancelled():
+            # signal rejects a stale handler return (EDA-010). Check this even
+            # when the renew worker already set the cancellation token.
+            if handler_error is None and (
+                delivery.cancel_token.is_set() or delivery.cancelled()
+            ):
                 handler_error = delivery.cancel_reason()
                 result = None
 

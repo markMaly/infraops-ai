@@ -249,6 +249,51 @@ class LeaseRenewalFailureSemanticsTests(unittest.TestCase):
             receipts = db.execute("SELECT count(*) FROM bus_receipts").fetchone()[0]
         self.assertEqual(receipts, 0)
 
+    def test_cancelled_delivery_is_not_acked_while_lease_still_live(self):
+        # Renewal can fail while the original lease is still valid. A handler
+        # that returns success after observing cancellation must not persist a
+        # receipt or mark the outbox done.
+        bus = _bus(self.db, lease_seconds=0.6)
+        started = threading.Event()
+        observed = {"cancelled": False}
+
+        def handler(event):
+            started.set()
+            delivery = event["__delivery__"]
+            deadline = time.monotonic() + 0.45
+            while time.monotonic() < deadline:
+                if delivery.cancel_token.is_set():
+                    observed["cancelled"] = True
+                    break
+                time.sleep(0.01)
+            return {"ok": True, "persisted": True}
+
+        bus.register_consumer(
+            consumer_id="cancel-live",
+            handler=handler,
+            idempotency_key="reg-cancel-live",
+        )
+        _publish(bus, "cancel-live-1", "cancel-live")
+        original = bus.renew_delivery_leases
+        calls = {"n": 0}
+
+        def boom(**kwargs):
+            calls["n"] += 1
+            if started.is_set() and calls["n"] >= 3:
+                raise sqlite3.OperationalError("database is locked")
+            return original(**kwargs)
+
+        bus.renew_delivery_leases = boom  # type: ignore[method-assign]
+        drained = bus.drain_outbox()
+        self.assertTrue(observed["cancelled"], drained)
+        self.assertEqual(drained["delivered"], 0, drained)
+        self.assertGreaterEqual(drained["retried"], 1, drained)
+        with closing(sqlite3.connect(self.db)) as db:
+            receipts = db.execute("SELECT count(*) FROM bus_receipts").fetchone()[0]
+            outbox = db.execute("SELECT status FROM bus_outbox").fetchone()[0]
+        self.assertEqual(receipts, 0)
+        self.assertNotEqual(outbox, "done")
+
     def test_sqlite_contention_during_renewal_fails_closed_without_silent_ack(self):
         blocker_ready = threading.Event()
 
