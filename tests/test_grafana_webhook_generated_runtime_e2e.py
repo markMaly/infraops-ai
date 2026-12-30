@@ -28,6 +28,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import threading
@@ -848,22 +849,11 @@ raise SystemExit(1)
                 case_id = case[0]
         return case, case_id
 
-    def _timeline(self, db, ident, t0, timeout=90.0, fingerprint=None, terminals=None):
-        """Collect phase timeline + latency marks until a safe terminal or timeout.
-
-        Default terminals: resolved / escalated. Fail-path callers may also treat
-        awaiting_approval as a safe non-rollback terminal.
-        """
-        terminals = frozenset(terminals or ("resolved", "escalated"))
-        marks = {"t0": t0}
-        phases = []
-        deadline = time.time() + timeout
-        last = None
-        case = None
-        claim = None
-        journal_outcome = None
-        while time.time() < deadline:
-            with sqlite3.connect(db) as conn:
+    def _timeline_snapshot(self, db, ident, fingerprint):
+        # Read all three rows from one snapshot. Release the read lock before polling again.
+        with closing(sqlite3.connect(db, timeout=0)) as conn:
+            with conn:
+                conn.execute("BEGIN")
                 case, _case_id = self._resolve_case_row(
                     conn, ident=ident, fingerprint=fingerprint
                 )
@@ -890,6 +880,36 @@ raise SystemExit(1)
                             journal_outcome = json.loads(j[0])
                         except Exception:
                             journal_outcome = {"raw": j[0][:200]}
+        return case, claim, journal_outcome
+
+    def _timeline(self, db, ident, t0, timeout=90.0, fingerprint=None, terminals=None):
+        """Collect phase timeline + latency marks until a safe terminal or timeout.
+
+        Default terminals: resolved / escalated. Fail-path callers may also treat
+        awaiting_approval as a safe non-rollback terminal.
+        """
+        terminals = frozenset(terminals or ("resolved", "escalated"))
+        marks = {"t0": t0}
+        phases = []
+        deadline = time.monotonic() + timeout
+        last = None
+        case = None
+        claim = None
+        journal_outcome = None
+        last_lock = None
+        while time.monotonic() < deadline:
+            try:
+                case, claim, journal_outcome = self._timeline_snapshot(db, ident, fingerprint)
+            except sqlite3.OperationalError as exc:
+                # A writer can briefly exclude readers. Retry only SQLite lock errors,
+                # never the webhook, recovery operation, or an incomplete snapshot.
+                code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+                if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise
+                last_lock = exc
+                time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+                continue
+            last_lock = None
             if case and case[0] != last:
                 now = time.perf_counter()
                 phases.append({"phase": case[0], "detail": (case[1] or "")[:180], "t_ms": round((now - t0) * 1000, 2)})
@@ -909,7 +929,9 @@ raise SystemExit(1)
                 if case[0] in terminals:
                     marks["terminal"] = now
                     break
-            time.sleep(0.15)
+            time.sleep(min(0.15, max(0.0, deadline - time.monotonic())))
+        if last_lock is not None:
+            raise last_lock
         lat = {}
         if "diagnosis" in marks:
             lat["webhook_to_diagnosis_ms"] = round((marks["diagnosis"] - t0) * 1000, 2)
@@ -1497,6 +1519,39 @@ raise SystemExit(1)
             recon_mutations=0,
             recover_mutations=1,
         )
+
+
+class TimelinePollingTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = Path(tmp.name) / "timeline.db"
+        self.writer = sqlite3.connect(self.db)
+        self.addCleanup(self.writer.close)
+        self.writer.execute("CREATE TABLE resolver_cases(id,phase,detail,attempts,operation,grafana)")
+        self.writer.commit()
+        self.reader = GrafanaWebhookGeneratedRuntimeE2E()
+
+    def test_retries_locked_read_and_observes_committed_case(self):
+        self.writer.execute("BEGIN EXCLUSIVE")
+        self.writer.execute("INSERT INTO resolver_cases VALUES ('inc','resolved','ok',1,NULL,'resolved')")
+        with mock.patch.object(time, "sleep", side_effect=lambda _: self.writer.commit()) as wait:
+            result = self.reader._timeline(self.db, "inc", time.perf_counter(), timeout=2)
+        wait.assert_called_once()
+        self.assertEqual(result["case"]["phase"], "resolved")
+        self.assertEqual(len(result["phases"]), 1)
+
+    def test_persistent_lock_fails_at_poll_deadline(self):
+        self.writer.execute("BEGIN EXCLUSIVE")
+        with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+            self.reader._timeline(self.db, "inc", time.perf_counter(), timeout=0.1)
+
+    def test_schema_errors_are_not_retried(self):
+        self.writer.execute("DROP TABLE resolver_cases")
+        with mock.patch.object(time, "sleep") as wait:
+            with self.assertRaisesRegex(sqlite3.OperationalError, "no such table"):
+                self.reader._timeline(self.db, "inc", time.perf_counter(), timeout=1)
+        wait.assert_not_called()
 
 
 if __name__ == "__main__":
