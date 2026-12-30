@@ -14,4 +14,6 @@ Sources consumed during refresh:
 
 If a source is absent, the graph records the missing integration. It does not invent relationships. LLDP and CDP remain adjacency evidence.
 
-Graph refresh runs from the resolver tick only when adaptive recovery is enabled for at least one site. Refresh reads local state only. It does not open new device sessions. A fresh unchanged snapshot is reused. Health is projected from existing NAS, MikroTik, WAN, and Fibaro monitoring tables when those tables are present. Absent sources remain listed as missing.
+Isolated test and lab deployments can run the existing SNMP and neighbor collectors when `INFRAOPS_DEPENDENCY_COLLECTORS=1` or `INFRAOPS_ISOLATED_LAB=1`. Production deployments never enable that path. Collector adjacency stays observed and is not treated as a confirmed dependency.
+
+Graph refresh runs from the resolver tick only when adaptive recovery is enabled for at least one site. Refresh reads local state only, except for the isolated collector path above. A fresh unchanged snapshot is reused. Health is projected from existing NAS, MikroTik, WAN, and Fibaro monitoring tables when those tables are present. Absent or unreadable monitoring stays unknown or unavailable and is never treated as healthy.

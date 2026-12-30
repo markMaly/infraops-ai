@@ -154,6 +154,8 @@ def adaptive_collect_diagnostics(database, case, target, now=None):
             "reason": "storage_unavailable" if failed else None,
         })
     observations.append({"check": "memory_health", "status": "UNKNOWN", "reason": "memory_monitor_absent"})
+    observations.append(_diagnostic_docker(database, identity))
+    observations.append(_diagnostic_network(database, records))
     reevaluation = adaptive_dependency_reevaluation(database, case, target, stamp)
     observations.append({
         "check": "dependency_health",
@@ -167,6 +169,41 @@ def adaptive_collect_diagnostics(database, case, target, now=None):
         "reason": None if app else "application_health_missing",
     })
     return observations
+
+
+def _diagnostic_docker(database, identity):
+    service = identity.get("service") or identity.get("device")
+    try:
+        with closing(recovery_port_open_database(database)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='watchdog_state'").fetchone():
+                return {"check": "docker_health", "status": "UNKNOWN", "reason": "docker_monitor_absent", "asset": service}
+            row = db.execute("SELECT failed,observed FROM watchdog_state WHERE service=?", (service,)).fetchone()
+    except sqlite3.Error:
+        return {"check": "docker_health", "status": "UNKNOWN", "reason": "docker_monitor_unavailable", "asset": service}
+    if not row:
+        return {"check": "docker_health", "status": "UNKNOWN", "reason": "docker_health_missing", "asset": service}
+    failed = int(row[0] or 0) > 0
+    return {"check": "docker_health", "status": "FAILED" if failed else "HEALTHY", "asset": service, "reason": "container_failed" if failed else None, "sample_time": row[1]}
+
+
+def _diagnostic_network(database, records):
+    network = [row for row in (records or {}).values() if row.get("source") in ("wan_health", "mikrotik_router_health")]
+    if not network:
+        try:
+            with closing(recovery_port_open_database(database)) as db:
+                present = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        except sqlite3.Error:
+            return {"check": "network_health", "status": "UNKNOWN", "reason": "network_monitor_unavailable"}
+        if "wan_health" not in present and "mikrotik_router_health_latest" not in present:
+            return {"check": "network_health", "status": "UNKNOWN", "reason": "network_monitor_absent"}
+        return {"check": "network_health", "status": "UNKNOWN", "reason": "network_health_missing"}
+    failed = [row for row in network if row.get("status") in ("FAILED", "UNREACHABLE", "DEGRADED", "STALE")]
+    stale = [row for row in network if row.get("status") in ("STALE", "UNKNOWN")]
+    if failed:
+        return {"check": "network_health", "status": "FAILED", "asset": failed[0].get("asset"), "reason": "network_unavailable"}
+    if stale and not any(row.get("status") == "HEALTHY" for row in network):
+        return {"check": "network_health", "status": stale[0].get("status") or "UNKNOWN", "asset": stale[0].get("asset"), "reason": "network_health_uncertain"}
+    return {"check": "network_health", "status": "HEALTHY", "asset": network[0].get("asset")}
 
 
 def adaptive_dependency_reevaluation(database, case, target, now=None):
@@ -288,7 +325,7 @@ def adaptive_enforced_hold(database, case, target, adaptive, now=None):
     """Collect bounded diagnostics when enforced recovery is suppressed."""
     if not isinstance(adaptive, dict) or adaptive.get("mode") != "ENFORCED" or not adaptive.get("block_dispatch"):
         return None
-    checks = ["host_health", "storage_health", "memory_health", "dependency_health", "application_health"]
+    checks = ["host_health", "storage_health", "memory_health", "dependency_health", "application_health", "docker_health", "network_health"]
     observations = adaptive_collect_diagnostics(database, case, target, now)
     try:
         plan = recovery_port_diagnostic_plan(database, case.get("id"), case.get("generation"), checks, observations, now)

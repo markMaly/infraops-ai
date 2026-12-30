@@ -35,10 +35,10 @@ def adaptive_enrollment_digest(kind, device, service, enrollment_revision):
 
 def adaptive_recovery_identity(site, kind, device, service, action="start", enrollment=None):
     """Canonical recovery identity. Dispatch ids are never stable target identity."""
-    site = str(site or "legacy")[:64]
-    kind = str(kind or "ubuntu")[:32]
-    device = str(device or "")[:128]
-    service = str(service or device or "")[:128]
+    site = str(site or "legacy")[:64].casefold()
+    kind = str(kind or "ubuntu")[:32].casefold()
+    device = str(device or "")[:128].casefold()
+    service = str(service or device or "")[:128].casefold()
     record_kind = "alloy" if kind in ("alloy",) or (kind == "docker" and device == "alloy") else kind
     enrolled_action = "start" if record_kind in ("docker", "alloy") else (action if action in ("start", "restart") else "start")
     action_id = adaptive_action_id(record_kind if record_kind != "service" else "ubuntu", enrolled_action)

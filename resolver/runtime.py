@@ -3362,7 +3362,23 @@ def resolver_forward_reconciliation_tick():
 
 def resolver_tick(*, runtime_ports=None):
 	import os
-	if 'adaptive_process_stability_due' in globals():
+	if 'adaptive_runtime_maintenance_tick' in globals():
+		maintenance=adaptive_runtime_maintenance_tick(
+			DB,
+			resolver_adaptive_stability_sample if 'resolver_adaptive_stability_sample' in globals() else None,
+			adaptive_recovery_mode if 'adaptive_recovery_mode' in globals() else None,
+			adaptive_recovery_config if 'adaptive_recovery_config' in globals() else None,
+			dependency_refresh if 'dependency_refresh' in globals() else None,
+		)
+		for result in maintenance.get('stability') or []:
+			finalized=result.get('finalized') or {}
+			if finalized and finalized.get('updated') is not True:
+				print('Adaptive learning gap:', finalized.get('reason'), flush=True)
+		if maintenance.get('stability_error'):
+			print('Adaptive stability observation unavailable',flush=True)
+		if maintenance.get('refresh_error'):
+			print('Dependency intelligence refresh unavailable',flush=True)
+	elif 'adaptive_process_stability_due' in globals():
 		try:
 			for result in adaptive_process_stability_due(DB,resolver_adaptive_stability_sample if 'resolver_adaptive_stability_sample' in globals() else None,adaptive_recovery_mode if 'adaptive_recovery_mode' in globals() else None):
 				finalized=result.get('finalized') or {}
@@ -3370,14 +3386,6 @@ def resolver_tick(*, runtime_ports=None):
 					print('Adaptive learning gap:', finalized.get('reason'), flush=True)
 		except (ValueError,TypeError,KeyError,sqlite3.Error):
 			print('Adaptive stability observation unavailable',flush=True)
-	if 'dependency_refresh' in globals() and 'adaptive_recovery_config' in globals():
-		try:
-			settings=adaptive_recovery_config()
-			enabled=settings.get('mode')!='DISABLED' or any(value!='DISABLED' for value in (settings.get('sites') or {}).values())
-			if enabled:
-				dependency_refresh(DB)
-		except (ValueError,TypeError,KeyError,sqlite3.Error):
-			print('Dependency intelligence refresh unavailable',flush=True)
 	resolver_forward_reconciliation_tick()
 	resolver_executor_ack_tick()
 	resolver_multi_audit_tick()

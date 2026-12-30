@@ -720,12 +720,14 @@ def collect_arp_table(
     injected = _inject_payload("INFRAOPS_ARP_TEST_INJECT", "TEST_INJECT_ARP")
     if injected is not None:
         entries = injected.get("entries") if isinstance(injected.get("entries"), list) else []
+        observations = injected.get("observations") if isinstance(injected.get("observations"), list) else []
         return _force_non_live(
             {
                 "ok": True,
                 "collector": "arp",
                 "status": "injected",
                 "entries": entries,
+                "observations": observations,
                 "authority": "none",
                 "invented_data": True,
                 "physical_writes": False,

@@ -26,6 +26,78 @@ def _call_existing(name):
         return fn
     return None
 
+def _isolated_lab_collectors_allowed():
+    markers = {(os.environ.get(name) or "").strip().lower() for name in ("INFRAOPS_DEPLOYMENT", "INFRAOPS_ENV")} - {""}
+    if markers & {"production", "prod", "live"}:
+        return False
+    if (os.environ.get("INFRAOPS_ISOLATED_LAB") or "").strip() == "1":
+        return bool(markers) and markers <= {"test", "testing", "lab"}
+    return bool(markers) and markers <= {"test", "testing", "lab"} and (os.environ.get("INFRAOPS_DEPENDENCY_COLLECTORS") or "").strip() == "1"
+
+
+def dependency_collect_isolated_lab(observations=None):
+    """Run existing collectors only in an isolated test or lab deployment."""
+    observations = observations if isinstance(observations, dict) else {}
+    if not _isolated_lab_collectors_allowed():
+        return {"nodes": [], "edges": [], "missing": [{"source": "isolated_lab_collectors", "reason": "collector_discovery_not_enabled"}], "collector_status": "not_enabled", "network_access": False}
+    collector = globals().get("discovery_live_collectors")
+    if not callable(collector):
+        try:
+            from resolver.network_collectors import discovery_live_collectors as collector
+        except Exception:
+            collector = None
+    if not callable(collector):
+        return {"nodes": [], "edges": [], "missing": [{"source": "isolated_lab_collectors", "reason": "collector_unavailable"}], "collector_status": "unavailable", "network_access": False}
+    try:
+        payload = collector()
+    except Exception:
+        return {"nodes": [], "edges": [], "missing": [{"source": "isolated_lab_collectors", "reason": "collector_failed"}], "collector_status": "unavailable", "network_access": False}
+    nodes, edges = [], []
+    for device in ((payload.get("snmp") or {}).get("devices") or []):
+        if not isinstance(device, dict):
+            continue
+        ident = device.get("device_id") or device.get("sys_name") or device.get("id")
+        if ident:
+            nodes.append({"id": ident, "node_type": "HOST", "site": device.get("site") or "legacy", "label": ident, "evidence": "isolated_lab_snmp"})
+    for entry in ((payload.get("arp") or {}).get("entries") or []):
+        if not isinstance(entry, dict):
+            continue
+        device = entry.get("device_id")
+        peer = entry.get("ip") or entry.get("mac")
+        site = entry.get("site") or "legacy"
+        if device:
+            nodes.append({"id": device, "node_type": "HOST", "site": site, "label": device, "evidence": "isolated_lab_neighbors"})
+        if device and peer:
+            peer_id = str(peer)[:128]
+            nodes.append({"id": peer_id, "node_type": "HOST", "site": site, "label": peer_id, "evidence": "isolated_lab_neighbors"})
+            edges.append({"source": device, "target": peer_id, "rel_type": "CONNECTED_TO", "site": site, "evidence_source": "topology_observations", "confidence": "OBSERVED", "criticality": "optional"})
+    for row in ((payload.get("arp") or {}).get("observations") or []):
+        if not isinstance(row, dict):
+            continue
+        device = row.get("device_id") or row.get("device")
+        peer = row.get("peer") or row.get("address") or row.get("mac-address") or row.get("mac")
+        site = row.get("site") or "legacy"
+        if device:
+            nodes.append({"id": device, "node_type": "SWITCH" if row.get("source") in ("lldp", "cdp") else "HOST", "site": site, "label": device, "evidence": "isolated_lab_neighbors"})
+        if device and peer and str(peer) != str(device):
+            peer_id = str(peer)[:128]
+            nodes.append({"id": peer_id, "node_type": "HOST", "site": site, "label": peer_id, "evidence": "isolated_lab_neighbors"})
+            edges.append({"source": device, "target": peer_id, "rel_type": "CONNECTED_TO", "site": site, "evidence_source": "topology_observations", "confidence": "OBSERVED", "criticality": "optional"})
+    status = payload.get("collector_status") or "unknown"
+    missing = []
+    if status in ("not_configured", "unavailable", "unknown") and not nodes:
+        missing.append({"source": "isolated_lab_collectors", "reason": status, "required_enrollment": "collector targets"})
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "missing": missing,
+        "collector_status": status,
+        "invented_data": bool(payload.get("invented_data")),
+        "live_production_evidence": False,
+        "network_access": False,
+    }
+
+
 def dependency_collect_authorized_sources(database, observations=None):
     """Read already-authorized local inventories. Never opens new network access."""
     observations = observations if isinstance(observations, dict) else {}
@@ -315,11 +387,13 @@ def dependency_discover(database, observations=None, now=None, allow_network=Fal
             )
     collected = dependency_collect_authorized_sources(database, observations)
     missing_sources.extend(collected.get("missing") or [])
-    for node in collected.get("nodes") or []:
+    lab = dependency_collect_isolated_lab(observations)
+    missing_sources.extend(lab.get("missing") or [])
+    for node in (collected.get("nodes") or []) + (lab.get("nodes") or []):
         add_node(node.get("id"), node.get("node_type") or "HOST", node.get("site") or "legacy", node.get("label"), evidence=node.get("evidence") or "collector")
-    for edge in collected.get("edges") or []:
+    for edge in (collected.get("edges") or []) + (lab.get("edges") or []):
         add_edge(edge.get("source"), edge.get("target"), edge.get("rel_type") or "DEPENDS_ON", edge.get("site") or "legacy", edge.get("evidence_source") or "collector", edge.get("confidence") or "OBSERVED", edge.get("criticality") or "optional")
-    return {"nodes": list(nodes.values()), "edges": edges, "sources": list(DISCOVERY_SOURCES), "missing_sources": missing_sources, "conflicts": conflicts, "unrestricted_network": False, "authority": "none"}
+    return {"nodes": list(nodes.values()), "edges": edges, "sources": list(DISCOVERY_SOURCES), "missing_sources": missing_sources, "conflicts": conflicts, "unrestricted_network": False, "isolated_lab_collectors": lab.get("collector_status"), "authority": "none"}
 
 
 from resolver.application.ports.dependency_graph import bind_dependency_graph

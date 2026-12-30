@@ -49,6 +49,9 @@ def dependency_intelligence_ensure_schema(db):
             first_seen REAL NOT NULL, last_seen REAL NOT NULL, confidence TEXT NOT NULL,
             operator_decision TEXT NOT NULL)"""
     )
+    candidate_cols = {row[1] for row in db.execute("PRAGMA table_info(di_candidates)")}
+    if "site" not in candidate_cols:
+        db.execute("ALTER TABLE di_candidates ADD COLUMN site TEXT NOT NULL DEFAULT 'legacy'")
     db.execute(
         """CREATE TABLE IF NOT EXISTS di_corrections (
             edge_id TEXT PRIMARY KEY, action TEXT NOT NULL, payload TEXT NOT NULL, observed REAL NOT NULL)"""
@@ -83,11 +86,16 @@ def dependency_graph_persist(database, graph, now=None):
         previous = {row[0] for row in db.execute("SELECT id FROM di_nodes")}
         db.execute("DELETE FROM di_edges WHERE manual=0")
         db.execute("DELETE FROM di_nodes")
-        for node in graph.get("nodes") or []:
-            db.execute(
+        node_rows = [
+            (node["id"], node["node_type"], node["site"], node["label"], node.get("last_verified") or stamp, node.get("status") or "observed")
+            for node in graph.get("nodes") or []
+        ]
+        if node_rows:
+            db.executemany(
                 "INSERT OR REPLACE INTO di_nodes(id,node_type,site,label,last_verified,status) VALUES (?,?,?,?,?,?)",
-                (node["id"], node["node_type"], node["site"], node["label"], node.get("last_verified") or stamp, node.get("status") or "observed"),
+                node_rows,
             )
+        edge_rows = []
         for edge in graph.get("edges") or []:
             correction = corrections.get(edge["id"])
             if correction and correction[1] == "reject":
@@ -96,27 +104,29 @@ def dependency_graph_persist(database, graph, now=None):
             if correction and correction[1] in ("confirm", "correct"):
                 saved = json.loads(correction[2])
                 payload = {**edge, **saved, "manual": 1, "confidence": "CONFIRMED" if correction[1] == "confirm" else saved.get("confidence", edge["confidence"])}
-            db.execute(
+            edge_rows.append((
+                payload["id"], payload["source"], payload["target"], payload["rel_type"], payload["direction"],
+                payload["site"], payload["evidence_source"], payload["discovered"], payload["last_verified"],
+                payload["confidence"], payload["verification_status"], payload["conditions"], payload["criticality"],
+                payload.get("group_id"), payload.get("group_op"), int(payload.get("manual") or 0),
+                payload.get("strength") or "UNKNOWN", payload.get("enrollment_version") or "",
+                payload.get("valid_until"), "confirmed" if correction and correction[1] == "confirm" else payload.get("operator_confirmation") or "unreviewed",
+                payload.get("group_minimum"),
+            ))
+        if edge_rows:
+            db.executemany(
                 """INSERT OR REPLACE INTO di_edges(
                     id,source,target,rel_type,direction,site,evidence_source,discovered,last_verified,confidence,
                     verification_status,conditions,criticality,group_id,group_op,manual,strength,enrollment_version,
                     valid_until,operator_confirmation,group_minimum)
                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (
-                    payload["id"], payload["source"], payload["target"], payload["rel_type"], payload["direction"],
-                    payload["site"], payload["evidence_source"], payload["discovered"], payload["last_verified"],
-                    payload["confidence"], payload["verification_status"], payload["conditions"], payload["criticality"],
-                    payload.get("group_id"), payload.get("group_op"), int(payload.get("manual") or 0),
-                    payload.get("strength") or "UNKNOWN", payload.get("enrollment_version") or "",
-                    payload.get("valid_until"), "confirmed" if correction and correction[1] == "confirm" else payload.get("operator_confirmation") or "unreviewed",
-                    payload.get("group_minimum"),
-                ),
+                edge_rows,
             )
         current = {node["id"] for node in graph.get("nodes") or []}
-        for added in sorted(current - previous):
-            db.execute("INSERT INTO di_changes(change_type,subject,evidence,observed,verified) VALUES (?,?,?,?,?)", ("device_enrolled", added, "graph_persist", stamp, 1))
-        for removed in sorted(previous - current):
-            db.execute("INSERT INTO di_changes(change_type,subject,evidence,observed,verified) VALUES (?,?,?,?,?)", ("device_removed", removed, "graph_persist", stamp, 1))
+        change_rows = [("device_enrolled", added, "graph_persist", stamp, 1) for added in sorted(current - previous)]
+        change_rows.extend(("device_removed", removed, "graph_persist", stamp, 1) for removed in sorted(previous - current))
+        if change_rows:
+            db.executemany("INSERT INTO di_changes(change_type,subject,evidence,observed,verified) VALUES (?,?,?,?,?)", change_rows)
         digest = hashlib.sha256(json.dumps({"nodes": sorted(current), "edges": sorted(edge["id"] for edge in graph.get("edges") or [])}, separators=(",", ":")).encode()).hexdigest()
         db.execute("INSERT INTO di_snapshots(digest,payload,observed) VALUES (?,?,?)", (digest, json.dumps({"nodes": len(current), "edges": len(graph.get("edges") or [])}), stamp))
         db.execute("DELETE FROM di_snapshots WHERE seq <= (SELECT COALESCE(MAX(seq),0)-50 FROM di_snapshots)")
@@ -219,10 +229,11 @@ def _monitor_status(raw):
     return "UNKNOWN"
 
 
-def dependency_health_collect(database, now=None):
+def dependency_health_collect_result(database, now=None):
     """Project approved monitoring tables. Missing rows stay absent, never healthy."""
     stamp = observation_time(now)
     samples = []
+    unavailable = []
     sources = (
         ("nas_health_latest", "SELECT device,observed,result FROM nas_health_latest", "nas_health"),
         ("mikrotik_router_health_latest", "SELECT device,observed,result FROM mikrotik_router_health_latest", "mikrotik_router_health"),
@@ -234,6 +245,7 @@ def dependency_health_collect(database, now=None):
             present = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             for table, query, source in sources:
                 if table not in present:
+                    unavailable.append({"source": source, "reason": "table_absent"})
                     continue
                 if table == "nas_health_latest":
                     worst = {}
@@ -269,7 +281,7 @@ def dependency_health_collect(database, now=None):
                         "reason": None if status == "HEALTHY" else payload.get("status") or "monitoring_not_healthy",
                     })
     except sqlite3.Error:
-        return []
+        return {"samples": [], "unavailable": [{"source": "monitoring", "reason": "database_unavailable"}], "status": "MONITORING_UNAVAILABLE"}
     for sample in samples:
         sample_time = sample.get("sample_time")
         if not finite_measurement(sample_time) or stamp - float(sample_time) > 120:
@@ -278,12 +290,30 @@ def dependency_health_collect(database, now=None):
                 sample["reason"] = "sample_stale"
         sample["freshness"] = "FRESH" if sample["status"] not in ("STALE", "UNKNOWN") and finite_measurement(sample.get("sample_time")) and stamp - float(sample["sample_time"]) <= 120 else "STALE" if sample["status"] == "STALE" else "UNKNOWN"
         sample["observed"] = stamp
-    return samples
+    status = "MONITORING_UNAVAILABLE" if unavailable and not samples else "OK" if samples else "EMPTY"
+    return {"samples": samples, "unavailable": unavailable, "status": status}
+
+
+def dependency_health_collect(database, now=None):
+    """Project approved monitoring tables. Missing rows stay absent, never healthy."""
+    return dependency_health_collect_result(database, now)["samples"]
 
 
 def dependency_health_project(database, samples=None, now=None, graph_revision=None):
     stamp = observation_time(now)
-    rows = dependency_health_collect(database, stamp) if samples is None else list(samples)
+    unavailable = []
+    if samples is None:
+        collected = dependency_health_collect_result(database, stamp)
+        if collected.get("status") == "MONITORING_UNAVAILABLE" and not collected.get("samples"):
+            snapshot = dependency_health_snapshot(database, stamp)
+            snapshot["status"] = "MONITORING_UNAVAILABLE"
+            snapshot["unavailable"] = collected.get("unavailable") or []
+            snapshot["missing_is_not_healthy"] = True
+            return snapshot
+        rows = collected.get("samples") or []
+        unavailable = collected.get("unavailable") or []
+    else:
+        rows = list(samples)
     with closing(_dependency_sqlite(database)) as db:
         db.execute("BEGIN IMMEDIATE")
         dependency_intelligence_ensure_schema(db)
@@ -305,7 +335,9 @@ def dependency_health_project(database, samples=None, now=None, graph_revision=N
                 ),
             )
         db.commit()
-    return dependency_health_snapshot(database, stamp)
+    snapshot = dependency_health_snapshot(database, stamp)
+    snapshot["unavailable"] = unavailable
+    return snapshot
 
 
 def dependency_health_snapshot(database, now=None):
@@ -332,13 +364,14 @@ def dependency_health_snapshot(database, now=None):
                     records.append(record)
             db.commit()
     except sqlite3.Error:
-        return {"health": {}, "records": [], "status": "MONITORING_UNAVAILABLE", "missing_is_not_healthy": True, "authority": "none"}
+        return {"health": {}, "records": [], "status": "MONITORING_UNAVAILABLE", "missing_is_not_healthy": True, "unavailable": [{"source": "monitoring", "reason": "database_unavailable"}], "authority": "none"}
     return {
         "health": health,
         "records": records,
         "status": "OK" if records else "EMPTY",
         "missing_is_not_healthy": True,
         "writer_present": not missing_writer,
+        "unavailable": [],
         "authority": "none",
     }
 
@@ -378,7 +411,7 @@ def dependency_learn_from_history(database, now=None):
                        WHERE outcome_state='VERIFIED_SUCCESS' AND verification_result='independent'
                        ORDER BY evidence_ts"""
                 ).fetchall()
-            existing = {row[0]: row for row in db.execute("SELECT id,sample_size,operator_decision,supporting FROM di_candidates")}
+            existing = {row[0]: row for row in db.execute("SELECT id,sample_size,operator_decision,supporting,site FROM di_candidates")}
     except sqlite3.Error:
         return {"candidates": [], "status": "MEMORY_UNAVAILABLE", "authority": "none"}
     proposals = []
@@ -404,7 +437,9 @@ def dependency_learn_from_history(database, now=None):
                     continue
                 ident = hashlib.sha256(("%s:%s:%s" % (site, downstream, upstream)).encode()).hexdigest()
                 previous = existing.get(ident)
-                if previous and previous[2] == "reject" and int(previous[1] or 0) >= len(supporting):
+                if previous and previous[2] in ("reject", "confirm") and int(previous[1] or 0) >= len(supporting):
+                    continue
+                if previous and previous[2] == "confirm":
                     continue
                 proposal = {
                     "id": ident,
@@ -425,11 +460,22 @@ def dependency_learn_from_history(database, now=None):
         dependency_intelligence_ensure_schema(db)
         for proposal in proposals:
             db.execute(
-                """INSERT OR REPLACE INTO di_candidates(id,source,target,supporting,contradictory,sample_size,first_seen,last_seen,confidence,operator_decision)
-                   VALUES (?,?,?,?,?,?,COALESCE((SELECT first_seen FROM di_candidates WHERE id=?),?),?,?,?)""",
+                """INSERT INTO di_candidates(id,source,target,supporting,contradictory,sample_size,first_seen,last_seen,confidence,operator_decision,site)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(id) DO UPDATE SET
+                     supporting=excluded.supporting,
+                     sample_size=excluded.sample_size,
+                     last_seen=excluded.last_seen,
+                     confidence=excluded.confidence,
+                     site=excluded.site,
+                     operator_decision=CASE
+                       WHEN di_candidates.operator_decision='reject' AND excluded.sample_size>di_candidates.sample_size THEN 'unreviewed'
+                       WHEN di_candidates.operator_decision IN ('confirm','reject','correct') THEN di_candidates.operator_decision
+                       ELSE 'unreviewed'
+                     END""",
                 (
                     proposal["id"], proposal["source"], proposal["target"], json.dumps(proposal["supporting"]), "[]",
-                    proposal["sample_size"], proposal["id"], stamp, stamp, proposal["confidence"], "unreviewed",
+                    proposal["sample_size"], stamp, stamp, proposal["confidence"], "unreviewed", proposal.get("site") or "legacy",
                 ),
             )
         db.commit()
@@ -461,14 +507,15 @@ def dependency_candidate_decide(database, candidate_id, action, now=None):
     with closing(_dependency_sqlite(database)) as db:
         db.execute("BEGIN IMMEDIATE")
         dependency_intelligence_ensure_schema(db)
-        row = db.execute("SELECT source,target,supporting,sample_size FROM di_candidates WHERE id=?", (candidate_id,)).fetchone()
+        row = db.execute("SELECT source,target,supporting,sample_size,site FROM di_candidates WHERE id=?", (candidate_id,)).fetchone()
         if not row:
             db.commit()
             return {"updated": False, "reason": "candidate_absent", "authority": "none"}
         db.execute("UPDATE di_candidates SET operator_decision=?, last_seen=? WHERE id=?", (action, stamp, candidate_id))
         if action == "confirm":
-            edge_id = hashlib.sha256(("%s>%s:DEPENDS_ON" % (row[0], row[1])).encode()).hexdigest()
-            payload = {"id": edge_id, "source": row[0], "target": row[1], "rel_type": "DEPENDS_ON", "confidence": "CONFIRMED", "site": "legacy", "evidence_source": "operator", "criticality": "mandatory", "direction": "forward", "discovered": stamp, "last_verified": stamp, "verification_status": "confirmed", "conditions": "{}", "manual": 1}
+            site = row[4] or "legacy"
+            edge_id = hashlib.sha256(("%s>%s:DEPENDS_ON:%s" % (row[0], row[1], site)).encode()).hexdigest()
+            payload = {"id": edge_id, "source": row[0], "target": row[1], "rel_type": "DEPENDS_ON", "confidence": "CONFIRMED", "site": site, "evidence_source": "operator", "criticality": "mandatory", "direction": "forward", "discovered": stamp, "last_verified": stamp, "verification_status": "confirmed", "conditions": "{}", "manual": 1}
             db.execute(
                 """INSERT OR REPLACE INTO di_corrections(edge_id,action,payload,observed) VALUES (?,?,?,?)""",
                 (edge_id, "confirm", json.dumps(payload), stamp),
@@ -479,7 +526,7 @@ def dependency_candidate_decide(database, candidate_id, action, now=None):
                     verification_status,conditions,criticality,group_id,group_op,manual,strength,enrollment_version,
                     valid_until,operator_confirmation,group_minimum)
                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (edge_id, row[0], row[1], "DEPENDS_ON", "forward", "legacy", "operator", stamp, stamp, "CONFIRMED", "confirmed", "{}", "mandatory", None, None, 1, "HARD", "", None, "confirmed", None),
+                (edge_id, row[0], row[1], "DEPENDS_ON", "forward", site, "operator", stamp, stamp, "CONFIRMED", "confirmed", "{}", "mandatory", None, None, 1, "HARD", "", None, "confirmed", None),
             )
         db.commit()
     _GRAPH_CACHE.clear()

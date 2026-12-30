@@ -192,7 +192,9 @@ class Handler(BaseHTTPRequestHandler):
                 resolved = dependency_resolve_assets(prior, graph)
                 if resolved.get("matches") and not resolved.get("ambiguous"):
                     context = {"asset_id": resolved["matches"][0]["id"], "site": resolved["matches"][0].get("site")}
-            answer = dependency_nl_answer(message, graph, None, NOW, context=context)
+            from resolver.dependency_intelligence import dependency_resolve_assets as resolve_now
+            named = resolve_now(message, graph)
+            answer = dependency_nl_answer(message, graph, None, NOW, context={} if named.get("matches") else context)
             reply = answer["answer_sk"]
             CHAT.setdefault("legacy", []).append(["user", message])
             CHAT["legacy"].append(["assistant", reply])

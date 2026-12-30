@@ -60,8 +60,9 @@ def dependency_nl_answer(question, graph, health=None, now=None, provider_availa
     }
     if not provider_available:
         answer["recommendation"] = "AI provider nie je dostupný. Odpoveď ostáva deterministická z uloženého grafu."
-    resolved = dependency_resolve_assets(text, graph, context.get("site"))
-    if context.get("asset_id") and not resolved["matches"]:
+    resolved = dependency_resolve_assets(text, graph)
+    follow_up = any(word in folded for word in ("od neho", "od nej", "este zavisi", "co este"))
+    if context.get("asset_id") and not resolved["matches"] and follow_up:
         resolved = {"matches": [node for node in graph.get("nodes") or [] if node.get("id") == context.get("asset_id")], "ambiguous": False, "exact": True}
     if resolved["ambiguous"]:
         options = ["%s (%s)" % (node.get("label") or node["id"], node.get("site") or "legacy") for node in resolved["matches"]]
@@ -69,7 +70,7 @@ def dependency_nl_answer(question, graph, health=None, now=None, provider_availa
         return answer
     target = resolved["matches"][0]["id"] if resolved["matches"] else None
     children, parents, _groups = _adjacency(graph)
-    if any(word in folded for word in ("od neho", "od nej", "este zavisi", "co este")):
+    if any(word in folded for word in ("od neho", "od nej", "este zavisi", "co este", "zavisi od", "zavisi od")) or "zavisi od" in folded:
         subject = target or context.get("asset_id")
         if subject:
             dependents = [edge["source"] for edge in graph.get("edges") or [] if edge.get("target") == subject]
@@ -79,7 +80,7 @@ def dependency_nl_answer(question, graph, health=None, now=None, provider_availa
                 evidence=dependents,
                 confidence="OBSERVED" if dependents else "UNVERIFIED",
             )
-    elif any(word in folded for word in ("zavisi", "zavisi od", "na com zavisi")):
+    elif any(word in folded for word in ("zavisi", "na com zavisi")):
         if target:
             deps = parents.get(target, [])
             confirmed = [edge["target"] for edge in deps if canonical_confidence(edge.get("confidence")) == "CONFIRMED"]

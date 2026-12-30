@@ -895,6 +895,7 @@ def _intelligent_infrastructure_modules() -> str:
         "infrastructure/adapters/dependency_observations",
         "application/use_cases/dependency_analysis",
         "application/use_cases/adaptive_recovery",
+        "application/use_cases/recovery_runtime_hooks",
         "application/use_cases/dependency_conversation",
         "infrastructure/monitoring/recovery_observations",
     ):

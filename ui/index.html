@@ -1347,7 +1347,8 @@ async function topologyCommandPage(root){
  let graph={nodes:[],edges:[]};
  try{graph=await request('/dependency-intelligence');}
  catch(_e){
-  try{graph=await request('/topology');}catch(__e){stage.append(el('p','Topológia je nedostupná.','warning'));return;}
+  stage.replaceChildren(el('p','Mapa závislostí je nedostupná. Žiadny stav sa nedomýšľa.','ds-error'));
+  return;
  }
  const nodes=Array.isArray(graph.nodes)?graph.nodes.map(n=>typeof n==='string'?{id:n,label:n,node_type:'HOST',site:'legacy'}:n):[];
  const edges=Array.isArray(graph.edges)?graph.edges:[];
@@ -1363,6 +1364,10 @@ async function topologyCommandPage(root){
  function draw(){
   stage.replaceChildren();
   const vis=visible();
+  if(!nodes.length){
+   stage.append(el('p','Graf závislostí je prázdny. Žiadne zariadenie nie je uložené.','ds-empty'));
+   return;
+  }
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
   svg.setAttribute('viewBox','0 0 800 420');
   svg.classList.add('topology-svg');

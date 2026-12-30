@@ -649,7 +649,7 @@ def adaptive_latest_feedback(database, fingerprint, site, device):
             row = db.execute(
                 """SELECT verdict FROM adaptive_feedback
                    WHERE site=? AND (fingerprint=? OR target=?)
-                   ORDER BY submitted DESC LIMIT 1""",
+                   ORDER BY submitted DESC, rowid DESC LIMIT 1""",
                 (site, fingerprint or "", device or ""),
             ).fetchone()
             return None if not row else row[0]
