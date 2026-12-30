@@ -647,9 +647,14 @@ V238_INTELLIGENT_POST = '''
             if not self.application_admin_authorized():
                 return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
             try:
-                if not isinstance(body,dict) or set(body)-{'incident','generation','verdict','reason'} or not {'incident','generation','verdict'}<=set(body):
+                allowed={'incident','generation','verdict','reason','site','target','decision','fingerprint'}
+                if not isinstance(body,dict) or set(body)-allowed or not {'incident','generation','verdict','site'}<=set(body):
                     return self.respond(400,json.dumps({'error':'invalid_feedback'}))
-                result=adaptive_feedback_record(DB,body['incident'],body['generation'],body['verdict'],body.get('reason') or '')
+                operator=None
+                if 'application_session_identity' in globals():
+                    operator=application_session_identity(self)
+                operator=operator or 'authenticated-administrator'
+                result=adaptive_feedback_record(DB,body['incident'],body['generation'],body['verdict'],body.get('reason') or '',operator=operator,decision=body.get('decision'),target=body.get('target'),site=body.get('site'),fingerprint=body.get('fingerprint'))
                 return self.respond(200,json.dumps(result,default=str))
             except ValueError:
                 return self.respond(400,json.dumps({'error':'invalid_feedback','authority':'none'}))

@@ -69,7 +69,17 @@ def dependency_nl_answer(question, graph, health=None, now=None, provider_availa
         return answer
     target = resolved["matches"][0]["id"] if resolved["matches"] else None
     children, parents, _groups = _adjacency(graph)
-    if any(word in folded for word in ("zavisi", "zavisi od", "na com zavisi")):
+    if any(word in folded for word in ("od neho", "od nej", "este zavisi", "co este")):
+        subject = target or context.get("asset_id")
+        if subject:
+            dependents = [edge["source"] for edge in graph.get("edges") or [] if edge.get("target") == subject]
+            answer.update(
+                answer_sk="Od %s podla overeneho grafu zavisi: %s." % (subject, ", ".join(dependents) or "ziadna dalsia sluzba"),
+                path=dependents,
+                evidence=dependents,
+                confidence="OBSERVED" if dependents else "UNVERIFIED",
+            )
+    elif any(word in folded for word in ("zavisi", "zavisi od", "na com zavisi")):
         if target:
             deps = parents.get(target, [])
             confirmed = [edge["target"] for edge in deps if canonical_confidence(edge.get("confidence")) == "CONFIRMED"]

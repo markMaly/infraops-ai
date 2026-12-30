@@ -224,8 +224,8 @@ class AdaptiveRecoveryTests(unittest.TestCase):
         self.assertEqual(states, {"VERIFIED_SUCCESS", "VERIFIED_FAILURE"})
 
     def test_operator_feedback_deduplication(self):
-        first = adaptive_feedback_record(self.db, "inc", 1, "helpful", "ok", NOW)
-        second = adaptive_feedback_record(self.db, "inc", 1, "helpful", "again", NOW + 1)
+        first = adaptive_feedback_record(self.db, "inc", 1, "helpful", "ok", NOW, operator="operator-1", site="malachov", target="dns1", fingerprint="fp", decision="DIAGNOSE_FIRST")
+        second = adaptive_feedback_record(self.db, "inc", 1, "helpful", "again", NOW + 1, operator="operator-1", site="malachov", target="dns1", fingerprint="fp", decision="DIAGNOSE_FIRST")
         self.assertTrue(first["recorded"])
         self.assertFalse(second["grants_authority"])
         with sqlite3.connect(self.db) as conn:

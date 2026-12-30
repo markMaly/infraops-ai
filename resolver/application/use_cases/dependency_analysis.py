@@ -8,15 +8,35 @@ from resolver.domain.dependencies.model import LAYERS, WHAT_IF_QUESTIONS
 from resolver.application.ports.dependency_graph import (
     dependency_port_discover,
     dependency_port_ensure_schema,
+    dependency_port_evidence_digest,
     dependency_port_graph_load,
     dependency_port_graph_persist,
+    dependency_port_health_project,
+    dependency_port_health_snapshot,
+    dependency_port_learn_from_history,
     dependency_port_open_database,
+    dependency_port_refresh_mark,
+    dependency_port_refresh_state,
+    dependency_ports_ready,
 )
 
-def dependency_refresh(database, observations=None, now=None):
+def dependency_refresh(database, observations=None, now=None, max_age=60):
+    stamp = observation_time(now)
+    ready = dependency_ports_ready()
+    if not ready.get("ready"):
+        return {"nodes": [], "edges": [], "status": "PORTS_UNAVAILABLE", "missing_ports": ready.get("missing"), "authority": "none"}
+    evidence = dependency_port_evidence_digest(database)
+    previous = dependency_port_refresh_state(database)
+    if observations is None and previous.get("last_refresh") and stamp - float(previous["last_refresh"]) < max_age and previous.get("evidence_digest") == evidence:
+        loaded = dependency_port_graph_load(database, stamp)
+        health = dependency_port_health_snapshot(database, stamp)
+        return {**loaded, "health": health, "reused_snapshot": True, "authority": "none"}
     graph = dependency_port_discover(database, observations, now, allow_network=False)
     persisted = dependency_port_graph_persist(database, graph, now)
     loaded = dependency_port_graph_load(database, now)
+    health = dependency_port_health_project(database, None, stamp, loaded.get("digest") or persisted.get("digest"))
+    learned = dependency_port_learn_from_history(database, stamp)
+    dependency_port_refresh_mark(database, dependency_port_evidence_digest(database), stamp)
     changes = []
     try:
         with closing(dependency_port_open_database(database)) as db:
@@ -29,7 +49,7 @@ def dependency_refresh(database, observations=None, now=None):
     enrolled = [row for row in changes if row["change_type"] == "device_enrolled" and row["verified"]]
     if enrolled:
         note = "Zistila som zmenu v evidovaných závislostiach. Aktualizácia vychádza z overených pozorovaní, nie z predpokladu."
-    return {**loaded, "digest": persisted.get("digest"), "changes": changes, "note_sk": note, "authority": "none"}
+    return {**loaded, "digest": persisted.get("digest"), "changes": changes, "note_sk": note, "health": health, "candidates": learned.get("candidates"), "missing_sources": graph.get("missing_sources"), "reused_snapshot": False, "authority": "none"}
 
 def dependency_map_view(database, now=None):
     graph = dependency_port_graph_load(database, now)

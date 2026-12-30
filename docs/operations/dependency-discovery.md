@@ -12,4 +12,4 @@ Sources consumed during refresh:
 
 If a source is absent, the graph records the missing integration. It does not invent relationships. LLDP and CDP remain adjacency evidence.
 
-Graph refresh runs from the resolver tick and reads local state only. It does not open new device sessions.
+Graph refresh runs from the resolver tick only when adaptive recovery is enabled for at least one site. Refresh reads local state only. It does not open new device sessions. A fresh unchanged snapshot is reused. Health is projected from existing NAS, MikroTik, WAN, and Fibaro monitoring tables when those tables are present. Absent sources remain listed as missing.

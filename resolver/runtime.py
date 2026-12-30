@@ -77,6 +77,10 @@ def resolver_init():
 			adaptive_recovery_ensure_schema(db)
 		if 'dependency_intelligence_ensure_schema' in globals():
 			dependency_intelligence_ensure_schema(db)
+		if 'dependency_ports_ready' in globals():
+			ready=dependency_ports_ready()
+			if not ready.get('ready'):
+				print('Dependency ports missing:', ','.join(ready.get('missing') or []), flush=True)
 
 
 def _resume_completed_forward_dispatch(db,ident,generation,operation):
@@ -2098,15 +2102,22 @@ def resolver_service_verified(c,target,observation,*,service_action=None):
 			resolver_log(db,ident,'preventive_lifecycle_verified',{'generation':generation})
 		return True
 	moved=resolver_move(ident,generation,'verification_review','Independent application health verified.',expected_phase=c['phase'],verification_writer=write_proof,next_at=time.time())
-	if moved and c['operation'] and 'adaptive_stability_schedule' in globals():
+	if moved and c['operation'] and 'adaptive_recovery_open_episode' in globals():
 		try:
-			labels=json.loads(c.get('event') or '{}').get('labels') or {}
-			site=labels.get('site') or labels.get('location') or labels.get('locality') or 'legacy'
-			classifier=globals().get('repair_runbook_classification')
-			runbook=classifier(target['kind'],service_action) if classifier else 'unclassified'
-			adaptive_stability_schedule(DB,ident,generation,site,target['device'],runbook,time.time())
+			identity_fn=globals().get('adaptive_identity_from_case')
+			identity=identity_fn(c,target) if identity_fn else None
+			if not identity:
+				raise ValueError('recovery_identity_unavailable')
+			adaptive_recovery_open_episode(DB,{
+				'incident':ident,'generation':generation,'fingerprint':c.get('fingerprint'),
+				'dispatch_id':c.get('operation'),'selected_remediation':identity.get('action_id'),
+				'execution_result':'executed','verification_result':'independent',
+				'diagnostic_evidence':[{'independent_health':True,'observed':time.time()}],
+				'recovery_seconds':None,
+			},identity,time.time())
 		except (ValueError,TypeError,KeyError,sqlite3.Error):
-			pass
+			with resolver_database.connect(DB) as db:
+				resolver_log(db,ident,'adaptive_memory_open_failed',{'generation':generation,'reason':'recovery_memory_not_created'})
 	return moved
 
 
@@ -3354,24 +3365,36 @@ def resolver_tick(*, runtime_ports=None):
 	if 'adaptive_stability_due' in globals():
 		try:
 			for item in adaptive_stability_due(DB):
+				site_mode=adaptive_recovery_mode(item.get('site')) if 'adaptive_recovery_mode' in globals() else 'DISABLED'
+				if site_mode=='DISABLED':
+					continue
 				sample=resolver_adaptive_stability_sample(item)
 				observed=adaptive_stability_observe(DB,item['incident'],item['generation'],item['checkpoint'],sample)
 				if observed.get('projection')=='relapsed' and 'adaptive_cooldown_start' in globals():
-					identity_fn=globals().get('adaptive_recovery_identity')
-					identity=identity_fn(item.get('site'),'ubuntu',item.get('device'),item.get('device')) if identity_fn else {'enrollment_digest':''}
-					case=resolver_case(item['incident']) if 'resolver_case' in globals() else None
-					adaptive_cooldown_start(DB,item.get('site'),item.get('device'),(case or {}).get('fingerprint') or item['incident'],item.get('action_id'),identity.get('enrollment_digest'),'relapse')
+					digest=item.get('enrollment_digest')
+					fingerprint=item.get('fingerprint')
+					if not digest or not fingerprint or not item.get('action_id'):
+						print('Adaptive cooldown identity incomplete',flush=True)
+					else:
+						adaptive_cooldown_start(DB,item.get('site'),item.get('device'),fingerprint,item.get('action_id'),digest,'relapse')
 					if 'adaptive_memory_finalize' in globals():
-						adaptive_memory_finalize(DB,item['incident'],item['generation'],'RELAPSED')
+						finalized=adaptive_memory_finalize(DB,item['incident'],item['generation'],'RELAPSED')
+						if finalized.get('updated') is not True:
+							print('Adaptive learning gap:', finalized.get('reason'), flush=True)
 				elif 'adaptive_stability_project' in globals():
 					projected=adaptive_stability_project(DB,item['incident'],item['generation'])
 					if projected.get('state')=='VERIFIED_SUCCESS' and 'adaptive_memory_finalize' in globals():
-						adaptive_memory_finalize(DB,item['incident'],item['generation'],'VERIFIED_SUCCESS',projected.get('stability_seconds'))
+						finalized=adaptive_memory_finalize(DB,item['incident'],item['generation'],'VERIFIED_SUCCESS',projected.get('stability_seconds'))
+						if finalized.get('updated') is not True:
+							print('Adaptive learning gap:', finalized.get('reason'), flush=True)
 		except (ValueError,TypeError,KeyError,sqlite3.Error):
 			print('Adaptive stability observation unavailable',flush=True)
-	if 'dependency_refresh' in globals():
+	if 'dependency_refresh' in globals() and 'adaptive_recovery_config' in globals():
 		try:
-			dependency_refresh(DB)
+			settings=adaptive_recovery_config()
+			enabled=settings.get('mode')!='DISABLED' or any(value!='DISABLED' for value in (settings.get('sites') or {}).values())
+			if enabled:
+				dependency_refresh(DB)
 		except (ValueError,TypeError,KeyError,sqlite3.Error):
 			print('Dependency intelligence refresh unavailable',flush=True)
 	resolver_forward_reconciliation_tick()
@@ -3544,9 +3567,25 @@ def resolver_tick(*, runtime_ports=None):
 			if adaptive and adaptive.get('mode')=='ENFORCED':
 				allow_fast=bool(adaptive.get('allow_fast_path')) and allow_fast
 			if adaptive and adaptive.get('mode')=='ENFORCED' and adaptive.get('block_dispatch') and not allow_fast:
+				diagnosis=None
+				if 'adaptive_diagnostic_plan' in globals():
+					checks=['host_health','storage_health','memory_health','dependency_health','application_health']
+					observations=[]
+					if 'dependency_health_snapshot' in globals():
+						snapshot=dependency_health_snapshot(DB)
+						for record in snapshot.get('records') or []:
+							if record.get('status') in ('FAILED','UNREACHABLE','DEGRADED'):
+								observations.append({'check':'storage_health' if record.get('source')=='nas_health' else 'dependency_health','status':record.get('status'),'asset':record.get('asset'),'reason':record.get('reason')})
+					diagnosis=adaptive_diagnostic_plan(DB,ident,generation,checks,observations)
+					diagnosis['observations']=observations
+					diagnosis['storage_unavailable']=any(item.get('check')=='storage_health' for item in observations)
+				with resolver_database.connect(DB) as db:
+					resolver_log(db,ident,'adaptive_diagnostics',{'generation':generation,'diagnosis':diagnosis,'decision':(adaptive.get('decision') or {}).get('decision')})
 				if (adaptive.get('decision') or {}).get('decision')=='ESCALATE_TO_OPERATOR':
 					resolver_move(ident,generation,'escalated',adaptive.get('explanation_sk') or 'Adaptive recovery requires operator review.')
 					return
+				resolver_move(ident,generation,'escalated',(adaptive.get('explanation_sk') or 'Opakovaná oprava je pozastavená.') + (' Úložisko nie je dostupné.' if diagnosis and diagnosis.get('storage_unavailable') else ' Najprv prebieha ohraničená diagnostika.'))
+				return
 			if allow_fast:
 				resolver_move(ident,generation,'resolving','Exact target and prior independently verified repair; recheck all live prerequisites.',next_at=time.time())
 				return

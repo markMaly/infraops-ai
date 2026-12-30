@@ -6,11 +6,22 @@ def dependency_chat_answer(msg, session="legacy", incident=False, resolver_stage
 	"""Answer dependency questions from the stored graph before the model path."""
 	text=str(msg or '')
 	folded=text.lower()
-	markers=('závis','zavis','vypnem','vypadne','switchi','redundant','záloh','zaloh','najkritickej','spôsobilo','sposobilo','zmenilo','nevykonala','starlink')
+	markers=('závis','zavis','vypnem','vypadne','switchi','redundant','záloh','zaloh','najkritickej','spôsobilo','sposobilo','zmenilo','nevykonala','starlink','od neho','od nej','este zavisi','ešte závis')
 	if (not incident) and 'dependency_nl_answer' in globals() and any(marker in folded for marker in markers):
 		try:
 			graph=dependency_graph_load(DB) if 'dependency_graph_load' in globals() else {'nodes':[],'edges':[]}
-			answer=dependency_nl_answer(text,graph,None)
+			context={}
+			try:
+				with sqlite3.connect(DB) as db:
+					prior=db.execute("SELECT content FROM history WHERE session=? AND role='user' ORDER BY rowid DESC LIMIT 1",(session,)).fetchone()
+				if prior and 'dependency_resolve_assets' in globals():
+					resolved=dependency_resolve_assets(prior[0],graph)
+					if resolved.get('matches') and not resolved.get('ambiguous'):
+						context={'asset_id':resolved['matches'][0]['id'],'site':resolved['matches'][0].get('site')}
+			except sqlite3.Error:
+				context={}
+			health=dependency_health_snapshot(DB).get('health') if 'dependency_health_snapshot' in globals() else None
+			answer=dependency_nl_answer(text,graph,health,context=context)
 			unknown='Na túto otázku nemám overený vzťah v grafe. Nič nedomýšľam.'
 			if answer.get('clarification_required') or answer.get('answer_sk')!=unknown or not graph.get('nodes'):
 				reply=answer.get('answer_sk') or unknown

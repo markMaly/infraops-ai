@@ -55,6 +55,9 @@ def adaptive_recovery_decide(context, now=None):
     if memory_status == "MEMORY_UNAVAILABLE" or context.get("missing_identity") or context.get("contradictory_evidence"):
         decision.update(decision="WAIT_FOR_EVIDENCE", reason="memory_or_identity_unavailable", uncertainty="high", next_verification="read_only_diagnostics")
         return decision
+    if context.get("operator_feedback") in ("incorrect_recommendation", "repair_unsuccessful", "incorrect_diagnosis", "additional_review_required"):
+        decision.update(decision="DIAGNOSE_FIRST" if context.get("operator_feedback") != "additional_review_required" else "ESCALATE_TO_OPERATOR", reason="operator_feedback", next_verification="operator_review")
+        return decision
     if context.get("failed_attempt_blocked") or (context.get("cooldown") or {}).get("active"):
         decision.update(
             decision="SUPPRESS_REPEATED_REPAIR",

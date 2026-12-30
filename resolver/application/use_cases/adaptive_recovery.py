@@ -14,6 +14,14 @@ from resolver.application.ports.recovery_memory import (
     recovery_port_open_database,
     recovery_port_persist_decision,
     recovery_port_runtime_restrictions,
+    recovery_port_latest_feedback,
+)
+from resolver.application.ports.dependency_graph import (
+    dependency_port_graph_load,
+    dependency_port_health_snapshot,
+    dependency_port_impact,
+    dependency_port_unified_decision,
+    dependency_ports_ready,
 )
 
 def adaptive_runtime_context_from_case(case, target, settings, correlations, database, now=None):
@@ -92,6 +100,7 @@ def adaptive_runtime_context_from_case(case, target, settings, correlations, dat
         "missing_evidence": freshness.get("state") == "CONFLICTING",
         "upstream_unhealthy": bool(correlations),
         "previous_incidents": [{"incident": item["incident"], "generation": item["generation"], "outcome_state": item["outcome_state"]} for item in (lookup.get("exact") or [])[:5]],
+        "operator_feedback": recovery_port_latest_feedback(database, case.get("fingerprint"), site, device),
         "lookup": lookup,
         "failed": failed,
         "correlations": correlations,
@@ -117,13 +126,13 @@ def adaptive_current_correlations(database, case):
 
 def adaptive_dependency_reevaluation(database, case, target, now=None):
     stamp = observation_time(now)
-    load = globals().get("dependency_graph_load")
-    impact_fn = globals().get("dependency_impact")
     identity = adaptive_identity_from_case(case, target)
-    if not callable(load) or not callable(impact_fn):
-        return {"state": "UNKNOWN", "upstream_unhealthy": False, "reason": "dependency_graph_unavailable", "graph_revision": None}
+    ready = dependency_ports_ready()
+    if not ready.get("ready"):
+        return {"state": "UNKNOWN", "upstream_unhealthy": False, "reason": "dependency_ports_missing", "missing_ports": ready.get("missing"), "graph_revision": None}
     try:
-        graph = load(database, stamp)
+        graph = dependency_port_graph_load(database, stamp)
+        snapshot = dependency_port_health_snapshot(database, stamp)
     except Exception:
         return {"state": "UNKNOWN", "upstream_unhealthy": False, "reason": "dependency_graph_unreadable", "graph_revision": None}
     if not graph or graph.get("status") == "MEMORY_UNAVAILABLE" or not graph.get("nodes"):
@@ -133,24 +142,37 @@ def adaptive_dependency_reevaluation(database, case, target, now=None):
     if asset not in nodes:
         qualified = "%s:%s" % (identity["site"], identity["device"])
         asset = qualified if qualified in nodes else asset
-    health = {}
-    try:
-        with closing(recovery_port_open_database(database)) as db:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='di_health'").fetchone():
-                for row in db.execute("SELECT asset,status,sample_time FROM di_health"):
-                    health[row[0]] = {"status": row[1], "sample_time": row[2]}
-    except sqlite3.Error:
-        health = {}
+    health = snapshot.get("health") if isinstance(snapshot, dict) else {}
+    parents = [edge.get("target") for edge in graph.get("edges") or [] if edge.get("source") == asset]
+    missing_required = [parent for parent in parents if parent not in health]
     failed = [node_id for node_id, sample in health.items() if isinstance(sample, dict) and sample.get("status") == "unhealthy"]
-    impact = impact_fn(graph, failed or [], health, stamp)
+    impact = dependency_port_impact(graph, failed or [], health, stamp)
     upstream = asset in (impact.get("directly_affected") or []) or asset in (impact.get("indirectly_affected") or [])
+    unknown_upstream = bool(missing_required) or any((health.get(parent) or {}).get("status") == "unknown" for parent in parents)
+    if upstream:
+        state = "UNSATISFIED"
+        reason = "upstream_unhealthy"
+    elif missing_required:
+        state = "UNKNOWN"
+        reason = "required_health_missing"
+    elif unknown_upstream:
+        state = "UNKNOWN"
+        reason = "upstream_health_unknown"
+    elif parents and all((health.get(parent) or {}).get("status") == "healthy" for parent in parents):
+        state = "SATISFIED"
+        reason = None
+    else:
+        state = "UNKNOWN"
+        reason = "dependency_set_unresolved"
     return {
-        "state": "UNSATISFIED" if upstream else "SATISFIED" if health else "UNKNOWN",
+        "state": state,
         "upstream_unhealthy": upstream,
         "impact": impact,
+        "health": health,
         "graph_revision": graph.get("digest"),
         "asset": asset,
-        "reason": None if health else "upstream_health_unknown",
+        "reason": reason,
+        "missing_required": missing_required,
     }
 
 def adaptive_apply_runtime_decision(database, case, target, settings, correlations, existing_fast_path, now=None):
@@ -162,20 +184,25 @@ def adaptive_apply_runtime_decision(database, case, target, settings, correlatio
     context["existing_fast_path_ok"] = bool(existing_fast_path)
     context["dependency_reevaluation"] = reevaluation
     unified = None
-    unified_fn = globals().get("dependency_unified_decision")
-    if callable(unified_fn):
-        try:
-            graph = globals().get("dependency_graph_load")
-            loaded = graph(database, now) if callable(graph) else {"nodes": [], "edges": []}
-            unified = unified_fn(
-                {"incident_id": case.get("id"), "generation": case.get("generation"), "site_id": context.get("site"), "asset_id": context.get("device"), "health": {}},
-                loaded,
-                context.get("lookup"),
-                {"emergency_stop": context.get("emergency_stop"), "authorized": settings.get("auto_mode") in ("safe", "full") if isinstance(settings, dict) else False},
-                now,
-            )
-        except Exception:
-            unified = {"recommended_action": "DIAGNOSE_FIRST", "uncertainty": "high", "reason": "unified_decision_unavailable"}
+    try:
+        loaded = dependency_port_graph_load(database, now)
+        snapshot = dependency_port_health_snapshot(database, now)
+        unified = dependency_port_unified_decision(
+            {
+                "incident_id": case.get("id"),
+                "generation": case.get("generation"),
+                "site_id": context.get("site"),
+                "asset_id": reevaluation.get("asset") or context.get("device"),
+                "health": snapshot.get("health") or {},
+                "evidence_revision": snapshot.get("status"),
+            },
+            loaded,
+            context.get("lookup"),
+            {"emergency_stop": context.get("emergency_stop"), "authorized": settings.get("auto_mode") in ("safe", "full") if isinstance(settings, dict) else False},
+            now,
+        )
+    except Exception:
+        unified = {"recommended_action": "DIAGNOSE_FIRST", "uncertainty": "high", "reason": "unified_decision_unavailable"}
     decision = adaptive_recovery_decide(context, now)
     if unified and unified.get("recommended_action") == "RECOVER_UPSTREAM_FIRST" and decision.get("decision") not in ("ESCALATE_TO_OPERATOR", "SUPPRESS_REPEATED_REPAIR"):
         if reevaluation.get("upstream_unhealthy") or context.get("upstream_unhealthy"):

@@ -42,6 +42,7 @@ from resolver.infrastructure.persistence.recovery_memory import (
     adaptive_stability_observe,
     adaptive_stability_project,
     adaptive_stability_schedule,
+    adaptive_recovery_open_episode,
 )
 
 __all__ = [name for name in globals() if name.startswith("adaptive_") or name.startswith("render_")]

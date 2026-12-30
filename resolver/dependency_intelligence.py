@@ -29,6 +29,10 @@ from resolver.infrastructure.persistence.dependency_graph import (
     dependency_graph_persist,
     dependency_history_compare,
     dependency_intelligence_ensure_schema,
+    dependency_health_project,
+    dependency_health_snapshot,
+    dependency_learn_from_history,
+    dependency_candidate_decide,
 )
 
 __all__ = [name for name in globals() if name.startswith("dependency_") or name.startswith("canonical_")]

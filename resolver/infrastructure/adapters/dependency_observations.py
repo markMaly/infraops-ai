@@ -303,5 +303,10 @@ def dependency_discover(database, observations=None, now=None, allow_network=Fal
 
 
 from resolver.application.ports.dependency_graph import bind_dependency_graph
+from resolver.domain.dependencies.evaluation import dependency_impact, dependency_unified_decision
 
-bind_dependency_graph(dependency_discover=dependency_discover)
+bind_dependency_graph(
+    dependency_discover=dependency_discover,
+    dependency_impact=dependency_impact,
+    dependency_unified_decision=dependency_unified_decision,
+)

@@ -212,12 +212,34 @@ class AuditRemediationTests(unittest.TestCase):
         self.assertTrue(callable(module.dependency_port_open_database))
         module.resolver_tick()
 
-    def test_runtime_calls_unified_decision(self):
-        source = Path("resolver/application/use_cases/adaptive_recovery.py").read_text(encoding="utf-8")
-        self.assertIn("dependency_unified_decision", source)
-        runtime = Path("resolver/runtime.py").read_text(encoding="utf-8")
-        self.assertIn("adaptive_apply_runtime_decision", runtime)
-        self.assertIn("adaptive_pre_dispatch_guard", runtime)
+    def test_runtime_decision_uses_health_and_graph(self):
+        from resolver.adaptive_recovery import adaptive_apply_runtime_decision, adaptive_recovery_migrate
+        from resolver.dependency_intelligence import dependency_graph_persist, dependency_health_project
+        adaptive_recovery_migrate(self.db, NOW)
+        dependency_graph_persist(self.db, {
+            "nodes": [
+                {"id": "nas", "node_type": "STORAGE", "site": "malachov", "label": "nas"},
+                {"id": "plex", "node_type": "APPLICATION", "site": "malachov", "label": "plex"},
+            ],
+            "edges": [{
+                "id": "plex-nas", "source": "plex", "target": "nas", "rel_type": "DEPENDS_ON", "direction": "forward",
+                "site": "malachov", "evidence_source": "operator", "discovered": NOW, "last_verified": NOW,
+                "confidence": "CONFIRMED", "verification_status": "confirmed", "conditions": "{}", "criticality": "mandatory",
+            }],
+        }, NOW)
+        dependency_health_project(self.db, [{"asset": "nas", "site": "malachov", "status": "FAILED", "source": "nas_health", "sample_time": NOW, "freshness": "FRESH", "confidence": "OBSERVED"}], NOW)
+        applied = adaptive_apply_runtime_decision(
+            self.db,
+            {"id": "inc", "generation": 1, "fingerprint": "fp", "event": json.dumps({"labels": {"site": "malachov"}})},
+            {"kind": "docker", "device": "plex", "service": "plex"},
+            {"emergency_stop": False, "auto_mode": "full"},
+            [],
+            False,
+            NOW,
+        )
+        self.assertEqual(applied["decision"]["decision"], "INVESTIGATE_UPSTREAM")
+        self.assertTrue(applied["block_dispatch"])
+        self.assertEqual(applied["decision"]["participants"]["unified"], applied["decision"]["unified"]["recommended_action"])
 
 
 if __name__ == "__main__":

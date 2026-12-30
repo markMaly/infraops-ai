@@ -71,9 +71,20 @@ def adaptive_recovery_ensure_schema(db):
             PRIMARY KEY (incident, generation, checkpoint))"""
     )
     cols = {row[1] for row in db.execute("PRAGMA table_info(adaptive_stability)")}
-    for name, decl in (("sample_time", "REAL"), ("sample_source", "TEXT"), ("target_identity", "TEXT"), ("enrollment_digest", "TEXT"), ("retry_count", "INTEGER")):
+    for name, decl in (
+        ("sample_time", "REAL"), ("sample_source", "TEXT"), ("target_identity", "TEXT"),
+        ("enrollment_digest", "TEXT"), ("retry_count", "INTEGER"), ("target_kind", "TEXT"),
+        ("service", "TEXT"), ("fingerprint", "TEXT"), ("enrollment_revision", "TEXT"),
+        ("target_hash", "TEXT"), ("dispatch_id", "TEXT"), ("action", "TEXT"),
+    ):
         if name not in cols:
             db.execute("ALTER TABLE adaptive_stability ADD COLUMN %s %s" % (name, decl))
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS adaptive_learning_gaps (
+            incident TEXT NOT NULL, generation INTEGER NOT NULL, reason TEXT NOT NULL,
+            evidence TEXT NOT NULL, observed REAL NOT NULL,
+            PRIMARY KEY (incident, generation, reason))"""
+    )
     db.execute(
         """CREATE TABLE IF NOT EXISTS adaptive_cooldowns (
             site TEXT NOT NULL, device TEXT NOT NULL, fingerprint TEXT NOT NULL,
@@ -93,6 +104,10 @@ def adaptive_recovery_ensure_schema(db):
             reason TEXT NOT NULL, submitted REAL NOT NULL,
             PRIMARY KEY (incident, generation, verdict))"""
     )
+    feedback_cols = {row[1] for row in db.execute("PRAGMA table_info(adaptive_feedback)")}
+    for name, decl in (("operator", "TEXT"), ("decision", "TEXT"), ("target", "TEXT"), ("site", "TEXT"), ("fingerprint", "TEXT")):
+        if name not in feedback_cols:
+            db.execute("ALTER TABLE adaptive_feedback ADD COLUMN %s %s" % (name, decl))
     db.execute(
         """CREATE TABLE IF NOT EXISTS adaptive_diagnostics (
             incident TEXT NOT NULL, generation INTEGER NOT NULL, check_id TEXT NOT NULL,
@@ -352,9 +367,10 @@ def adaptive_cooldown_start(database, site, device, fingerprint, action_id, enro
         db.commit()
     return {"started": stamp, "expires": expires, "extended": False, "authority": "none"}
 
-def adaptive_stability_schedule(database, incident, generation, site, device, action_id, verified_at, now=None):
+def adaptive_stability_schedule(database, incident, generation, site, device, action_id, verified_at, now=None, identity=None):
     stamp = observation_time(now)
     cfg = adaptive_recovery_config()
+    identity = identity if isinstance(identity, dict) else {}
     checkpoints = (("immediate", 0), ("m5", cfg["checkpoint_m5"]), ("m30", cfg["checkpoint_m30"]))
     with closing(_adaptive_sqlite(database)) as db:
         db.execute("BEGIN IMMEDIATE")
@@ -362,12 +378,42 @@ def adaptive_stability_schedule(database, incident, generation, site, device, ac
         for name, delay in checkpoints:
             db.execute(
                 """INSERT OR IGNORE INTO adaptive_stability(
-                    incident,generation,site,device,action_id,verified_at,checkpoint,due_at,observed_at,sample_status,projection)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                (incident, generation, site, device, action_id, verified_at, name, verified_at + delay, stamp if delay == 0 else None, "healthy" if delay == 0 else None, "verified" if delay == 0 else "pending"),
+                    incident,generation,site,device,action_id,verified_at,checkpoint,due_at,observed_at,sample_status,projection,
+                    target_identity,enrollment_digest,target_kind,service,fingerprint,enrollment_revision,target_hash,dispatch_id,action)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    incident, generation, site, device, action_id, verified_at, name, verified_at + delay,
+                    stamp if delay == 0 else None, "healthy" if delay == 0 else None, "verified" if delay == 0 else "pending",
+                    identity.get("target_identity"), identity.get("enrollment_digest"), identity.get("kind"),
+                    identity.get("service") or device, identity.get("fingerprint"), identity.get("enrollment_revision"),
+                    identity.get("target_hash"), identity.get("dispatch_id"), identity.get("action"),
+                ),
             )
         db.commit()
     return {"scheduled": [name for name, _ in checkpoints], "reservation_held": False, "authority": "none"}
+
+
+def adaptive_recovery_open_episode(database, record, identity, verified_at, now=None):
+    """Create the durable recovery record before stability observation begins."""
+    stamp = observation_time(now)
+    payload = dict(record)
+    payload.update({
+        "site": identity["site"],
+        "device": identity["device"],
+        "service": identity["service"],
+        "enrollment_digest": identity["enrollment_digest"],
+        "action_id": identity["action_id"],
+        "outcome_state": "UNVERIFIED",
+        "verification_result": payload.get("verification_result") or "independent",
+        "uncertainty": "stability_pending",
+        "evidence_ts": verified_at,
+    })
+    stored = adaptive_memory_record(database, payload, stamp)
+    scheduled = adaptive_stability_schedule(
+        database, payload["incident"], payload["generation"], identity["site"], identity["device"],
+        identity["action_id"], verified_at, stamp, identity={**identity, "fingerprint": payload.get("fingerprint"), "dispatch_id": payload.get("dispatch_id")},
+    )
+    return {"memory": stored, "stability": scheduled, "lifecycle": "STABILITY_PENDING", "authority": "none"}
 
 def adaptive_stability_observe(database, incident, generation, checkpoint, sample, now=None):
     stamp = observation_time(now)
@@ -502,7 +548,8 @@ def adaptive_stability_due(database, now=None):
         with closing(_adaptive_sqlite(database)) as db:
             adaptive_recovery_ensure_schema(db)
             rows = db.execute(
-                """SELECT incident,generation,site,device,action_id,checkpoint,due_at
+                """SELECT incident,generation,site,device,action_id,checkpoint,due_at,target_kind,service,fingerprint,
+                          enrollment_digest,enrollment_revision,target_hash,dispatch_id,action,target_identity
                    FROM adaptive_stability WHERE projection='pending' AND due_at<=? LIMIT 50""",
                 (stamp,),
             ).fetchall()
@@ -510,7 +557,12 @@ def adaptive_stability_due(database, now=None):
     except sqlite3.Error:
         return []
     return [
-        {"incident": r[0], "generation": r[1], "site": r[2], "device": r[3], "action_id": r[4], "checkpoint": r[5], "due_at": r[6]}
+        {
+            "incident": r[0], "generation": r[1], "site": r[2], "device": r[3], "action_id": r[4],
+            "checkpoint": r[5], "due_at": r[6], "kind": r[7], "service": r[8], "fingerprint": r[9],
+            "enrollment_digest": r[10], "enrollment_revision": r[11], "target_hash": r[12],
+            "dispatch_id": r[13], "action": r[14], "target_identity": r[15],
+        }
         for r in rows
     ]
 
@@ -537,25 +589,48 @@ def adaptive_diagnostic_plan(database, incident, generation, allowed_checks, obs
         return {"checks": [], "state": "MEMORY_UNAVAILABLE", "authority": "none"}
     return {"checks": selected, "completed": done, "budget_remaining": budget, "authority": "none", "writes": False}
 
-def adaptive_feedback_record(database, incident, generation, verdict, reason="", now=None):
+def adaptive_feedback_record(database, incident, generation, verdict, reason="", now=None, operator=None, decision=None, target=None, site=None, fingerprint=None):
     stamp = observation_time(now)
     if verdict not in FEEDBACK_VERDICTS:
         raise ValueError("Invalid adaptive feedback verdict")
+    if not operator or not site:
+        raise ValueError("Feedback requires operator and site")
     text = str(reason or "")[:240]
     _reject_secrets(text)
+    _reject_secrets(str(operator))
     with closing(_adaptive_sqlite(database)) as db:
         db.execute("BEGIN IMMEDIATE")
         adaptive_recovery_ensure_schema(db)
         db.execute(
-            "INSERT OR IGNORE INTO adaptive_feedback(incident,generation,verdict,reason,submitted) VALUES (?,?,?,?,?)",
-            (incident, int(generation), verdict, text, stamp),
+            """INSERT OR IGNORE INTO adaptive_feedback(incident,generation,verdict,reason,submitted,operator,decision,target,site,fingerprint)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (incident, int(generation), verdict, text, stamp, str(operator)[:128], None if not decision else str(decision)[:64], None if not target else str(target)[:128], str(site)[:64], None if not fingerprint else str(fingerprint)[:256]),
         )
         db.commit()
         row = db.execute(
-            "SELECT verdict,reason,submitted FROM adaptive_feedback WHERE incident=? AND generation=? AND verdict=?",
+            "SELECT verdict,reason,submitted,operator,site FROM adaptive_feedback WHERE incident=? AND generation=? AND verdict=?",
             (incident, int(generation), verdict),
         ).fetchone()
-    return {"recorded": True, "verdict": row[0], "grants_authority": False, "rewrites_history": False, "authority": "none"}
+    return {"recorded": True, "verdict": row[0], "operator": row[3], "site": row[4], "grants_authority": False, "rewrites_history": False, "clears_restrictions": False, "authority": "none"}
+
+
+def adaptive_latest_feedback(database, fingerprint, site, device):
+    try:
+        with closing(_adaptive_sqlite(database)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='adaptive_feedback'").fetchone():
+                return None
+            cols = {row[1] for row in db.execute("PRAGMA table_info(adaptive_feedback)")}
+            if "site" not in cols:
+                return None
+            row = db.execute(
+                """SELECT verdict FROM adaptive_feedback
+                   WHERE site=? AND (fingerprint=? OR target=?)
+                   ORDER BY submitted DESC LIMIT 1""",
+                (site, fingerprint or "", device or ""),
+            ).fetchone()
+            return None if not row else row[0]
+    except sqlite3.Error:
+        return None
 
 def adaptive_learning_stats(database, now=None):
     stamp = observation_time(now)
@@ -733,8 +808,12 @@ def adaptive_memory_finalize(database, incident, generation, outcome, stability_
         adaptive_recovery_ensure_schema(db)
         row = db.execute("SELECT outcome_state FROM adaptive_incident_memory WHERE incident=? AND generation=?", (incident, int(generation))).fetchone()
         if not row:
+            db.execute(
+                "INSERT OR REPLACE INTO adaptive_learning_gaps(incident,generation,reason,evidence,observed) VALUES (?,?,?,?,?)",
+                (incident, int(generation), "record_absent", json.dumps({"outcome": outcome, "stability_seconds": stability_seconds}), stamp),
+            )
             db.commit()
-            return {"updated": False, "reason": "record_absent", "authority": "none"}
+            return {"updated": False, "reason": "record_absent", "inconsistency": True, "learning_applied": False, "authority": "none"}
         if row[0] == "RELAPSED" and outcome == "VERIFIED_SUCCESS":
             db.commit()
             return {"updated": False, "reason": "relapse_preserved", "authority": "none"}
@@ -768,5 +847,6 @@ bind_recovery_memory(
     adaptive_cooldown_get=adaptive_cooldown_get,
     adaptive_persist_decision=adaptive_persist_decision,
     adaptive_runtime_restrictions=adaptive_runtime_restrictions,
+    adaptive_latest_feedback=adaptive_latest_feedback,
     open_recovery_database=_adaptive_sqlite,
 )

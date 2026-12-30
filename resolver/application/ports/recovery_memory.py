@@ -36,3 +36,7 @@ def recovery_port_runtime_restrictions(*args, **kwargs):
 
 def recovery_port_open_database(*args, **kwargs):
     return invoke_recovery_memory("open_recovery_database", *args, **kwargs)
+
+
+def recovery_port_latest_feedback(*args, **kwargs):
+    return invoke_recovery_memory("adaptive_latest_feedback", *args, **kwargs)

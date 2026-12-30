@@ -30,3 +30,7 @@ Confidence states are `CONFIRMED`, `OBSERVED`, `INFERRED`, `UNVERIFIED`, `CONFLI
 ## HTTP
 
 Admin routes: `/dependency-intelligence`, `/dependency-intelligence/what-if`, `/dependency-intelligence/ask`, `/dependency-intelligence/correction`.
+
+## Runtime ports
+
+Package mode and the generated runtime load the graph, health projection, impact, and unified decision through explicit ports. A missing port is reported. Health comes from approved monitoring tables. A missing health row is `UNKNOWN`, not healthy. Refresh reuses a snapshot while the evidence digest is unchanged and younger than the bound interval.

@@ -62,6 +62,16 @@ def dependency_intelligence_ensure_schema(db):
             seq INTEGER PRIMARY KEY, change_type TEXT NOT NULL, subject TEXT NOT NULL,
             evidence TEXT NOT NULL, observed REAL NOT NULL, verified INTEGER NOT NULL)"""
     )
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS di_health (
+            asset TEXT PRIMARY KEY, site TEXT NOT NULL, status TEXT NOT NULL, source TEXT NOT NULL,
+            sample_time REAL, last_success REAL, enrollment TEXT, confidence TEXT NOT NULL,
+            freshness TEXT NOT NULL, reason TEXT, graph_revision TEXT, observed REAL NOT NULL)"""
+    )
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS di_refresh_meta (
+            key TEXT PRIMARY KEY, value TEXT NOT NULL)"""
+    )
 
 def dependency_graph_persist(database, graph, now=None):
     stamp = observation_time(now)
@@ -138,7 +148,14 @@ def dependency_graph_load(database, now=None, max_age=3600):
             db.commit()
     except sqlite3.Error:
         return {"nodes": [], "edges": [], "status": "MEMORY_UNAVAILABLE", "authority": "none"}
-    loaded = {"nodes": nodes, "edges": edges, "status": "OK", "authority": "none"}
+    digest = None
+    try:
+        with closing(_dependency_sqlite(database)) as db:
+            row = db.execute("SELECT digest FROM di_snapshots ORDER BY seq DESC LIMIT 1").fetchone()
+            digest = None if not row else row[0]
+    except sqlite3.Error:
+        digest = None
+    loaded = {"nodes": nodes, "edges": edges, "status": "OK", "digest": digest, "revision": digest, "authority": "none"}
     _GRAPH_CACHE[cache_key] = loaded
     return json.loads(json.dumps(loaded))
 
@@ -178,6 +195,293 @@ def dependency_history_compare(database, earlier, later):
     }
 
 
+HEALTH_STATES = (
+    "HEALTHY", "DEGRADED", "FAILED", "UNREACHABLE", "RECOVERING", "UNKNOWN", "STALE", "MAINTENANCE",
+)
+
+
+def _monitor_status(raw):
+    text = str(raw or "").lower()
+    if text in ("healthy", "observed_normal", "ok", "up", "active"):
+        return "HEALTHY"
+    if text in ("degraded", "capacity_warning", "partial"):
+        return "DEGRADED"
+    if text in ("failed", "health_warning", "down", "unhealthy", "critical"):
+        return "FAILED"
+    if text in ("unreachable", "timeout"):
+        return "UNREACHABLE"
+    if text in ("recovering",):
+        return "RECOVERING"
+    if text in ("maintenance",):
+        return "MAINTENANCE"
+    if text in ("stale",):
+        return "STALE"
+    return "UNKNOWN"
+
+
+def dependency_health_collect(database, now=None):
+    """Project approved monitoring tables. Missing rows stay absent, never healthy."""
+    stamp = observation_time(now)
+    samples = []
+    sources = (
+        ("nas_health_latest", "SELECT device,observed,result FROM nas_health_latest", "nas_health"),
+        ("mikrotik_router_health_latest", "SELECT device,observed,result FROM mikrotik_router_health_latest", "mikrotik_router_health"),
+        ("wan_health", "SELECT id,observed,result FROM wan_health", "wan_health"),
+        ("fibaro_health_latest", "SELECT device,observed,result FROM fibaro_health_latest", "fibaro_health"),
+    )
+    try:
+        with closing(_dependency_sqlite(database)) as db:
+            present = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for table, query, source in sources:
+                if table not in present:
+                    continue
+                if table == "nas_health_latest":
+                    worst = {}
+                    for device, kind, resource, observed, raw in db.execute("SELECT device,kind,resource,observed,result FROM nas_health_latest"):
+                        try:
+                            payload = json.loads(raw) if isinstance(raw, str) else {}
+                        except (TypeError, ValueError):
+                            payload = {}
+                        status = _monitor_status(payload.get("status"))
+                        current = worst.get(device)
+                        rank = {"FAILED": 4, "UNREACHABLE": 4, "DEGRADED": 3, "UNKNOWN": 2, "STALE": 2, "HEALTHY": 1}
+                        if current is None or rank.get(status, 2) >= rank.get(current["status"], 2):
+                            worst[device] = {
+                                "asset": device, "site": payload.get("site") or "legacy", "status": status,
+                                "source": source, "sample_time": payload.get("sample_time") or observed,
+                                "last_success": observed if status == "HEALTHY" else None,
+                                "enrollment": payload.get("resource"), "confidence": "OBSERVED",
+                                "reason": None if status == "HEALTHY" else payload.get("status") or "nas_health_not_healthy",
+                            }
+                    samples.extend(worst.values())
+                    continue
+                for asset, observed, raw in db.execute(query):
+                    try:
+                        payload = json.loads(raw) if isinstance(raw, str) else {}
+                    except (TypeError, ValueError):
+                        payload = {}
+                    status = _monitor_status(payload.get("status"))
+                    samples.append({
+                        "asset": asset, "site": payload.get("site") or "legacy", "status": status,
+                        "source": source, "sample_time": payload.get("sample_time") or observed,
+                        "last_success": observed if status == "HEALTHY" else None,
+                        "enrollment": payload.get("device") or asset, "confidence": "OBSERVED",
+                        "reason": None if status == "HEALTHY" else payload.get("status") or "monitoring_not_healthy",
+                    })
+    except sqlite3.Error:
+        return []
+    for sample in samples:
+        sample_time = sample.get("sample_time")
+        if not finite_measurement(sample_time) or stamp - float(sample_time) > 120:
+            if sample["status"] == "HEALTHY":
+                sample["status"] = "STALE"
+                sample["reason"] = "sample_stale"
+        sample["freshness"] = "FRESH" if sample["status"] not in ("STALE", "UNKNOWN") and finite_measurement(sample.get("sample_time")) and stamp - float(sample["sample_time"]) <= 120 else "STALE" if sample["status"] == "STALE" else "UNKNOWN"
+        sample["observed"] = stamp
+    return samples
+
+
+def dependency_health_project(database, samples=None, now=None, graph_revision=None):
+    stamp = observation_time(now)
+    rows = dependency_health_collect(database, stamp) if samples is None else list(samples)
+    with closing(_dependency_sqlite(database)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        dependency_intelligence_ensure_schema(db)
+        for sample in rows:
+            if not isinstance(sample, dict) or not sample.get("asset"):
+                continue
+            status = sample.get("status") if sample.get("status") in HEALTH_STATES else _monitor_status(sample.get("status"))
+            db.execute(
+                """INSERT OR REPLACE INTO di_health(
+                    asset,site,status,source,sample_time,last_success,enrollment,confidence,freshness,reason,graph_revision,observed)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    str(sample["asset"])[:128], str(sample.get("site") or "legacy")[:64], status,
+                    str(sample.get("source") or "monitoring")[:64], sample.get("sample_time"), sample.get("last_success"),
+                    None if not sample.get("enrollment") else str(sample.get("enrollment"))[:128],
+                    str(sample.get("confidence") or "OBSERVED")[:32], str(sample.get("freshness") or "UNKNOWN")[:16],
+                    None if not sample.get("reason") else str(sample.get("reason"))[:240],
+                    graph_revision, stamp,
+                ),
+            )
+        db.commit()
+    return dependency_health_snapshot(database, stamp)
+
+
+def dependency_health_snapshot(database, now=None):
+    stamp = observation_time(now)
+    health = {}
+    records = []
+    missing_writer = False
+    try:
+        with closing(_dependency_sqlite(database)) as db:
+            dependency_intelligence_ensure_schema(db)
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='di_health'").fetchone():
+                missing_writer = True
+            else:
+                for row in db.execute("SELECT asset,site,status,source,sample_time,last_success,enrollment,confidence,freshness,reason,graph_revision,observed FROM di_health"):
+                    record = dict(zip(("asset", "site", "status", "source", "sample_time", "last_success", "enrollment", "confidence", "freshness", "reason", "graph_revision", "observed"), row))
+                    status = record["status"]
+                    sample_time = record["sample_time"]
+                    if status == "HEALTHY" and (not finite_measurement(sample_time) or stamp - float(sample_time) > 120 or float(sample_time) > stamp + 5):
+                        status = "STALE"
+                        record["status"] = "STALE"
+                        record["reason"] = "sample_stale"
+                    evaluation = "healthy" if status == "HEALTHY" else "unhealthy" if status in ("FAILED", "UNREACHABLE", "DEGRADED") else "unknown"
+                    health[record["asset"]] = {"status": evaluation, "sample_time": sample_time, "state": status, "source": record["source"], "reason": record["reason"]}
+                    records.append(record)
+            db.commit()
+    except sqlite3.Error:
+        return {"health": {}, "records": [], "status": "MONITORING_UNAVAILABLE", "missing_is_not_healthy": True, "authority": "none"}
+    return {
+        "health": health,
+        "records": records,
+        "status": "OK" if records else "EMPTY",
+        "missing_is_not_healthy": True,
+        "writer_present": not missing_writer,
+        "authority": "none",
+    }
+
+
+def dependency_refresh_state(database):
+    try:
+        with closing(_dependency_sqlite(database)) as db:
+            dependency_intelligence_ensure_schema(db)
+            row = db.execute("SELECT value FROM di_refresh_meta WHERE key='last_refresh'").fetchone()
+            digest = db.execute("SELECT value FROM di_refresh_meta WHERE key='evidence_digest'").fetchone()
+            return {"last_refresh": None if not row else float(row[0]), "evidence_digest": None if not digest else digest[0]}
+    except (sqlite3.Error, TypeError, ValueError):
+        return {"last_refresh": None, "evidence_digest": None}
+
+
+def dependency_refresh_mark(database, evidence_digest, now=None):
+    stamp = observation_time(now)
+    with closing(_dependency_sqlite(database)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        dependency_intelligence_ensure_schema(db)
+        db.execute("INSERT OR REPLACE INTO di_refresh_meta(key,value) VALUES ('last_refresh',?)", (str(stamp),))
+        db.execute("INSERT OR REPLACE INTO di_refresh_meta(key,value) VALUES ('evidence_digest',?)", (str(evidence_digest),))
+        db.commit()
+
+
+def dependency_learn_from_history(database, now=None):
+    """Propose dependency candidates from independent verified recoveries. Never confirms them."""
+    stamp = observation_time(now)
+    recoveries = []
+    try:
+        with closing(_dependency_sqlite(database)) as db:
+            dependency_intelligence_ensure_schema(db)
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='adaptive_incident_memory'").fetchone():
+                recoveries = db.execute(
+                    """SELECT incident,generation,site,device,service,evidence_ts,outcome_state
+                       FROM adaptive_incident_memory
+                       WHERE outcome_state='VERIFIED_SUCCESS' AND verification_result='independent'
+                       ORDER BY evidence_ts"""
+                ).fetchall()
+            existing = {row[0]: row for row in db.execute("SELECT id,sample_size,operator_decision,supporting FROM di_candidates")}
+    except sqlite3.Error:
+        return {"candidates": [], "status": "MEMORY_UNAVAILABLE", "authority": "none"}
+    proposals = []
+    by_site = {}
+    for incident, generation, site, device, service, evidence_ts, outcome in recoveries:
+        by_site.setdefault(site, []).append({"incident": incident, "generation": generation, "device": device or service, "evidence_ts": evidence_ts})
+    for site, rows in by_site.items():
+        devices = sorted({row["device"] for row in rows if row["device"]})
+        for upstream in devices:
+            for downstream in devices:
+                if upstream == downstream:
+                    continue
+                supporting = []
+                seen = set()
+                for row in rows:
+                    if row["device"] != downstream or row["incident"] in seen:
+                        continue
+                    prior = [item for item in rows if item["device"] == upstream and item["evidence_ts"] <= row["evidence_ts"] and item["incident"] != row["incident"]]
+                    if prior:
+                        supporting.append(row["incident"])
+                        seen.add(row["incident"])
+                if len(supporting) < 5:
+                    continue
+                ident = hashlib.sha256(("%s:%s:%s" % (site, downstream, upstream)).encode()).hexdigest()
+                previous = existing.get(ident)
+                if previous and previous[2] == "reject" and int(previous[1] or 0) >= len(supporting):
+                    continue
+                proposal = {
+                    "id": ident,
+                    "source": downstream,
+                    "target": upstream,
+                    "site": site,
+                    "supporting": supporting,
+                    "sample_size": len(supporting),
+                    "confidence": "INFERRED",
+                    "operator_decision": "unreviewed",
+                    "confirmed": False,
+                    "proposal_sk": "Opakovane som videla, že %s sa obnovilo až po %s. Toto je kandidát, nie potvrdená závislosť." % (downstream, upstream),
+                    "correlation_is_not_dependency": True,
+                }
+                proposals.append(proposal)
+    with closing(_dependency_sqlite(database)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        dependency_intelligence_ensure_schema(db)
+        for proposal in proposals:
+            db.execute(
+                """INSERT OR REPLACE INTO di_candidates(id,source,target,supporting,contradictory,sample_size,first_seen,last_seen,confidence,operator_decision)
+                   VALUES (?,?,?,?,?,?,COALESCE((SELECT first_seen FROM di_candidates WHERE id=?),?),?,?,?)""",
+                (
+                    proposal["id"], proposal["source"], proposal["target"], json.dumps(proposal["supporting"]), "[]",
+                    proposal["sample_size"], proposal["id"], stamp, stamp, proposal["confidence"], "unreviewed",
+                ),
+            )
+        db.commit()
+    return {"candidates": proposals, "confirmed": False, "authority": "none"}
+
+
+def dependency_candidate_decide(database, candidate_id, action, now=None):
+    stamp = observation_time(now)
+    if action not in ("confirm", "reject", "correct"):
+        raise ValueError("Invalid candidate decision")
+    with closing(_dependency_sqlite(database)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        dependency_intelligence_ensure_schema(db)
+        row = db.execute("SELECT source,target,supporting,sample_size FROM di_candidates WHERE id=?", (candidate_id,)).fetchone()
+        if not row:
+            db.commit()
+            return {"updated": False, "reason": "candidate_absent", "authority": "none"}
+        db.execute("UPDATE di_candidates SET operator_decision=?, last_seen=? WHERE id=?", (action, stamp, candidate_id))
+        if action == "confirm":
+            edge_id = hashlib.sha256(("%s>%s:DEPENDS_ON" % (row[0], row[1])).encode()).hexdigest()
+            db.execute(
+                """INSERT OR REPLACE INTO di_corrections(edge_id,action,payload,observed) VALUES (?,?,?,?)""",
+                (edge_id, "confirm", json.dumps({"id": edge_id, "source": row[0], "target": row[1], "rel_type": "DEPENDS_ON", "confidence": "CONFIRMED", "site": "legacy", "evidence_source": "operator", "criticality": "mandatory", "direction": "forward", "discovered": stamp, "last_verified": stamp, "verification_status": "confirmed", "conditions": "{}", "manual": 1}), stamp),
+            )
+        db.commit()
+    _GRAPH_CACHE.clear()
+    return {"updated": True, "action": action, "graph_confirmed": action == "confirm", "authority": "none"}
+
+
+def dependency_evidence_digest(database):
+    parts = []
+    try:
+        with closing(_dependency_sqlite(database)) as db:
+            present = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for table, column in (
+                ("nas_health_latest", "observed"),
+                ("mikrotik_router_health_latest", "observed"),
+                ("wan_health", "observed"),
+                ("topology_inventory", "device"),
+                ("dependency_memory", "source"),
+                ("monitoring_targets", "target"),
+                ("di_corrections", "observed"),
+            ):
+                if table not in present:
+                    continue
+                row = db.execute("SELECT COUNT(*), MAX(%s) FROM %s" % (column, table)).fetchone()
+                parts.append("%s:%s:%s" % (table, row[0], row[1]))
+    except sqlite3.Error:
+        return "unavailable"
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()
+
+
 from resolver.application.ports.dependency_graph import bind_dependency_graph
 
 bind_dependency_graph(
@@ -185,4 +489,10 @@ bind_dependency_graph(
     dependency_graph_load=dependency_graph_load,
     dependency_intelligence_ensure_schema=dependency_intelligence_ensure_schema,
     open_dependency_database=_dependency_sqlite,
+    dependency_health_snapshot=dependency_health_snapshot,
+    dependency_health_project=dependency_health_project,
+    dependency_refresh_state=dependency_refresh_state,
+    dependency_refresh_mark=dependency_refresh_mark,
+    dependency_evidence_digest=dependency_evidence_digest,
+    dependency_learn_from_history=dependency_learn_from_history,
 )
