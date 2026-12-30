@@ -8,12 +8,12 @@ from resolver.domain.contracts.observation_clock import observation_time
 from resolver.domain.recovery.decisions import _stable_first_attempts, adaptive_evidence_freshness, adaptive_recovery_decide, adaptive_slovak_explanation
 from resolver.domain.recovery.identity import adaptive_identity_from_case, adaptive_legacy_recovery_identity
 from resolver.application.ports.recovery_memory import (
-    recovery_port_cooldown_get as adaptive_cooldown_get,
-    recovery_port_failed_attempt_lookup as adaptive_failed_attempt_lookup,
-    recovery_port_memory_lookup as adaptive_memory_lookup,
-    recovery_port_open_database as open_recovery_database,
-    recovery_port_persist_decision as adaptive_persist_decision,
-    recovery_port_runtime_restrictions as adaptive_runtime_restrictions,
+    recovery_port_cooldown_get,
+    recovery_port_failed_attempt_lookup,
+    recovery_port_memory_lookup,
+    recovery_port_open_database,
+    recovery_port_persist_decision,
+    recovery_port_runtime_restrictions,
 )
 
 def adaptive_runtime_context_from_case(case, target, settings, correlations, database, now=None):
@@ -26,34 +26,34 @@ def adaptive_runtime_context_from_case(case, target, settings, correlations, dat
     revision = identity["enrollment_digest"]
     target_hash = identity["target_hash"]
     mode = adaptive_recovery_mode(site)
-    lookup = adaptive_memory_lookup(database, site=site, device=device, fingerprint=case.get("fingerprint"), enrollment_digest=revision, now=stamp, service=service)
-    failed = adaptive_failed_attempt_lookup(database, case.get("fingerprint"), action_id, target_hash, revision, stamp)
+    lookup = recovery_port_memory_lookup(database, site=site, device=device, fingerprint=case.get("fingerprint"), enrollment_digest=revision, now=stamp, service=service)
+    failed = recovery_port_failed_attempt_lookup(database, case.get("fingerprint"), action_id, target_hash, revision, stamp)
     legacy = adaptive_legacy_recovery_identity(site, identity["kind"] if identity["kind"] != "ubuntu" else ("service" if (target or {}).get("kind") == "ubuntu" else identity["kind"]), device)
     # Historical ubuntu records used kind service in the digest.
     legacy_candidates = [legacy, adaptive_legacy_recovery_identity(site, "service", device), adaptive_legacy_recovery_identity(site, identity["kind"], device)]
     legacy_match = None
     if failed.get("state") == "EMPTY":
         for candidate in legacy_candidates:
-            prior = adaptive_failed_attempt_lookup(database, case.get("fingerprint"), action_id, candidate["target_hash"], candidate["enrollment_digest"], stamp)
+            prior = recovery_port_failed_attempt_lookup(database, case.get("fingerprint"), action_id, candidate["target_hash"], candidate["enrollment_digest"], stamp)
             if prior.get("blocked") and prior.get("state") == "VERIFIED_FAILURE":
                 failed = {**prior, "legacy_identity": True, "reason": prior.get("reason") or "legacy_identity"}
                 legacy_match = candidate
                 break
     if lookup.get("status") == "EMPTY":
         for candidate in legacy_candidates:
-            prior_memory = adaptive_memory_lookup(database, site=site, device=device, fingerprint=case.get("fingerprint"), enrollment_digest=candidate["enrollment_digest"], now=stamp, service=device)
+            prior_memory = recovery_port_memory_lookup(database, site=site, device=device, fingerprint=case.get("fingerprint"), enrollment_digest=candidate["enrollment_digest"], now=stamp, service=device)
             if prior_memory.get("exact"):
                 lookup = {**prior_memory, "legacy_identity": True}
                 break
-    cooldown = adaptive_cooldown_get(database, site, device, case.get("fingerprint"), action_id, revision, stamp)
+    cooldown = recovery_port_cooldown_get(database, site, device, case.get("fingerprint"), action_id, revision, stamp)
     if not cooldown.get("active"):
         for candidate in legacy_candidates:
-            prior_cool = adaptive_cooldown_get(database, site, device, case.get("fingerprint"), action_id, candidate["enrollment_digest"], stamp)
+            prior_cool = recovery_port_cooldown_get(database, site, device, case.get("fingerprint"), action_id, candidate["enrollment_digest"], stamp)
             if prior_cool.get("active"):
                 cooldown = {**prior_cool, "legacy_identity": True}
                 break
     stable = _stable_first_attempts(lookup.get("exact") or [])
-    restrictions = adaptive_runtime_restrictions(database, case, stamp)
+    restrictions = recovery_port_runtime_restrictions(database, case, stamp)
     sample = None
     if isinstance(case, dict):
         sample = case.get("evidence") if isinstance(case.get("evidence"), dict) else None
@@ -107,7 +107,7 @@ def adaptive_current_correlations(database, case):
         except Exception:
             return [{"reason": "correlations_unreadable"}]
     try:
-        with closing(open_recovery_database(database)) as db:
+        with closing(recovery_port_open_database(database)) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='resolver_correlations'").fetchone():
                 return []
             rows = db.execute("SELECT payload FROM resolver_correlations WHERE incident=?", ((case or {}).get("id"),)).fetchall()
@@ -135,7 +135,7 @@ def adaptive_dependency_reevaluation(database, case, target, now=None):
         asset = qualified if qualified in nodes else asset
     health = {}
     try:
-        with closing(open_recovery_database(database)) as db:
+        with closing(recovery_port_open_database(database)) as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='di_health'").fetchone():
                 for row in db.execute("SELECT asset,status,sample_time FROM di_health"):
                     health[row[0]] = {"status": row[1], "sample_time": row[2]}
@@ -191,7 +191,7 @@ def adaptive_apply_runtime_decision(database, case, target, settings, correlatio
         "restrictions": context.get("restriction_reasons"),
     }
     decision["unified"] = unified
-    adaptive_persist_decision(database, case["id"], case["generation"], decision, now)
+    recovery_port_persist_decision(database, case["id"], case["generation"], decision, now)
     mode = context["mode"]
     block = False
     if mode == "ENFORCED":

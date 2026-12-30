@@ -35,6 +35,10 @@ _SECRET = re.compile(r"(password|token|secret|authorization|api[_-]?key|bearer\s
 
 DEFAULT_CHECKPOINTS = (("immediate", 0), ("m5", 300), ("m30", 1800))
 
+def open_recovery_database(database, timeout=5.0):
+    return _adaptive_sqlite(database, timeout)
+
+
 def _adaptive_sqlite(database, timeout=5.0):
     db = sqlite3.connect(database, timeout=timeout)
     db.execute("PRAGMA busy_timeout=%d" % int(timeout * 1000))

@@ -194,6 +194,24 @@ class AuditRemediationTests(unittest.TestCase):
         self.assertTrue(answer["clarification_required"])
         self.assertFalse(answer["invented"])
 
+    def test_generated_resolver_tick_refresh_resolves_ports(self):
+        import os
+        os.environ.setdefault("OPENAI_MODEL", "gpt-test")
+        database = str(Path(self.tmp.name) / "generated.db")
+        Path(database).touch()
+        os.environ["INFRAOPS_AGENT_DATABASE"] = database
+        from resolver.bootstrap.runtime_loader import ensure_runtime_materialized, load_agent_runtime, reset_runtime_caches
+        runtime = Path(__file__).resolve().parents[1] / "build" / "v2381-runtime"
+        if runtime.exists():
+            for child in runtime.iterdir():
+                if child.name in ("app.py", "executor.py"):
+                    child.unlink()
+        ensure_runtime_materialized(runtime)
+        reset_runtime_caches()
+        module = load_agent_runtime()
+        self.assertTrue(callable(module.dependency_port_open_database))
+        module.resolver_tick()
+
     def test_runtime_calls_unified_decision(self):
         source = Path("resolver/application/use_cases/adaptive_recovery.py").read_text(encoding="utf-8")
         self.assertIn("dependency_unified_decision", source)

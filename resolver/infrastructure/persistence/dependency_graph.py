@@ -9,6 +9,10 @@ from resolver.domain.dependencies.model import FRESHNESS, canonical_confidence
 
 _GRAPH_CACHE = {}
 
+def open_dependency_database(database):
+    return _dependency_sqlite(database)
+
+
 def _dependency_sqlite(database):
     db = sqlite3.connect(database, timeout=5)
     db.execute("PRAGMA busy_timeout=5000")

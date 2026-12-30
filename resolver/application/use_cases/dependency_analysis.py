@@ -6,21 +6,21 @@ from resolver.domain.contracts.observation_clock import observation_time
 from resolver.domain.dependencies.evaluation import dependency_criticality
 from resolver.domain.dependencies.model import LAYERS, WHAT_IF_QUESTIONS
 from resolver.application.ports.dependency_graph import (
-    dependency_port_discover as dependency_discover,
-    dependency_port_ensure_schema as dependency_intelligence_ensure_schema,
-    dependency_port_graph_load as dependency_graph_load,
-    dependency_port_graph_persist as dependency_graph_persist,
-    dependency_port_open_database as open_dependency_database,
+    dependency_port_discover,
+    dependency_port_ensure_schema,
+    dependency_port_graph_load,
+    dependency_port_graph_persist,
+    dependency_port_open_database,
 )
 
 def dependency_refresh(database, observations=None, now=None):
-    graph = dependency_discover(database, observations, now, allow_network=False)
-    persisted = dependency_graph_persist(database, graph, now)
-    loaded = dependency_graph_load(database, now)
+    graph = dependency_port_discover(database, observations, now, allow_network=False)
+    persisted = dependency_port_graph_persist(database, graph, now)
+    loaded = dependency_port_graph_load(database, now)
     changes = []
     try:
-        with closing(open_dependency_database(database)) as db:
-            dependency_intelligence_ensure_schema(db)
+        with closing(dependency_port_open_database(database)) as db:
+            dependency_port_ensure_schema(db)
             changes = [dict(zip(("change_type", "subject", "evidence", "observed", "verified"), row)) for row in db.execute("SELECT change_type,subject,evidence,observed,verified FROM di_changes ORDER BY seq DESC LIMIT 50")]
             db.commit()
     except sqlite3.Error:
@@ -32,7 +32,7 @@ def dependency_refresh(database, observations=None, now=None):
     return {**loaded, "digest": persisted.get("digest"), "changes": changes, "note_sk": note, "authority": "none"}
 
 def dependency_map_view(database, now=None):
-    graph = dependency_graph_load(database, now)
+    graph = dependency_port_graph_load(database, now)
     nodes = []
     for node in graph.get("nodes") or []:
         crit = dependency_criticality(graph, node["id"])
