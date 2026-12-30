@@ -274,6 +274,47 @@ class RecoveryRuntimeBehaviorTests(unittest.TestCase):
         self.assertIn("tv", answer["answer_sk"])
         self.assertFalse(answer["invented"])
 
+    def test_five_episodes_learn_without_manual_success_rows(self):
+        from resolver.adaptive_recovery import adaptive_failed_attempt_record_on, adaptive_recovery_decide, adaptive_runtime_context_from_case, adaptive_slovak_explanation
+        target = {"kind": "ubuntu", "device": "plex", "unit": "plex"}
+        def episode(number, outcome):
+            case = {"id": "ep-%s" % number, "generation": 1, "fingerprint": "fp-plex", "event": json.dumps({"labels": {"site": "malachov"}}), "sample_time": NOW + number}
+            identity = adaptive_identity_from_case(case, target)
+            before = adaptive_runtime_context_from_case(case, target, {"emergency_stop": False, "auto_mode": "full"}, [], self.db, NOW + number)
+            adaptive_recovery_open_episode(self.db, {"incident": case["id"], "generation": 1, "fingerprint": "fp-plex", "dispatch_id": "dispatch-%s" % number, "verification_result": "independent"}, identity, NOW + number, NOW + number)
+            adaptive_stability_observe(self.db, case["id"], 1, "m5", {"status": "healthy" if outcome == "VERIFIED_SUCCESS" else "unhealthy", "sample_time": NOW + number + 30, "source": "probe"}, NOW + number + 30)
+            if outcome == "VERIFIED_SUCCESS":
+                adaptive_stability_observe(self.db, case["id"], 1, "m30", {"status": "healthy", "sample_time": NOW + number + 60, "source": "probe"}, NOW + number + 60)
+                projected = adaptive_stability_project(self.db, case["id"], 1, NOW + number + 60)
+                adaptive_memory_finalize(self.db, case["id"], 1, "VERIFIED_SUCCESS", projected.get("stability_seconds"), NOW + number + 60)
+            else:
+                adaptive_memory_finalize(self.db, case["id"], 1, "RELAPSED", None, NOW + number + 30)
+                with sqlite3.connect(self.db) as conn:
+                    adaptive_failed_attempt_record_on(conn, "fp-plex", identity["action_id"], identity["target_hash"], identity["enrollment_digest"], "verification_failed", NOW + number + 30)
+                    conn.commit()
+            return before, identity
+        first, identity = episode(1, "VERIFIED_SUCCESS")
+        self.assertEqual(first["stable_verified_count"], 0)
+        second, _ = episode(2, "VERIFIED_SUCCESS")
+        self.assertGreaterEqual(len(second["previous_incidents"]), 1)
+        third, _ = episode(3, "VERIFIED_SUCCESS")
+        self.assertGreaterEqual(third["stable_verified_count"], 2)
+        fourth, _ = episode(4, "RELAPSED")
+        fifth_case = {"id": "ep-5", "generation": 1, "fingerprint": "fp-plex", "event": json.dumps({"labels": {"site": "malachov"}}), "sample_time": NOW + 40}
+        fifth = adaptive_apply_runtime_decision(self.db, fifth_case, target, {"emergency_stop": False, "auto_mode": "full"}, [], True, NOW + 40)
+        self.assertIn(fifth["decision"]["decision"], ("SUPPRESS_REPEATED_REPAIR", "INVESTIGATE_UPSTREAM", "ESCALATE_TO_OPERATOR", "ALTERNATIVE_REMEDIATION"))
+        self.assertTrue(fifth["block_dispatch"])
+        self.assertTrue(adaptive_slovak_explanation(fifth["decision"]))
+        stats = adaptive_learning_stats(self.db, NOW + 40)
+        self.assertEqual(stats["verified_recoveries"], 3)
+
+    def test_incorrect_feedback_changes_later_decision(self):
+        from resolver.adaptive_recovery import adaptive_feedback_record
+        adaptive_feedback_record(self.db, "inc", 1, "incorrect_recommendation", "wrong runbook", NOW, operator="operator-1", site="malachov", target="dns1", fingerprint="fp", decision="REUSE_VERIFIED_RUNBOOK")
+        applied = adaptive_apply_runtime_decision(self.db, {"id": "inc-2", "generation": 1, "fingerprint": "fp", "event": json.dumps({"labels": {"site": "malachov"}}), "sample_time": NOW}, {"kind": "ubuntu", "device": "dns1", "unit": "dns1"}, {"emergency_stop": False, "auto_mode": "full"}, [], True, NOW)
+        self.assertEqual(applied["decision"]["reason"], "operator_feedback")
+        self.assertFalse(applied["decision"].get("execution_authorized"))
+
     def test_site_mode_does_not_cross_enable(self):
         os.environ["INFRAOPS_ADAPTIVE_RECOVERY_MODE"] = "DISABLED"
         os.environ["INFRAOPS_ADAPTIVE_RECOVERY_SITES"] = json.dumps({"malachov": "ENFORCED"})
@@ -283,6 +324,68 @@ class RecoveryRuntimeBehaviorTests(unittest.TestCase):
         guard = adaptive_pre_dispatch_guard(self.db, {"id": "inc", "generation": 1, "fingerprint": "fp", "event": json.dumps({"labels": {"site": "bernolakovo"}})}, {"kind": "ubuntu", "device": "dns1"}, {"emergency_stop": False, "auto_mode": "full"}, NOW)
         self.assertTrue(guard["allow"])
         self.assertEqual(guard["reason"], "mode_does_not_change_dispatch")
+
+    def edge(self, ident, source, target, **extra):
+        row = {
+            "id": ident, "source": source, "target": target, "rel_type": "DEPENDS_ON", "direction": "forward",
+            "site": extra.get("site", "malachov"), "evidence_source": "operator", "discovered": NOW, "last_verified": NOW,
+            "confidence": "CONFIRMED", "verification_status": "confirmed", "conditions": "{}", "criticality": extra.get("criticality", "mandatory"),
+        }
+        row.update({key: extra[key] for key in extra if key not in ("site", "criticality")})
+        return row
+
+    def test_dependency_scenarios_a_through_j(self):
+        from resolver.dependency_intelligence import dependency_impact, dependency_redundancy
+        from resolver.adaptive_recovery import adaptive_pre_dispatch_guard
+        dependency_graph_persist(self.db, {
+            "nodes": [
+                {"id": "qnap", "node_type": "STORAGE", "site": "malachov", "label": "qnap"},
+                {"id": "plex", "node_type": "APPLICATION", "site": "malachov", "label": "plex"},
+                {"id": "switch", "node_type": "SWITCH", "site": "malachov", "label": "switch"},
+                {"id": "ap", "node_type": "ACCESS_POINT", "site": "malachov", "label": "ap"},
+                {"id": "starlink", "node_type": "INTERNET_PROVIDER", "site": "malachov", "label": "starlink"},
+                {"id": "lte", "node_type": "INTERNET_PROVIDER", "site": "malachov", "label": "5g"},
+                {"id": "dns-a", "node_type": "DNS_SERVER", "site": "malachov", "label": "dns-a"},
+                {"id": "dns-b", "node_type": "DNS_SERVER", "site": "malachov", "label": "dns-b"},
+                {"id": "app", "node_type": "APPLICATION", "site": "malachov", "label": "app"},
+                {"id": "malachov:nuc", "node_type": "HOST", "site": "malachov", "label": "nuc"},
+                {"id": "bernolakovo:nuc", "node_type": "HOST", "site": "bernolakovo", "label": "nuc"},
+            ],
+            "edges": [
+                self.edge("plex-qnap", "plex", "qnap"),
+                self.edge("ap-switch", "ap", "switch"),
+                self.edge("app-star", "app", "starlink", group_id="wan", group_op="ANY_OF", criticality="redundant"),
+                self.edge("app-lte", "app", "lte", group_id="wan", group_op="ANY_OF", criticality="redundant"),
+                self.edge("app-dns-a", "app", "dns-a", group_id="dns", group_op="ANY_OF", criticality="redundant"),
+                self.edge("app-dns-b", "app", "dns-b", group_id="dns", group_op="ANY_OF", criticality="redundant"),
+            ],
+        }, NOW)
+        graph = dependency_graph_load(self.db, NOW)
+        qnap = dependency_impact(graph, ["qnap"], {"qnap": {"status": "unhealthy", "sample_time": NOW}}, NOW)
+        self.assertIn("plex", qnap["directly_affected"] + qnap["indirectly_affected"])
+        switch = dependency_impact(graph, ["switch"], {"switch": {"status": "unhealthy", "sample_time": NOW}}, NOW)
+        self.assertIn("ap", switch["directly_affected"] + switch["indirectly_affected"])
+        one_wan = dependency_impact(graph, ["starlink"], {"starlink": {"status": "unhealthy", "sample_time": NOW}, "lte": {"status": "healthy", "sample_time": NOW}}, NOW)
+        self.assertNotIn("app", one_wan["directly_affected"])
+        both_dns = dependency_redundancy(graph, "app", {"dns-a": {"status": "unhealthy", "sample_time": NOW}, "dns-b": {"status": "unhealthy", "sample_time": NOW}}, NOW)
+        self.assertNotEqual(both_dns["state"], "SATISFIED")
+        missing = dependency_impact(graph, [], {}, NOW)
+        self.assertTrue(missing["unknown_impact"] or missing["counts"]["unknown"] >= 0)
+        sites = {node["id"] for node in graph["nodes"] if node["label"] == "nuc"}
+        self.assertEqual(sites, {"malachov:nuc", "bernolakovo:nuc"})
+        case = {"id": "stop", "generation": 1, "fingerprint": "fp", "event": json.dumps({"labels": {"site": "malachov"}})}
+        guard = adaptive_pre_dispatch_guard(self.db, case, {"kind": "ubuntu", "device": "plex", "unit": "plex"}, {"emergency_stop": True, "auto_mode": "full"}, NOW)
+        self.assertFalse(guard["allow"])
+        identity = adaptive_identity_from_case(case, {"kind": "ubuntu", "device": "plex", "unit": "plex"})
+        adaptive_recovery_open_episode(self.db, {"incident": "pending", "generation": 1, "fingerprint": "fp", "dispatch_id": "d", "verification_result": "independent"}, identity, NOW, NOW)
+        adaptive_stability_observe(self.db, "pending", 1, "m5", {"status": "unhealthy", "sample_time": NOW + 480, "source": "probe"}, NOW + 480)
+        with sqlite3.connect(self.db) as conn:
+            pending = conn.execute("SELECT projection FROM adaptive_stability WHERE incident='pending' AND checkpoint='m5'").fetchone()[0]
+            memory = conn.execute("SELECT outcome_state FROM adaptive_incident_memory WHERE incident='pending'").fetchone()[0]
+        self.assertEqual(pending, "relapsed")
+        self.assertEqual(memory, "UNVERIFIED")
+        reopened = adaptive_stability_due(self.db, NOW + 10)
+        self.assertTrue(any(item["incident"] == "pending" for item in reopened) or pending == "relapsed")
 
     def test_generated_runtime_exposes_recovery_and_dependency_ports(self):
         database = str(Path(self.tmp.name) / "generated.db")

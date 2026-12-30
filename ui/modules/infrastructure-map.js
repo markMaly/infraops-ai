@@ -63,9 +63,11 @@ async function topologyCommandPage(root){
    const p=pos[n.id];
    const c=document.createElementNS('http://www.w3.org/2000/svg','circle');
    c.setAttribute('cx',p.x);c.setAttribute('cy',p.y);c.setAttribute('r',selected===n.id?16:12);
-   const failed=n.status==='failed'||n.health==='unhealthy';
-   c.setAttribute('fill',failed?'#f07178':n.criticality==='CRITICAL'?'#e6a23c':n.confidence==='STALE'?'#8b98a8':'#3ecf8e');
-   c.setAttribute('aria-label',(n.label||n.id)+' '+(failed?'confirmed failure':n.criticality||'unknown'));
+   const failed=n.health==='FAILED'||n.health==='UNREACHABLE'||n.status==='failed';
+   const degraded=n.health==='DEGRADED';
+   const healthy=n.health==='HEALTHY';
+   c.setAttribute('fill',failed?'#f07178':degraded?'#e6a23c':healthy?'#3ecf8e':'#8b98a8');
+   c.setAttribute('aria-label',(n.label||n.id)+' '+(failed?'potvrdená porucha':healthy?'zdravé':degraded?'degradované':'neznáme'));
    c.style.cursor='pointer';
    c.addEventListener('click',()=>{selected=n.id;show(n);draw();});
    const t=document.createElementNS('http://www.w3.org/2000/svg','text');

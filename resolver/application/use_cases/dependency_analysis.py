@@ -53,10 +53,14 @@ def dependency_refresh(database, observations=None, now=None, max_age=60):
 
 def dependency_map_view(database, now=None):
     graph = dependency_port_graph_load(database, now)
+    snapshot = dependency_port_health_snapshot(database, now)
+    health = snapshot.get("health") if isinstance(snapshot, dict) else {}
     nodes = []
     for node in graph.get("nodes") or []:
         crit = dependency_criticality(graph, node["id"])
-        nodes.append({**node, "criticality": crit["level"], "criticality_reasons": crit["reasons"]})
+        sample = health.get(node["id"]) if isinstance(health, dict) else None
+        state = sample.get("state") if isinstance(sample, dict) else "UNKNOWN"
+        nodes.append({**node, "criticality": crit["level"], "criticality_reasons": crit["reasons"], "health": state or "UNKNOWN", "freshness": (sample or {}).get("freshness") or "UNKNOWN"})
     return {
         "nodes": nodes,
         "edges": graph.get("edges") or [],
