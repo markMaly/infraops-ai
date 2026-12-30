@@ -180,6 +180,14 @@ def dependency_discover(database, observations=None, now=None, allow_network=Fal
     stamp = observation_time(now)
     observations = observations if isinstance(observations, dict) else {}
     nodes, edges = {}, []
+    # Preserve the first matching node in discovery order, including display aliases.
+    first_alias = {}
+
+    def index_node(key, node):
+        for alias in (key, key.split(":")[-1], node.get("label"), *(node.get("aliases") or [])):
+            if isinstance(alias, str):
+                first_alias.setdefault(alias, (len(first_alias), key))
+
     conflicts = []
     missing_sources = []
 
@@ -198,6 +206,9 @@ def dependency_discover(database, observations=None, now=None, allow_network=Fal
         node = nodes.pop(old)
         node["id"] = new
         nodes[new] = node
+        first_alias.clear()
+        for key, current in nodes.items():
+            index_node(key, current)
         for edge in edges:
             if edge["source"] == old:
                 edge["source"] = new
@@ -213,14 +224,13 @@ def dependency_discover(database, observations=None, now=None, allow_network=Fal
         if node_type not in NODE_TYPES:
             node_type = "HOST"
         collision = None
-        for existing_id, existing in list(nodes.items()):
-            aliases = set(existing.get("aliases") or []) | {existing.get("label"), existing_id, existing_id.split(":")[-1]}
-            if resolved in aliases or resolved.split(":")[-1] in aliases:
-                if existing.get("site") not in (None, "", "legacy", site) and site not in (None, "", "legacy"):
-                    collision = existing_id
-                    break
+        matches = [first_alias[key] for key in (resolved, resolved.split(":")[-1]) if key in first_alias]
+        if matches:
+            _, existing_id = min(matches)
+            if nodes[existing_id].get("site") not in (None, "", "legacy", site) and site not in (None, "", "legacy"):
+                collision = existing_id
+            else:
                 resolved = existing_id
-                break
         if collision:
             qualified_existing = asset_id(nodes[collision]["site"], collision.split(":")[-1]) or collision
             rekey(collision, qualified_existing)
@@ -242,6 +252,7 @@ def dependency_discover(database, observations=None, now=None, allow_network=Fal
             nodes[resolved] = {**previous, "node_type": merged_type, "site": merged_site, "label": previous.get("label") or label or resolved, "last_verified": stamp, "conflicts": conflicts[-3:]}
             return resolved
         nodes[resolved] = {"id": resolved, "node_type": node_type, "site": site, "label": label or ident, "last_verified": stamp, "status": "observed", "aliases": [ident]}
+        index_node(resolved, nodes[resolved])
         return resolved
 
     def add_edge(source, target, rel_type, site, evidence, confidence, criticality="mandatory", group_id=None, group_op=None):

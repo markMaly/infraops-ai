@@ -157,6 +157,16 @@ class DependencySpecTests(unittest.TestCase):
         dependency_candidate_decide(self.db, ids["site-b"], "correct", NOW + 13)
         self.assertEqual(learned_sites(), set())
 
+    def test_discovery_alias_index_survives_site_rekey(self):
+        graph = dependency_discover(self.db, {"nodes": [
+            {"id": "nuc", "site": "site-a", "label": "media"},
+            {"id": "nuc", "site": "site-b", "label": "backup"},
+            {"id": "media", "site": "site-a"},
+            {"id": "backup", "site": "site-b"},
+        ]}, NOW)
+        self.assertEqual({row["id"]: row["label"] for row in graph["nodes"] if row["label"] in ("media", "backup")},
+                         {"site-a:nuc": "media", "site-b:nuc": "backup"})
+
     def test_unresolved_site_keeps_candidate_available_for_review(self):
         from resolver.dependency_intelligence import dependency_candidate_decide
         with sqlite3.connect(self.db) as db:

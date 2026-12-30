@@ -245,6 +245,79 @@ class RecoveryPipelineEpisodeTests(unittest.TestCase):
         worker_case = fixture.env["resolver_case"]("worker-j")
         self.assertIn(worker_case["phase"], ("diagnosing", "escalated", "planning", "analysis_running"))
 
+    def test_worker_dependency_decisions_for_individual_outages(self):
+        self.check_outage_decisions()
+
+    def test_flattened_worker_dependency_decisions_for_individual_outages(self):
+        import runpy
+        upgrade = Path(__file__).resolve().parents[1] / "upgrades" / "upgrade-infraops-v238.py"
+        load = runpy.run_path(str(upgrade))["_load"]
+        # Exercise the generated decision and storage code with the same isolated
+        # incident worker, RPC boundary and database as the package comparison.
+        modules = (
+            "application/ports/recovery_memory", "application/ports/dependency_graph",
+            "domain/contracts/observation_clock", "domain/recovery/identity", "domain/recovery/decisions",
+            "application/services/recovery_settings", "infrastructure/persistence/recovery_memory",
+            "domain/dependencies/model", "domain/dependencies/evaluation", "domain/dependencies/language",
+            "infrastructure/persistence/dependency_graph", "infrastructure/adapters/dependency_observations",
+            "application/use_cases/dependency_analysis", "application/use_cases/adaptive_recovery",
+            "application/use_cases/recovery_runtime_hooks",
+        )
+        self.check_outage_decisions(compile("\n".join(load(name) for name in modules), "<recovery>", "exec"))
+
+    def check_outage_decisions(self, flattened=None):
+        from resolver.dependency_intelligence import dependency_health_project
+        from resolver.infrastructure.persistence.dependency_graph import (
+            dependency_evidence_digest, dependency_refresh_mark,
+        )
+
+        for name in ("INFRAOPS_ADAPTIVE_RECOVERY_SITES", "INFRAOPS_DEPENDENCY_COLLECTORS",
+                     "INFRAOPS_ISOLATED_LAB", "INFRAOPS_SERVICE_FULL_AUTO_ENABLED"):
+            os.environ.pop(name, None)
+        cases = (
+            ("storage", "plex", ["qnap"], ["qnap"], True),
+            ("switch", "ap", ["switch"], ["switch"], True),
+            ("wan_failover", "app", ["wan1", "wan2"], ["wan1"], False),
+            ("wan_outage", "app", ["wan1", "wan2"], ["wan1", "wan2"], True),
+            ("dns_failover", "app", ["dns1", "dns2"], ["dns1"], False),
+            ("dns_outage", "app", ["dns1", "dns2"], ["dns1", "dns2"], True),
+            ("docker_host", "loki", ["host"], ["host"], True),
+            ("database", "app", ["database"], ["database"], True),
+            ("monitoring", "grafana", ["prometheus"], ["prometheus"], True),
+            ("unrelated", "plex", ["qnap"], ["unrelated"], False),
+        )
+        for name, child, parents, failures, blocked in cases:
+            with self.subTest(scenario=name):
+                fixture = self.bind()
+                if flattened:
+                    exec(flattened, fixture.env)
+                now = time.time()
+                target = dict(TARGET, instance=child + ":9100", device=child, kind="ubuntu",
+                              dns_server="", expected_address="", probe_domain="", unit=child + ".service")
+                os.environ["INFRAOPS_SERVICE_RECOVERY_ENROLLMENT"] = json.dumps([target])
+                fixture.event(ident=name, fingerprint="fp-" + name, labels={
+                    "site": "malachov", "alertname": "InfraOps Linux service stopped",
+                    "instance": target["instance"], "infraops_action": "recover_linux_service"})
+                group = {"group_id": name, "group_op": "ANY_OF", "criticality": "redundant"} if len(parents) > 1 else {}
+                assets = sorted(set([child] + parents + failures))
+                dependency_graph_persist(fixture.db, {
+                    "nodes": [{"id": a, "label": a, "site": "malachov", "node_type": "HOST"} for a in assets],
+                    "edges": [_edge(child + "-" + a, child, a, **group) for a in parents],
+                }, now)
+                dependency_health_project(fixture.db, [
+                    {"asset": a, "site": "malachov", "sample_time": now, "source": "monitoring",
+                     "status": "FAILED" if a in failures else "HEALTHY", "freshness": "FRESH"}
+                    for a in assets if a != child], now)
+                dependency_refresh_mark(fixture.db, dependency_evidence_digest(fixture.db), now)
+                fixture.due()
+                fixture.tick()
+                with sqlite3.connect(fixture.db) as db:
+                    row = db.execute("SELECT decision FROM adaptive_decisions WHERE incident=?", (name,)).fetchone()
+                self.assertIsNotNone(row)
+                self.assertEqual(row[0], "INVESTIGATE_UPSTREAM" if blocked else "DIAGNOSE_FIRST")
+                self.assertEqual(fixture.env["resolver_case"](name)["phase"], "escalated" if blocked else "planning")
+                self.assertIsNone(fixture.env["resolver_case"](name)["operation"])
+
     def test_dependency_storm_restore_cycle_and_reversible_learning(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
