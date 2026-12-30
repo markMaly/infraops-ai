@@ -461,6 +461,24 @@ V238_INTELLIGENT_GET = '''
                 return self.respond(200,json.dumps(report,default=str))
             except Exception:
                 return self.respond(503,json.dumps({'error':'capacity_predictions_unavailable','authority':'none','forecasts':[],'enabled':False}))
+        if self.path.split('?',1)[0]=='/adaptive-recovery':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                stats=adaptive_learning_stats(DB) if 'adaptive_learning_stats' in globals() else {'authority':'none','memory_status':'unavailable'}
+                metrics=adaptive_metrics_snapshot(DB) if 'adaptive_metrics_snapshot' in globals() else {}
+                mode=adaptive_recovery_config() if 'adaptive_recovery_config' in globals() else {'mode':'DISABLED'}
+                return self.respond(200,json.dumps({'overview':stats,'metrics':metrics,'rollout':mode,'section':'Čo sa JARVIS naučil','authority':'none','production_go':False},default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'adaptive_recovery_unavailable','authority':'none'}))
+        if self.path.split('?',1)[0]=='/dependency-intelligence':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                view=dependency_map_view(DB) if 'dependency_map_view' in globals() else {'nodes':[],'edges':[],'authority':'none'}
+                return self.respond(200,json.dumps(view,default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'dependency_intelligence_unavailable','authority':'none','nodes':[],'edges':[]}))
         if self.path.split('?',1)[0]=='/incident-center':
             if not self.application_admin_authorized():
                 return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
@@ -625,6 +643,46 @@ V238_INTELLIGENT_GET = '''
 '''
 
 V238_INTELLIGENT_POST = '''
+        if self.path=='/adaptive-recovery/feedback':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                if not isinstance(body,dict) or set(body)-{'incident','generation','verdict','reason'} or not {'incident','generation','verdict'}<=set(body):
+                    return self.respond(400,json.dumps({'error':'invalid_feedback'}))
+                result=adaptive_feedback_record(DB,body['incident'],body['generation'],body['verdict'],body.get('reason') or '')
+                return self.respond(200,json.dumps(result,default=str))
+            except ValueError:
+                return self.respond(400,json.dumps({'error':'invalid_feedback','authority':'none'}))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'adaptive_feedback_unavailable','authority':'none'}))
+        if self.path=='/dependency-intelligence/what-if':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                graph=dependency_graph_load(DB) if 'dependency_graph_load' in globals() else {'nodes':[],'edges':[]}
+                result=dependency_what_if(graph,body.get('question') if isinstance(body,dict) else None,body.get('targets') if isinstance(body,dict) else [],body.get('health') if isinstance(body,dict) else None)
+                return self.respond(200,json.dumps(result,default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'what_if_unavailable','simulation_only':True,'physical_changes':False,'authority':'none'}))
+        if self.path=='/dependency-intelligence/ask':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                graph=dependency_graph_load(DB) if 'dependency_graph_load' in globals() else {'nodes':[],'edges':[]}
+                result=dependency_nl_answer(body.get('question') if isinstance(body,dict) else '',graph,body.get('health') if isinstance(body,dict) else None,provider_available=body.get('provider_available') is not False if isinstance(body,dict) else True)
+                return self.respond(200,json.dumps(result,default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'dependency_answer_unavailable','invented':False,'authority':'none'}))
+        if self.path=='/dependency-intelligence/correction':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                result=dependency_correct(DB,body.get('edge_id'),body.get('action'),body.get('payload'))
+                return self.respond(200,json.dumps(result,default=str))
+            except ValueError:
+                return self.respond(400,json.dumps({'error':'invalid_correction'}))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'correction_unavailable'}))
         if self.path=='/model-registry':
             if not self.application_admin_authorized():
                 return self.respond(403,json.dumps({'error':'Administrator authorization required','authority':'none'}))
@@ -805,6 +863,12 @@ def _intelligent_infrastructure_modules() -> str:
         "application/use_cases/unified_infrastructure_context",
         "application/use_cases/hybrid_ai_optimization",
         "application/use_cases/cascade_protection",
+        # JARVIS 3.1: adaptive recovery and dependency intelligence. Flatten-safe;
+        # runtime.py resolves these globals at call time. Default mode DISABLED.
+        "learning_quality",
+        "recovery_strategy",
+        "adaptive_recovery",
+        "dependency_intelligence",
     ):
         parts.append(_load(name))
     parts.append(
