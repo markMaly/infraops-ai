@@ -3369,6 +3369,8 @@ def resolver_tick(*, runtime_ports=None):
 			adaptive_recovery_mode if 'adaptive_recovery_mode' in globals() else None,
 			adaptive_recovery_config if 'adaptive_recovery_config' in globals() else None,
 			dependency_refresh if 'dependency_refresh' in globals() else None,
+			None,
+			adaptive_process_stability_due if 'adaptive_process_stability_due' in globals() else None,
 		)
 		for result in maintenance.get('stability') or []:
 			finalized=result.get('finalized') or {}

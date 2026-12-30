@@ -6,15 +6,10 @@ stays DISABLED, so a disabled deployment does not sample or refresh.
 import sqlite3
 
 
-def adaptive_runtime_maintenance_tick(database, sample_fn=None, mode_fn=None, config_fn=None, refresh_fn=None, now=None):
+def adaptive_runtime_maintenance_tick(database, sample_fn=None, mode_fn=None, config_fn=None, refresh_fn=None, now=None, process_fn=None):
     """Run due stability observation and an authorized dependency refresh."""
     results = {"stability": [], "refresh": None, "authority": "none"}
-    process = globals().get("adaptive_process_stability_due")
-    if not callable(process):
-        try:
-            from resolver.infrastructure.persistence.recovery_memory import adaptive_process_stability_due as process
-        except Exception:
-            process = None
+    process = process_fn if callable(process_fn) else globals().get("adaptive_process_stability_due")
     if callable(process):
         try:
             results["stability"] = list(process(database, sample_fn, mode_fn, now) or [])
