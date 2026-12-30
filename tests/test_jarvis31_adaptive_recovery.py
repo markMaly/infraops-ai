@@ -24,8 +24,8 @@ from resolver.adaptive_recovery import (
     adaptive_stability_observe,
     adaptive_stability_project,
     adaptive_stability_schedule,
-    failed_attempt_lookup,
-    failed_attempt_record_on,
+    adaptive_failed_attempt_lookup,
+    adaptive_failed_attempt_record_on,
     render_adaptive_prometheus,
     adaptive_metrics_snapshot,
 )
@@ -93,7 +93,7 @@ class AdaptiveRecoveryTests(unittest.TestCase):
 
     def test_02_failed_repair_followed_by_repeated_incident(self):
         failed_attempt_record(self.db, "fp", "linux_service_start", digest("t"), digest("e"), "escalated", NOW - 10)
-        verdict = failed_attempt_lookup(self.db, "fp", "linux_service_start", digest("t"), digest("e"), NOW)
+        verdict = adaptive_failed_attempt_lookup(self.db, "fp", "linux_service_start", digest("t"), digest("e"), NOW)
         self.assertTrue(verdict["blocked"])
         decision = adaptive_recovery_decide({"mode": "ENFORCED", "emergency_stop": False, "failed_attempt_blocked": True, "memory_status": "OK"}, NOW)
         self.assertEqual(decision["decision"], "SUPPRESS_REPEATED_REPAIR")
@@ -128,7 +128,7 @@ class AdaptiveRecoveryTests(unittest.TestCase):
         missing = str(Path(self.tmp.name) / "missing" / "no.db")
         lookup = adaptive_memory_lookup(missing, site="malachov", device="dns1", fingerprint="fp", enrollment_digest=digest("e"), now=NOW)
         self.assertEqual(lookup["status"], "MEMORY_UNAVAILABLE")
-        verdict = failed_attempt_lookup(self.db + ".absent", "fp", "op", digest("t"), digest("e"), NOW)
+        verdict = adaptive_failed_attempt_lookup(self.db + ".absent", "fp", "op", digest("t"), digest("e"), NOW)
         self.assertEqual(verdict["state"], "MEMORY_UNAVAILABLE")
         self.assertTrue(verdict["blocked"])
 
@@ -254,13 +254,17 @@ class AdaptiveRecoveryTests(unittest.TestCase):
         self.assertEqual(package["decision"], generated["decision"])
         self.assertEqual(package["reason"], generated["reason"])
 
-    def test_26_mobile_and_desktop_ui_contract(self):
-        html = (Path(__file__).resolve().parents[1] / "ui" / "index.html").read_text(encoding="utf-8")
-        css = (Path(__file__).resolve().parents[1] / "ui" / "modules" / "ux-overhaul.css").read_text(encoding="utf-8")
-        self.assertIn("Ako sa JARVIS rozhodol", html)
-        self.assertIn("Čo sa JARVIS naučil", html)
-        self.assertIn("topology-map", html)
-        self.assertIn("@media(max-width:767px)", css)
+    def test_26_incident_view_and_learning_stats_are_evidence_backed(self):
+        self.record(1)
+        view = __import__("resolver.adaptive_recovery", fromlist=["adaptive_incident_view"]).adaptive_incident_view(
+            self.db, "inc-dns1-1", 1, "malachov", "dns1", "fp", digest("enroll-dns1"), NOW
+        )
+        stats = adaptive_learning_stats(self.db, NOW)
+        self.assertEqual(view["section"], "Ako sa JARVIS rozhodol")
+        self.assertEqual(view["memory_status"], "OK")
+        self.assertEqual(stats["sample_size"], 1)
+        self.assertFalse(stats["unknown_excluded_from_success"])
+        self.assertEqual(stats["authority"], "none")
 
     def test_27_database_migration_with_existing_records(self):
         with sqlite3.connect(self.db) as conn:
@@ -325,8 +329,19 @@ class AdaptiveRecoveryTests(unittest.TestCase):
             {"emergency_stop": False, "auto_mode": "full"},
             NOW,
         )
-        # Ordinary resolution still consults the same fail-closed memory.
-        self.assertIn("allow", guard)
+        from resolver.adaptive_recovery import adaptive_runtime_context_from_case
+        case = {"id": "inc", "generation": 2, "fingerprint": "fp", "event": json.dumps({"labels": {"site": "malachov"}})}
+        target = {"kind": "ubuntu", "device": "dns1", "unit": "dns1"}
+        ctx = adaptive_runtime_context_from_case(case, target, {"emergency_stop": False, "auto_mode": "full"}, [], self.db, NOW)
+        failed_attempt_record(self.db, "fp", ctx["action_id"], ctx["target_hash"], ctx["enrollment_digest"], "verification_failed", NOW)
+        guard = adaptive_pre_dispatch_guard(
+            self.db,
+            {"id": "inc", "generation": 2, "fingerprint": "fp", "event": json.dumps({"labels": {"site": "malachov"}})},
+            {"kind": "ubuntu", "device": "dns1", "unit": "dns1"},
+            {"emergency_stop": False, "auto_mode": "full"},
+            NOW,
+        )
+        self.assertFalse(guard["allow"])
 
     def test_legacy_boolean_lookup_still_false_on_missing_table(self):
         empty = str(Path(self.tmp.name) / "legacy.db")
@@ -351,11 +366,11 @@ class AdaptiveRecoveryTests(unittest.TestCase):
         conn = sqlite3.connect(self.db)
         try:
             conn.execute("BEGIN IMMEDIATE")
-            failed_attempt_record_on(conn, "fp", "linux_service_start", digest("t"), digest("e"), "escalated", NOW)
+            adaptive_failed_attempt_record_on(conn, "fp", "linux_service_start", digest("t"), digest("e"), "escalated", NOW)
             conn.commit()
         finally:
             conn.close()
-        self.assertTrue(failed_attempt_lookup(self.db, "fp", "linux_service_start", digest("t"), digest("e"), NOW)["blocked"])
+        self.assertTrue(adaptive_failed_attempt_lookup(self.db, "fp", "linux_service_start", digest("t"), digest("e"), NOW)["blocked"])
 
 
 if __name__ == "__main__":

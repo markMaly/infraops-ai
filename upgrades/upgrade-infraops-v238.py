@@ -865,8 +865,6 @@ def _intelligent_infrastructure_modules() -> str:
         "application/use_cases/cascade_protection",
         # JARVIS 3.1: adaptive recovery and dependency intelligence. Flatten-safe;
         # runtime.py resolves these globals at call time. Default mode DISABLED.
-        "learning_quality",
-        "recovery_strategy",
         "adaptive_recovery",
         "dependency_intelligence",
     ):
@@ -1229,6 +1227,11 @@ def patch_agent(source: str) -> str:
         source,
         '"version":"2.37"',
         '"version":"2.38"',
+    )
+    source = once_if_present(
+        source,
+        "with LOCK: answer=chat(msg,sid)",
+        "with LOCK: answer=(dependency_chat_answer(msg,sid) if 'dependency_chat_answer' in globals() else chat(msg,sid))",
     )
     source = once_if_present(source, "'version': '2.37'", "'version': '2.38'")
     # F-01 dual /ready (probe + full) embeds two spaced version literals — bump all.

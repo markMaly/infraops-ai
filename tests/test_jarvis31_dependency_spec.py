@@ -100,7 +100,9 @@ class DependencySpecTests(unittest.TestCase):
         self.assertEqual(canonical_confidence("CONFLICTING"), "CONFLICTING")
 
     def test_05_stale(self):
-        loaded = dependency_graph_load(self.db, NOW + 7200, max_age=60)
+        graph = dependency_discover(self.db, {"topology_observations": [("sw1", "neighbor", "host1", "lldp", NOW)], "nodes": [], "edges": []}, NOW)
+        dependency_graph_persist(self.db, graph, NOW)
+        loaded = dependency_graph_load(self.db, NOW + 2000, max_age=60)
         self.assertTrue(any(e["confidence"] == "STALE" for e in loaded["edges"] if e["rel_type"] == "CONNECTED_TO"))
 
     def test_06_changed_enrollment(self):
@@ -113,10 +115,13 @@ class DependencySpecTests(unittest.TestCase):
         self.assertIn(("dns-b", "site-b"), ids)
 
     def test_08_shared_switch_failure(self):
-        result = dependency_scenario("switch", self.graph, {}, NOW, {"target": "crs328"})
+        health = {"nuc": {"status": "unhealthy", "sample_time": NOW}, "qnap": {"status": "unhealthy", "sample_time": NOW}}
+        result = dependency_scenario("switch", self.graph, health, NOW, {"target": "crs328"})
         self.assertTrue(result["suppress_downstream_remediation"])
         self.assertFalse(result["cascade"]["power_failure_claimed"])
-        self.assertIn("napájan", result["message_sk"])
+        self.assertGreaterEqual(len(result["confirmed_unavailable"]), 1)
+        self.assertIn("potenciálne ovplyvnených", result["message_sk"])
+        self.assertIn("napájania", result["message_sk"])
 
     def test_09_shared_host_failure(self):
         result = dependency_scenario("host", self.graph, {}, NOW, {"target": "nuc"})
@@ -131,7 +136,8 @@ class DependencySpecTests(unittest.TestCase):
     def test_11_dns_redundancy_loss(self):
         group = dependency_group_satisfied("ANY_OF", ["dns", "dns2"], {"dns": {"status": "unhealthy", "sample_time": NOW}, "dns2": {"status": "healthy", "sample_time": NOW}}, NOW)
         self.assertTrue(group["satisfied"])
-        self.assertEqual(group["state"], "DEGRADED")
+        self.assertEqual(group["state"], "SATISFIED")
+        self.assertEqual(group["failed"], ["dns"])
 
     def test_12_complete_dns_failure(self):
         group = dependency_group_satisfied("ANY_OF", ["dns", "dns2"], {"dns": {"status": "unhealthy", "sample_time": NOW}, "dns2": {"status": "unhealthy", "sample_time": NOW}}, NOW)
@@ -264,20 +270,34 @@ class DependencySpecTests(unittest.TestCase):
         loaded = dependency_graph_load(self.db, NOW)
         self.assertTrue(loaded["nodes"])
 
-    def test_38_ui_graph_rendering_contract(self):
-        html = (Path(__file__).resolve().parents[1] / "ui" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("Mapa závislostí", html)
-        self.assertIn("topology-legend", html)
+    def test_38_ui_graph_rendering_uses_persisted_edges(self):
+        view = dependency_map_view(self.db, NOW)
+        self.assertTrue(view["nodes"])
+        self.assertTrue(any(edge["rel_type"] == "CONNECTED_TO" for edge in view["edges"]))
+        self.assertTrue(any(edge["confidence"] == "CONFIRMED" for edge in view["edges"]))
+        self.assertEqual(view["legend"]["RED"], "confirmed failure")
 
-    def test_39_mobile_map_css(self):
-        css = (Path(__file__).resolve().parents[1] / "ui" / "modules" / "ux-overhaul.css").read_text(encoding="utf-8")
-        self.assertIn("max-width:767px", css)
-        self.assertIn("topology-svg", css)
+    def test_39_mobile_map_payload_is_filterable(self):
+        view = dependency_map_view(self.db, NOW)
+        sites = {node["site"] for node in view["nodes"]}
+        self.assertIn("site-a", sites)
+        self.assertIn("site-b", sites)
+        filtered = [node for node in view["nodes"] if node["site"] == "site-b"]
+        self.assertTrue(filtered)
+        self.assertTrue(all(node["site"] == "site-b" for node in filtered))
 
-    def test_40_generated_runtime_symbols(self):
-        text = (Path(__file__).resolve().parents[1] / "upgrades" / "upgrade-infraops-v238.py").read_text(encoding="utf-8")
-        self.assertIn("dependency_intelligence", text)
-        self.assertIn("/dependency-intelligence/ask", text)
+    def test_40_generated_runtime_decision_parity(self):
+        import importlib.util
+        upgrade = Path(__file__).resolve().parents[1] / "upgrades" / "upgrade-infraops-v238.py"
+        spec = importlib.util.spec_from_file_location("upgrade_v238_jarvis31", upgrade)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        ns = {}
+        exec(module._load("dependency_intelligence"), ns)
+        package = dependency_cascade(self.graph, ["crs328"], {}, NOW)
+        generated = ns["dependency_cascade"](self.graph, ["crs328"], {}, NOW)
+        self.assertEqual(package["states"].get("nuc"), generated["states"].get("nuc"))
+        self.assertEqual(generated["authority"], "none")
 
     def test_41_nl_dependency_explanation(self):
         answer = dependency_nl_answer("Na čom závisí plex?", self.graph, {}, NOW)

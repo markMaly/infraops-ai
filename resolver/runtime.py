@@ -468,9 +468,9 @@ def resolver_move(ident, generation, phase, detail, *, expected_phase=None, veri
 									site=labels.get('site') or labels.get('location') or labels.get('locality') or 'legacy'
 								except (ValueError,TypeError,AttributeError):
 									site='legacy'
-								digest_fn=globals().get('adaptive_enrollment_digest')
-								hash_fn=globals().get('adaptive_target_hash')
 								record_kind=kind
+								service_name=device
+								action_name='start'
 								if kind=='service':
 									try:
 										event=db.execute('SELECT event FROM incidents WHERE id=?',(ident,)).fetchone()
@@ -479,19 +479,28 @@ def resolver_move(ident, generation, phase, detail, *, expected_phase=None, veri
 										if resolved:
 											record_kind=resolved.get('kind') or kind
 											device=resolved.get('device') or device
+											service_name=resolved.get('unit') or resolved.get('service') or device
+											action_name='restart' if resolved.get('restart') else 'start'
 									except (ValueError,TypeError,KeyError):
 										record_kind='ubuntu'
 								elif kind=='docker' and device=='alloy':
 									record_kind='alloy'
-								enrollment=digest_fn(record_kind,device,device,hashlib.sha256(json.dumps({'kind':record_kind,'device':device},sort_keys=True).encode()).hexdigest()) if digest_fn else hashlib.sha256(json.dumps(json.loads(os.environ.get('INFRAOPS_DEPENDENCIES','{}')),sort_keys=True,separators=(',',':')).encode()).hexdigest()
-								target_hash=hash_fn(site,device,device) if hash_fn else hashlib.sha256(target_key.encode()).hexdigest()
+								identity_fn=globals().get('adaptive_recovery_identity')
+								if identity_fn:
+									identity=identity_fn(site,record_kind,device,service_name,action_name)
+									enrollment=identity['enrollment_digest']
+									target_hash=identity['target_hash']
+									operation_name=identity['action_id'] if operation_name in (None,'unclassified') else operation_name
+								else:
+									enrollment=hashlib.sha256(json.dumps({'kind':record_kind,'device':device,'service':service_name},sort_keys=True,separators=(',',':')).encode()).hexdigest()
+									target_hash=hashlib.sha256(('%s:%s:%s'%(site,device,service_name)).encode()).hexdigest()
 								if operation_name and re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',operation_name):
 									writer=globals().get('failed_attempt_record_on')
 									if callable(writer):
 										writer(db,case[0],operation_name,target_hash,enrollment,'escalated',time.time())
 									else:
 										failed_attempt_record(DB,case[0],operation_name,target_hash,enrollment,'escalated',time.time())
-									pending_adaptive_failure={'incident':ident,'generation':generation,'site':site,'device':device,'service':device,'fingerprint':case[0],'enrollment_digest':enrollment,'outcome_state':'VERIFIED_FAILURE','action_id':operation_name,'verification_result':'failed','uncertainty':'observed'}
+									pending_adaptive_failure={'incident':ident,'generation':generation,'site':site,'device':device,'service':service_name,'fingerprint':case[0],'enrollment_digest':enrollment,'outcome_state':'VERIFIED_FAILURE','action_id':operation_name,'verification_result':'failed','uncertainty':'observed'}
 						except Exception:
 							resolver_log(db,ident,'failed_attempt_record_error',{'generation':generation,'reason':'negative_memory_write_failed'})
 			if 'settle_recovery_reservation' in globals():
@@ -3340,16 +3349,124 @@ def resolver_forward_reconciliation_tick():
 		print('Forward reconciliation unavailable; quarantine retained',flush=True)
 
 
+def resolver_adaptive_stability_sample(item):
+	"""Collect a real monitoring sample for a due stability checkpoint. Never fabricates healthy."""
+	stamp=time.time()
+	item=item if isinstance(item,dict) else {}
+	base={
+		'status':'unknown',
+		'sample_time':stamp,
+		'source':'unavailable',
+		'reason':'monitoring_integration_unavailable',
+		'target_identity':item.get('device'),
+		'enrollment_identity':item.get('action_id'),
+		'freshness':'UNKNOWN',
+		'health_classification':'UNKNOWN',
+		'verification_reason':'monitoring_integration_unavailable',
+	}
+	try:
+		case=resolver_case(item.get('incident'))
+	except Exception:
+		case=None
+	if not case:
+		base['reason']='incident_unavailable'
+		base['verification_reason']='incident_unavailable'
+		return base
+	try:
+		labels=json.loads(case.get('event') or '{}').get('labels') or {}
+	except (TypeError,ValueError):
+		labels={}
+	action=str(item.get('action_id') or '')
+	try:
+		if action.startswith('linux_') or action.startswith('technitium_'):
+			target=resolver_service_target(labels) if 'resolver_service_target' in globals() else None
+			if not target:
+				base['reason']='service_enrollment_missing'
+				base['verification_reason']='service_enrollment_missing'
+				return base
+			observation=service_recovery_observe(target,device_rpc,dns_probe if target.get('kind')=='technitium' else None)
+			status=observation.get('status')
+			sample_time=stamp
+			if target.get('kind')=='ubuntu':
+				app=resolver_service_application(target,case.get('attempt_at') or case.get('started') or stamp)
+				sample_time=app.get('sample_time') if isinstance(app,dict) and app.get('sample_time') is not None else stamp
+				if observation.get('status')=='process_active' and isinstance(app,dict) and app.get('status')=='healthy':
+					status='healthy'
+				elif observation.get('status') in ('stopped','failed') or (isinstance(app,dict) and app.get('status')=='unhealthy'):
+					status='unhealthy'
+				else:
+					status='unknown'
+			elif status=='healthy' and observation.get('independent_health') is True:
+				status='healthy'
+			elif status in ('stopped','process_active'):
+				status='unhealthy' if observation.get('dns_health')=='unhealthy' or observation.get('status')=='stopped' else 'unknown'
+			else:
+				status='unknown'
+			return {**base,'status':status if status in ('healthy','unhealthy','unknown') else 'unknown','sample_time':sample_time,'source':'service_recovery_observe','reason':None if status in ('healthy','unhealthy') else 'independent_health_unproven','health_classification':status,'verification_reason':observation.get('dns_health') or observation.get('process_status') or status,'freshness':'FRESH'}
+		if action in ('docker_container_start','alloy_start'):
+			service='alloy' if action=='alloy_start' else (resolver_docker_target(labels) or {}).get('service') or item.get('device')
+			state=device_rpc({'_ui':'docker_service_status','service':service})
+			if not isinstance(state,dict):
+				base['reason']='container_state_unavailable'
+				return base
+			probe={'status':'unknown'}
+			target=resolver_docker_target(labels) if action!='alloy_start' else None
+			if target and target.get('probe') and 'application_health' in globals():
+				probe=application_health(target['probe'],case.get('attempt_at') or case.get('started') or stamp)
+			running=state.get('running') is True or state.get('status')=='running'
+			health=state.get('health') or state.get('Health')
+			if action=='alloy_start':
+				alloy_probe={'status':'unknown'}
+				if 'application_health' in globals():
+					try:
+						alloy_probe=application_health('alloy',case.get('attempt_at') or stamp)
+					except Exception:
+						alloy_probe={'status':'unknown','reason':'alloy_probe_failed'}
+				if running and isinstance(alloy_probe,dict) and alloy_probe.get('status')=='healthy':
+					status='healthy'
+					probe=alloy_probe
+				elif state.get('status') in ('exited','dead') or state.get('running') is False or (isinstance(alloy_probe,dict) and alloy_probe.get('status')=='unhealthy'):
+					status='unhealthy'
+				else:
+					return {**base,'status':'unknown','source':'docker_service_status','reason':'alloy_independent_verification_unavailable','sample_time':stamp}
+			elif running and probe.get('status')=='healthy':
+				status='healthy'
+			elif state.get('status') in ('exited','dead') or state.get('running') is False or probe.get('status')=='unhealthy':
+				status='unhealthy'
+			else:
+				status='unknown'
+			sample_time=probe.get('sample_time') if isinstance(probe,dict) and probe.get('sample_time') is not None else stamp
+			return {**base,'status':status,'sample_time':sample_time,'source':'docker_service_status','reason':None if status in ('healthy','unhealthy') else 'container_health_unproven','health_classification':status,'verification_reason':str(probe.get('status') or state.get('status') or 'unknown'),'freshness':'FRESH'}
+	except Exception as exc:
+		base['reason']='monitoring_error:'+type(exc).__name__
+		base['verification_reason']=base['reason']
+		return base
+	base['reason']='unsupported_recovery_kind'
+	base['verification_reason']='unsupported_recovery_kind'
+	return base
+
+
 def resolver_tick(*, runtime_ports=None):
 	import os
 	if 'adaptive_stability_due' in globals():
 		try:
 			for item in adaptive_stability_due(DB):
-				sample={'status':'unknown'}
-				adaptive_stability_observe(DB,item['incident'],item['generation'],item['checkpoint'],sample)
+				sample=resolver_adaptive_stability_sample(item)
+				observed=adaptive_stability_observe(DB,item['incident'],item['generation'],item['checkpoint'],sample)
+				if observed.get('projection')=='relapsed' and 'adaptive_cooldown_start' in globals():
+					identity_fn=globals().get('adaptive_recovery_identity')
+					identity=identity_fn(item.get('site'),'ubuntu',item.get('device'),item.get('device')) if identity_fn else {'enrollment_digest':''}
+					case=resolver_case(item['incident']) if 'resolver_case' in globals() else None
+					adaptive_cooldown_start(DB,item.get('site'),item.get('device'),(case or {}).get('fingerprint') or item['incident'],item.get('action_id'),identity.get('enrollment_digest'),'relapse')
+					if 'adaptive_memory_finalize' in globals():
+						adaptive_memory_finalize(DB,item['incident'],item['generation'],'RELAPSED')
+				elif 'adaptive_stability_project' in globals():
+					projected=adaptive_stability_project(DB,item['incident'],item['generation'])
+					if projected.get('state')=='VERIFIED_SUCCESS' and 'adaptive_memory_finalize' in globals():
+						adaptive_memory_finalize(DB,item['incident'],item['generation'],'VERIFIED_SUCCESS',projected.get('stability_seconds'))
 		except (ValueError,TypeError,KeyError,sqlite3.Error):
 			print('Adaptive stability observation unavailable',flush=True)
-	if 'dependency_refresh' in globals() and os.environ.get('INFRAOPS_DEPENDENCY_INTELLIGENCE_REFRESH')=='1':
+	if 'dependency_refresh' in globals():
 		try:
 			dependency_refresh(DB)
 		except (ValueError,TypeError,KeyError,sqlite3.Error):
@@ -3499,9 +3616,17 @@ def resolver_tick(*, runtime_ports=None):
 					hash_fn=globals().get('adaptive_target_hash')
 					kind=target['kind']
 					device=target['device']
-					action_id=action(kind) if action else 'service_start'
-					revision=digest_fn(kind,device,device,hashlib.sha256(json.dumps({'kind':kind,'device':device},sort_keys=True).encode()).hexdigest()) if digest_fn else hashlib.sha256(device.encode()).hexdigest()
-					target_hash=hash_fn(site,device,device) if hash_fn else hashlib.sha256(device.encode()).hexdigest()
+					identity_fn=globals().get('adaptive_recovery_identity')
+					service_name=target.get('unit') or target.get('service') or device
+					if identity_fn:
+						identity=identity_fn(site,kind,device,service_name,'restart' if target.get('restart') else 'start')
+						action_id=identity['action_id']
+						revision=identity['enrollment_digest']
+						target_hash=identity['target_hash']
+					else:
+						action_id=action(kind) if action else 'service_start'
+						revision=digest_fn(kind,device,service_name,hashlib.sha256(json.dumps({'kind':kind,'device':device,'service':service_name},sort_keys=True).encode()).hexdigest()) if digest_fn else hashlib.sha256(device.encode()).hexdigest()
+						target_hash=hash_fn(site,device,service_name) if hash_fn else hashlib.sha256(device.encode()).hexdigest()
 					strategy=recovery_strategy_with_negatives(DB,c['fingerprint'],kind,device,action_id,target_hash,revision)
 				except (ValueError,TypeError,sqlite3.Error,KeyError):
 					strategy={**(strategy or {}),'eligible_fast_path':False,'failed_attempt_blocked':True,'failed_attempt_unknown':True}
@@ -4014,8 +4139,12 @@ def incidents_list():
 						labels=(row.get('event') or {}).get('labels') if isinstance(row.get('event'),dict) else {}
 						site=(labels or {}).get('site') or (labels or {}).get('location') or 'legacy'
 						device=(labels or {}).get('device') or (labels or {}).get('instance') or 'unknown'
-						digest_fn=globals().get('adaptive_enrollment_digest')
-						revision=digest_fn('service',device,device,hashlib.sha256(device.encode()).hexdigest()) if digest_fn else hashlib.sha256(str(device).encode()).hexdigest()
+						identity_fn=globals().get('adaptive_recovery_identity')
+						if identity_fn:
+							identity=identity_fn(site,(labels or {}).get('kind') or 'ubuntu',str(device)[:128],(labels or {}).get('unit') or str(device)[:128])
+							revision=identity['enrollment_digest']
+						else:
+							revision=hashlib.sha256(str(device).encode()).hexdigest()
 						row['adaptive_recovery']=adaptive_incident_view(DB,row['id'],case['generation'],site,str(device)[:128],case['fingerprint'],revision)
 					except (ValueError,TypeError,KeyError,sqlite3.Error):
 						row['adaptive_recovery']={'memory_status':'MEMORY_UNAVAILABLE','authority':'none'}
@@ -4035,6 +4164,29 @@ def incidents_list():
 	except Exception:
 		pass
 	return rows
+
+
+def dependency_chat_answer(msg, session="legacy", incident=False, resolver_stage=None):
+	"""Answer dependency questions from the stored graph before the model path."""
+	text=str(msg or '')
+	folded=text.lower()
+	markers=('závis','zavis','vypnem','vypadne','switchi','redundant','záloh','zaloh','najkritickej','spôsobilo','sposobilo','zmenilo','nevykonala','starlink')
+	if (not incident) and 'dependency_nl_answer' in globals() and any(marker in folded for marker in markers):
+		try:
+			graph=dependency_graph_load(DB) if 'dependency_graph_load' in globals() else {'nodes':[],'edges':[]}
+			answer=dependency_nl_answer(text,graph,None)
+			unknown='Na túto otázku nemám overený vzťah v grafe. Nič nedomýšľam.'
+			if answer.get('clarification_required') or answer.get('answer_sk')!=unknown or not graph.get('nodes'):
+				reply=answer.get('answer_sk') or unknown
+				with sqlite3.connect(DB) as db:
+					db.execute('insert into history(role,content,session) values (?,?,?)',('user',text,session))
+					db.execute('insert into history(role,content,session) values (?,?,?)',('assistant',reply,session))
+				return reply
+		except (ValueError,TypeError,KeyError,sqlite3.Error):
+			pass
+	if resolver_stage is None:
+		return chat(msg,session,incident)
+	return chat(msg,session,incident,resolver_stage)
 
 
 resolver_init()

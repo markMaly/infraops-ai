@@ -3253,11 +3253,16 @@ async function topologyCommandPage(root){
  const search=el('input');search.type='search';search.placeholder='Hľadať zariadenie';
  const site=el('select');site.append(new Option('Všetky lokality',''));
  const kind=el('select');kind.append(new Option('Všetky typy',''));
+ const confidence=el('select');confidence.append(new Option('Všetka dôvera',''));
+ for(const value of ['CONFIRMED','OBSERVED','INFERRED','UNVERIFIED','STALE'])confidence.append(new Option(value,value));
+ const criticality=el('select');criticality.append(new Option('Všetka kritickosť',''));
+ for(const value of ['CRITICAL','HIGH','MEDIUM','LOW','UNKNOWN'])criticality.append(new Option(value,value));
  const what=el('select');
  const questions=['Čo sa stane, keď vypnem tento switch?','Čo všetko závisí od QNAPu?','Čo prestane fungovať, keď vypnem NUC?','Mám dostatočne redundantné DNS?','Čo sa stane, keď vypadne Starlink?','Ktoré zariadenie je najkritickejšie?','Čo sa stane, ak vypnem oba DNS servery?','Čo všetko závisí od Fibara?','Prežije Malachov výpadok Bernolákova?'];
  what.append(new Option('What-if otázka',''));
  for(const q of questions)what.append(new Option(q,q));
- toolbar.append(search,site,kind,what);
+ toolbar.append(search,site,kind,confidence,criticality,what);
+ toolbar.append(button('Obnoviť pohľad',()=>{scale=1;ox=0;oy=0;selected=null;draw();}));
  root.append(toolbar);
  const stage=el('div',undefined,'topology-map');
  stage.tabIndex=0;
@@ -3278,7 +3283,7 @@ async function topologyCommandPage(root){
  let selected=null,scale=1,ox=0,oy=0,drag=null;
  function visible(){
   const term=search.value.trim().toLowerCase();
-  return nodes.filter(n=>(!site.value||n.site===site.value)&&(!kind.value||n.node_type===kind.value)&&(!term||String(n.label||n.id).toLowerCase().includes(term)));
+  return nodes.filter(n=>(!site.value||n.site===site.value)&&(!kind.value||n.node_type===kind.value)&&(!criticality.value||n.criticality===criticality.value)&&(!term||String(n.label||n.id).toLowerCase().includes(term)));
  }
  function draw(){
   stage.replaceChildren();
@@ -3293,9 +3298,11 @@ async function topologyCommandPage(root){
   for(const e of edges){
    const a=pos[e.source],b=pos[e.target];
    if(!a||!b)continue;
+   if(confidence.value&&e.confidence!==confidence.value)continue;
+   const highlight=selected&&(e.source===selected||e.target===selected);
    const line=document.createElementNS('http://www.w3.org/2000/svg','line');
    line.setAttribute('x1',a.x);line.setAttribute('y1',a.y);line.setAttribute('x2',b.x);line.setAttribute('y2',b.y);
-   line.setAttribute('stroke',e.confidence==='INFERRED'?'#8b98a8':'#4ea1ff');
+   line.setAttribute('stroke',highlight?'#f0b429':e.confidence==='INFERRED'?'#8b98a8':'#4ea1ff');
    g.append(line);
   }
   for(const n of vis){
@@ -3317,24 +3324,70 @@ async function topologyCommandPage(root){
  }
  function show(n){
   detail.replaceChildren(el('h3',n.label||n.id));
-  detail.append(el('p','Typ: '+(n.node_type||'UNKNOWN')+' · lokalita: '+(n.site||'legacy'),'muted'));
-  detail.append(el('p','Kritickosť: '+(n.criticality||'UNKNOWN'),'muted'));
+  detail.append(el('p','Typ: '+(n.node_type||'UNKNOWN')+' · lokalita: '+(n.site||'legacy')+' · stav: '+(n.health||n.status||'UNKNOWN'),'muted'));
+  detail.append(el('p','Posledné overenie: '+(n.last_verified||'UNKNOWN')+' · čerstvosť: '+(n.freshness||'UNKNOWN')+' · kritickosť: '+(n.criticality||'UNKNOWN'),'muted'));
   for(const reason of n.criticality_reasons||[])detail.append(el('p',reason,'muted'));
-  const deps=edges.filter(e=>e.source===n.id||e.target===n.id);
-  detail.append(el('p','Vzťahy: '+deps.length+' · dôvera sa nezvyšuje z inferencie.','muted'));
+  const upstream=edges.filter(e=>e.source===n.id);
+  const downstream=edges.filter(e=>e.target===n.id);
+  const list=(title,rows,key)=>{
+   detail.append(el('h4',title));
+   if(!rows.length){detail.append(el('p','Žiadny uložený vzťah.','muted'));return;}
+   const ul=el('ul');
+   for(const edge of rows){
+    const other=edge[key];
+    const item=el('li');
+    const link=button(other+' · '+(edge.rel_type||'')+' · '+(edge.confidence||'UNKNOWN'),()=>{
+     const found=nodes.find(node=>node.id===other);
+     if(found){selected=found.id;show(found);draw();}
+    });
+    item.append(link);ul.append(item);
+   }
+   detail.append(ul);
+  };
+  list('Nadradené závislosti',upstream,'target');
+  list('Závislé služby a zariadenia',downstream,'source');
+  detail.append(el('p','Dôvera sa nezvyšuje z inferencie. Chýbajúci dôkaz ostáva UNKNOWN.','muted'));
+  const actions=el('div',undefined,'adaptive-feedback');
+  actions.append(button('Simulovať výpadok',async()=>{
+   const result=await request('/dependency-intelligence/what-if',{targets:[n.id]});
+   const impact=(result.result||result).impact||result.result||result;
+   sim.replaceChildren(el('h3','Simulácia výpadku'),el('p','simulation_only · physical_changes=false','muted'));
+   sim.append(el('p','Priamo: '+((impact.directly_affected||[]).join(', ')||'žiadne')));
+   sim.append(el('p','Nepriamo: '+((impact.indirectly_affected||[]).join(', ')||'žiadne')));
+   sim.append(el('p','Neznáme: '+((impact.unknown_impact||[]).join(', ')||'žiadne')));
+   sim.append(el('p','Redundancia: '+((impact.unaffected_with_redundancy||[]).join(', ')||'žiadna')));
+   const tech=el('details');tech.append(el('summary','Technický detail'));tech.append(el('pre',JSON.stringify(result.result||result,null,2)));sim.append(tech);
+  }));
+  actions.append(button('Vysvetliť problém',async()=>{
+   const result=await request('/dependency-intelligence/ask',{question:'Na čom závisí '+(n.label||n.id)+'?'});
+   detail.append(el('p',result.answer_sk||'Bez overenej odpovede.','muted'));
+  }));
+  detail.append(actions);
  }
  stage.addEventListener('wheel',ev=>{ev.preventDefault();scale=Math.max(0.5,Math.min(2.5,scale+(ev.deltaY<0?0.1:-0.1)));draw();},{passive:false});
  stage.addEventListener('pointerdown',ev=>{drag={x:ev.clientX-ox,y:ev.clientY-oy};});
  stage.addEventListener('pointermove',ev=>{if(!drag)return;ox=ev.clientX-drag.x;oy=ev.clientY-drag.y;draw();});
  stage.addEventListener('pointerup',()=>{drag=null;});
- search.oninput=draw;site.onchange=draw;kind.onchange=draw;
+ search.oninput=draw;site.onchange=draw;kind.onchange=draw;confidence.onchange=draw;criticality.onchange=draw;
+ stage.addEventListener('keydown',ev=>{
+  const vis=visible();
+  if(!vis.length)return;
+  const index=Math.max(0,vis.findIndex(n=>n.id===selected));
+  if(ev.key==='ArrowRight'||ev.key==='ArrowDown'){selected=vis[(index+1)%vis.length].id;show(vis.find(n=>n.id===selected));draw();ev.preventDefault();}
+  if(ev.key==='ArrowLeft'||ev.key==='ArrowUp'){selected=vis[(index-1+vis.length)%vis.length].id;show(vis.find(n=>n.id===selected));draw();ev.preventDefault();}
+  if(ev.key==='Escape'){selected=null;draw();}
+ });
  what.onchange=async()=>{
   if(!what.value)return;
   const targets=selected?[selected]:[];
   try{
    const result=await request('/dependency-intelligence/what-if',{question:what.value,targets});
+   const impact=(result.result||result).impact||result.result||result;
    sim.replaceChildren(el('h3','What-if'),el('p','simulation_only · physical_changes=false','muted'));
-   sim.append(el('pre',JSON.stringify(result.result||result,null,2)));
+   sim.append(el('p','Priamo: '+((impact.directly_affected||[]).join(', ')||'žiadne')));
+   sim.append(el('p','Nepriamo: '+((impact.indirectly_affected||[]).join(', ')||'žiadne')));
+   sim.append(el('p','Neznáme: '+((impact.unknown_impact||[]).join(', ')||'žiadne')));
+   const tech=el('details');tech.append(el('summary','Technický detail'));tech.append(el('pre',JSON.stringify(result.result||result,null,2)));sim.append(tech);
   }catch(err){sim.append(el('p',err.message||'Simulácia nedostupná.','warning'));}
  };
  draw();

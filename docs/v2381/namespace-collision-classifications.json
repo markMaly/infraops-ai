@@ -93,10 +93,10 @@
       },
       "functions:incidents_list": {
         "semantic_hashes": [
-          "906bead57d91d30c2069514f96a28dcafe01fc984d652c59f563b4852aa069a1",
+          "07ae3dd506f0d6226a68298771f1b3e736db70998dedf414b6ebb91cd231e9d5",
           "9dd1b88f670e2fa2446dd2b6593079f872472984b1c4b69ddb3b1e7ec1ccde2a"
         ],
-        "rationale": "Intentional tip-shadow last-wins (reviewed)."
+        "rationale": "Intentional tip-shadow last-wins (reviewed). Tip body now resolves adaptive incident view through adaptive_recovery_identity."
       },
       "functions:km_context": {
         "semantic_hashes": [

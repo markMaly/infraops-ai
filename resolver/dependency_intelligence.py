@@ -57,12 +57,24 @@ LAYERS = {
 CASCADE_STATES = ("DIRECTLY_FAILED", "DEPENDENCY_IMPACTED", "DEGRADED", "REDUNDANCY_LOST", "AT_RISK", "UNAFFECTED", "UNKNOWN")
 CRITICALITY_KINDS = ("mandatory", "optional", "redundant", "conditional", "monitoring", "management")
 IMPACT_CLASSES = ("FULL_OUTAGE", "PARTIAL_OUTAGE", "DEGRADED", "REDUNDANCY_LOST", "NO_OBSERVED_IMPACT", "UNKNOWN_IMPACT")
-CRITICALITY = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")
+DEPENDENCY_CRITICALITY_LEVELS = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+FRESHNESS = {
+    "topology_observations": 1800,
+    "enrolled_dependencies": 86400,
+    "docker_enrollment": 3600,
+    "service_enrollment": 3600,
+    "incident_correlation": 86400,
+    "operator": 30 * 86400,
+}
+_GRAPH_CACHE = {}
 DISCOVERY_SOURCES = (
     "topology_observations", "topology_inventory", "dependency_memory", "enrolled_dependencies",
     "docker_enrollment", "service_enrollment", "incident_correlation",
+    "mikrotik_neighbors", "linux_service_manager", "qnap_inventory", "smarthome_inventory",
+    "monitoring_targets",
 )
+TRUSTED_TYPES = ("STORAGE", "DNS_SERVER", "ROUTER", "HOST", "APPLICATION", "CONTAINER", "INTERNET_PROVIDER", "SMART_HOME_CONTROLLER")
 WHAT_IF_QUESTIONS = {
     "Čo sa stane, keď vypnem tento switch?": "remove_node",
     "Čo všetko závisí od QNAPu?": "dependents",
@@ -80,7 +92,7 @@ def _finite(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
-def _now(now):
+def _dependency_now(now):
     stamp = time.time() if now is None else now
     if not _finite(stamp) or stamp < 0:
         raise ValueError("Invalid dependency intelligence time")
@@ -106,6 +118,23 @@ def dependency_intelligence_ensure_schema(db):
             discovered REAL NOT NULL, last_verified REAL NOT NULL, confidence TEXT NOT NULL,
             verification_status TEXT NOT NULL, conditions TEXT NOT NULL, criticality TEXT NOT NULL,
             group_id TEXT, group_op TEXT, manual INTEGER NOT NULL DEFAULT 0)"""
+    )
+    columns = {row[1] for row in db.execute("PRAGMA table_info(di_edges)")}
+    for name, decl in (
+        ("strength", "TEXT NOT NULL DEFAULT 'UNKNOWN'"),
+        ("enrollment_version", "TEXT NOT NULL DEFAULT ''"),
+        ("valid_until", "REAL"),
+        ("operator_confirmation", "TEXT NOT NULL DEFAULT 'unreviewed'"),
+        ("group_minimum", "INTEGER"),
+    ):
+        if name not in columns:
+            db.execute("ALTER TABLE di_edges ADD COLUMN %s %s" % (name, decl))
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS di_candidates (
+            id TEXT PRIMARY KEY, source TEXT NOT NULL, target TEXT NOT NULL,
+            supporting TEXT NOT NULL, contradictory TEXT NOT NULL, sample_size INTEGER NOT NULL,
+            first_seen REAL NOT NULL, last_seen REAL NOT NULL, confidence TEXT NOT NULL,
+            operator_decision TEXT NOT NULL)"""
     )
     db.execute(
         """CREATE TABLE IF NOT EXISTS di_corrections (
@@ -143,20 +172,128 @@ def _call_existing(name):
     return None
 
 
+def dependency_collect_authorized_sources(database, observations=None):
+    """Read already-authorized local inventories. Never opens new network access."""
+    observations = observations if isinstance(observations, dict) else {}
+    nodes, edges, missing = [], [], []
+    tables = {
+        "topology_inventory": "SELECT device,role,site FROM topology_inventory LIMIT 200",
+        "dependency_memory": "SELECT source,target,relation,site FROM dependency_memory LIMIT 200",
+        "monitoring_targets": "SELECT target,kind,site FROM monitoring_targets LIMIT 200",
+    }
+    try:
+        with closing(_dependency_sqlite(database)) as db:
+            present = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "topology_inventory" in present:
+                for device, role, site in db.execute(tables["topology_inventory"]):
+                    nodes.append({"id": device, "node_type": role if role in NODE_TYPES else "HOST", "site": site or "legacy", "label": device, "evidence": "topology_inventory"})
+            else:
+                missing.append({"source": "topology_inventory", "reason": "table_absent", "required_enrollment": "topology inventory"})
+            if "dependency_memory" in present:
+                for source, target, relation, site in db.execute(tables["dependency_memory"]):
+                    edges.append({"source": source, "target": target, "rel_type": relation or "DEPENDS_ON", "site": site or "legacy", "evidence_source": "dependency_memory", "confidence": "OBSERVED"})
+            else:
+                missing.append({"source": "dependency_memory", "reason": "table_absent"})
+            if "monitoring_targets" in present:
+                for target, kind, site in db.execute(tables["monitoring_targets"]):
+                    nodes.append({"id": target, "node_type": "MONITORING_SERVICE" if kind == "monitor" else "APPLICATION", "site": site or "legacy", "label": target, "evidence": "monitoring_targets"})
+            else:
+                missing.append({"source": "monitoring_targets", "reason": "integration_unavailable", "required_enrollment": "monitoring target inventory"})
+    except sqlite3.Error:
+        missing.append({"source": "local_inventory", "reason": "database_unavailable"})
+    for key, source in (
+        ("mikrotik_neighbors", "mikrotik_neighbors"),
+        ("linux_services", "linux_service_manager"),
+        ("qnap_inventory", "qnap_inventory"),
+        ("smarthome_inventory", "smarthome_inventory"),
+    ):
+        rows = observations.get(key)
+        if rows is None:
+            missing.append({"source": source, "reason": "observation_not_supplied", "required_enrollment": source})
+            continue
+        if not isinstance(rows, list):
+            missing.append({"source": source, "reason": "observation_invalid"})
+            continue
+        for row in rows[:64]:
+            if not isinstance(row, dict):
+                continue
+            if row.get("device"):
+                nodes.append({"id": row.get("device"), "node_type": row.get("node_type") or "HOST", "site": row.get("site") or "legacy", "label": row.get("device"), "evidence": source})
+            if row.get("peer") and row.get("device"):
+                edges.append({"source": row["device"], "target": row["peer"], "rel_type": row.get("rel_type") or "CONNECTED_TO", "site": row.get("site") or "legacy", "evidence_source": source, "confidence": "OBSERVED", "criticality": "optional"})
+    return {"nodes": nodes, "edges": edges, "missing": missing, "network_access": False}
+
+
 def dependency_discover(database, observations=None, now=None, allow_network=False):
     """Project already collected enrolled evidence. Unrestricted discovery is refused."""
     if allow_network:
         raise ValueError("Unrestricted network discovery is not permitted")
-    stamp = _now(now)
+    stamp = _dependency_now(now)
     observations = observations if isinstance(observations, dict) else {}
     nodes, edges = {}, []
+    conflicts = []
+    missing_sources = []
 
-    def add_node(ident, node_type, site, label=None):
-        if not isinstance(ident, str) or not _ID.fullmatch(ident):
+    def asset_id(site, name):
+        name = str(name or "")
+        site = str(site or "")
+        if site and site != "legacy" and ":" not in name:
+            ident = "%s:%s" % (site, name)
+        else:
+            ident = name
+        return ident if _ID.fullmatch(ident) else None
+
+    def rekey(old, new):
+        if old == new or old not in nodes:
             return
+        node = nodes.pop(old)
+        node["id"] = new
+        nodes[new] = node
+        for edge in edges:
+            if edge["source"] == old:
+                edge["source"] = new
+            if edge["target"] == old:
+                edge["target"] = new
+            edge["id"] = _edge_id(edge["source"], edge["target"], edge["rel_type"], edge["site"])
+
+    def add_node(ident, node_type, site, label=None, evidence="observation"):
+        site = site or "legacy"
+        resolved = str(ident or "")
+        if not isinstance(resolved, str) or not _ID.fullmatch(resolved):
+            return None
         if node_type not in NODE_TYPES:
             node_type = "HOST"
-        nodes[ident] = {"id": ident, "node_type": node_type, "site": site or "legacy", "label": label or ident, "last_verified": stamp, "status": "observed"}
+        collision = None
+        for existing_id, existing in list(nodes.items()):
+            aliases = set(existing.get("aliases") or []) | {existing.get("label"), existing_id, existing_id.split(":")[-1]}
+            if resolved in aliases or resolved.split(":")[-1] in aliases:
+                if existing.get("site") not in (None, "", "legacy", site) and site not in (None, "", "legacy"):
+                    collision = existing_id
+                    break
+                resolved = existing_id
+                break
+        if collision:
+            qualified_existing = asset_id(nodes[collision]["site"], collision.split(":")[-1]) or collision
+            rekey(collision, qualified_existing)
+            resolved = asset_id(site, resolved.split(":")[-1]) or resolved
+        previous = nodes.get(resolved)
+        if previous:
+            merged_type = previous["node_type"]
+            merged_site = previous["site"]
+            if previous.get("site") in (None, "", "legacy") and site not in (None, "", "legacy"):
+                merged_site = site
+            elif site not in (None, "", "legacy") and previous.get("site") not in (None, "", "legacy", site):
+                conflicts.append({"id": resolved, "field": "site", "kept": previous.get("site"), "observed": site, "evidence": evidence})
+            if node_type == "SWITCH" and previous.get("node_type") in TRUSTED_TYPES and evidence in ("lldp", "cdp", "fdb", "topology_observations"):
+                conflicts.append({"id": resolved, "field": "node_type", "kept": previous.get("node_type"), "observed": node_type, "evidence": evidence})
+            elif previous.get("node_type") in (None, "", "HOST") and node_type not in (None, "", "HOST"):
+                merged_type = node_type
+            elif node_type not in (None, "", previous.get("node_type"), "HOST") and previous.get("node_type") not in ("HOST",):
+                conflicts.append({"id": resolved, "field": "node_type", "kept": previous.get("node_type"), "observed": node_type, "evidence": evidence})
+            nodes[resolved] = {**previous, "node_type": merged_type, "site": merged_site, "label": previous.get("label") or label or resolved, "last_verified": stamp, "conflicts": conflicts[-3:]}
+            return resolved
+        nodes[resolved] = {"id": resolved, "node_type": node_type, "site": site, "label": label or ident, "last_verified": stamp, "status": "observed", "aliases": [ident]}
+        return resolved
 
     def add_edge(source, target, rel_type, site, evidence, confidence, criticality="mandatory", group_id=None, group_op=None):
         rel_type = canonical_relation(rel_type)
@@ -174,6 +311,10 @@ def dependency_discover(database, observations=None, now=None, allow_network=Fal
             "confidence": confidence, "verification_status": verification, "conditions": "{}",
             "criticality": criticality if criticality in CRITICALITY_KINDS else "mandatory",
             "group_id": group_id, "group_op": group_op, "manual": 0,
+            "strength": "REDUNDANT" if criticality == "redundant" else "OPTIONAL" if criticality == "optional" else "HARD" if confidence == "CONFIRMED" else "UNKNOWN",
+            "enrollment_version": observations.get("enrollment_version") or "",
+            "valid_until": stamp + FRESHNESS.get(evidence, 3600),
+            "operator_confirmation": "unreviewed",
         })
 
     enrolled = observations.get("dependencies")
@@ -184,11 +325,14 @@ def dependency_discover(database, observations=None, now=None, allow_network=Fal
             enrolled = {}
     if isinstance(enrolled, dict):
         for device, parents in enrolled.items():
-            add_node(device, observations.get("node_types", {}).get(device, "HOST"), observations.get("sites", {}).get(device, "legacy"))
+            site = observations.get("sites", {}).get(device, "legacy")
+            child = add_node(device, observations.get("node_types", {}).get(device, "HOST"), site, evidence="enrolled_dependencies")
             if isinstance(parents, list):
                 for parent in parents:
-                    add_node(parent, observations.get("node_types", {}).get(parent, "HOST"), observations.get("sites", {}).get(parent, "legacy"))
-                    add_edge(device, parent, "DEPENDS_ON", observations.get("sites", {}).get(device, "legacy"), "enrolled_dependencies", "CONFIRMED")
+                    parent_site = observations.get("sites", {}).get(parent, site)
+                    parent_id = add_node(parent, observations.get("node_types", {}).get(parent, "HOST"), parent_site, evidence="enrolled_dependencies")
+                    if child and parent_id:
+                        add_edge(child, parent_id, "DEPENDS_ON", site, "enrolled_dependencies", "CONFIRMED")
 
     groups = observations.get("redundant")
     if groups is None:
@@ -198,17 +342,37 @@ def dependency_discover(database, observations=None, now=None, allow_network=Fal
             groups = {}
     if isinstance(groups, dict):
         for device, entries in groups.items():
-            add_node(device, "APPLICATION", observations.get("sites", {}).get(device, "legacy"))
+            site = observations.get("sites", {}).get(device, "legacy")
+            child = add_node(device, "APPLICATION", site, evidence="enrolled_dependencies")
             if not isinstance(entries, list):
                 continue
             for index, entry in enumerate(entries):
                 members = entry.get("members") if isinstance(entry, dict) else None
                 if not isinstance(members, list):
                     continue
-                group_id = "%s:or:%s" % (device, index)
+                op = str((entry or {}).get("op") or (entry or {}).get("group_op") or "ANY_OF").upper()
+                if op in ("OR",):
+                    op = "ANY_OF"
+                if op in ("AND",):
+                    op = "ALL_OF"
+                minimum = entry.get("minimum") if isinstance(entry, dict) else 1
+                if op not in ("ALL_OF", "ANY_OF", "N_OF_M"):
+                    conflicts.append({"id": device, "field": "group_op", "observed": op, "evidence": "invalid_group"})
+                    continue
+                unique_members = []
                 for member in members:
-                    add_node(member, "HOST", observations.get("sites", {}).get(member, "legacy"))
-                    add_edge(device, member, "DEPENDS_ON", observations.get("sites", {}).get(device, "legacy"), "enrolled_dependencies", "CONFIRMED", "redundant", group_id, "ANY_OF")
+                    if member not in unique_members:
+                        unique_members.append(member)
+                if op == "N_OF_M" and (type(minimum) is not int or minimum < 1 or minimum > len(unique_members)):
+                    conflicts.append({"id": device, "field": "minimum", "observed": minimum, "evidence": "impossible_group"})
+                    continue
+                group_id = "%s:%s:%s" % (site, device, index)
+                for member in unique_members:
+                    member_id = add_node(member, "HOST", observations.get("sites", {}).get(member, site), evidence="enrolled_dependencies")
+                    if child and member_id:
+                        add_edge(child, member_id, "DEPENDS_ON", site, "enrolled_dependencies", "CONFIRMED", "redundant", group_id, op)
+                        if edges:
+                            edges[-1]["group_minimum"] = minimum if op == "N_OF_M" else (len(unique_members) if op == "ALL_OF" else 1)
 
     topo_rows = observations.get("topology_observations")
     if topo_rows is None:
@@ -227,29 +391,66 @@ def dependency_discover(database, observations=None, now=None, allow_network=Fal
             device, relation, peer, source, observed = row[:5]
         if not _finite(observed) or stamp - float(observed) > 3600:
             continue
-        add_node(str(device), "SWITCH" if source in ("lldp", "cdp", "fdb") else "HOST", "legacy")
-        add_node(str(peer)[:128] if _ID.fullmatch(str(peer)[:128] or "x") else "peer", "HOST", "legacy")
+        device_site = observations.get("sites", {}).get(str(device), "legacy")
+        peer_name = str(peer)[:128] if _ID.fullmatch(str(peer)[:128] or "x") else "peer"
+        # LLDP participation is adjacency evidence, not a device-type or site classification.
+        left = add_node(str(device), observations.get("node_types", {}).get(str(device), "HOST"), device_site, evidence=str(source or "topology_observations"))
+        right = add_node(peer_name, observations.get("node_types", {}).get(peer_name, "HOST"), observations.get("sites", {}).get(peer_name, device_site), evidence=str(source or "topology_observations"))
         # Observed adjacency is not a confirmed dependency.
-        add_edge(str(device), str(peer)[:128], "CONNECTED_TO", "legacy", "topology_observations", "OBSERVED", "optional")
+        if left and right:
+            add_edge(left, right, "CONNECTED_TO", device_site, "topology_observations", "OBSERVED", "optional")
+
+    for env_name, rel, node_type in (
+        ("INFRAOPS_DOCKER_RECOVERY_ENROLLMENT", "HOSTED_ON", "CONTAINER"),
+        ("INFRAOPS_SERVICE_RECOVERY_ENROLLMENT", "RUNS_ON", "APPLICATION"),
+    ):
+        if observations.get(env_name) is None and env_name not in observations:
+            try:
+                enrolled_rows = json.loads(os.environ.get(env_name, "[]"))
+            except (TypeError, ValueError):
+                enrolled_rows = []
+        else:
+            enrolled_rows = observations.get(env_name) or []
+        if isinstance(enrolled_rows, list):
+            for row in enrolled_rows[:64]:
+                if not isinstance(row, dict):
+                    continue
+                ident = row.get("service") or row.get("device") or row.get("id")
+                host = row.get("device") or row.get("host")
+                site = row.get("site") or row.get("site_id") or "legacy"
+                if isinstance(ident, str) and isinstance(host, str) and ident != host:
+                    child = add_node(ident, node_type, site, evidence="enrollment")
+                    parent = add_node(host, "HOST", site, evidence="enrollment")
+                    if child and parent:
+                        add_edge(child, parent, rel, site, "docker_enrollment" if "DOCKER" in env_name else "service_enrollment", "CONFIRMED")
 
     extra_nodes = observations.get("nodes") or []
     for node in extra_nodes:
         if isinstance(node, dict):
-            add_node(node.get("id"), node.get("node_type") or "HOST", node.get("site") or "legacy", node.get("label"))
+            add_node(node.get("id"), node.get("node_type") or "HOST", node.get("site") or "legacy", node.get("label"), evidence="operator")
     extra_edges = observations.get("edges") or []
     for edge in extra_edges:
         if isinstance(edge, dict):
+            site = edge.get("site") or "legacy"
+            source = edge.get("source")
+            target = edge.get("target")
             add_edge(
-                edge.get("source"), edge.get("target"), edge.get("rel_type") or "DEPENDS_ON",
-                edge.get("site") or "legacy", edge.get("evidence_source") or "operator",
+                source, target, edge.get("rel_type") or "DEPENDS_ON",
+                site, edge.get("evidence_source") or "operator",
                 edge.get("confidence") or "UNKNOWN", edge.get("criticality") or "mandatory",
                 edge.get("group_id"), edge.get("group_op"),
             )
-    return {"nodes": list(nodes.values()), "edges": edges, "sources": list(DISCOVERY_SOURCES), "unrestricted_network": False, "authority": "none"}
+    collected = dependency_collect_authorized_sources(database, observations)
+    missing_sources.extend(collected.get("missing") or [])
+    for node in collected.get("nodes") or []:
+        add_node(node.get("id"), node.get("node_type") or "HOST", node.get("site") or "legacy", node.get("label"), evidence=node.get("evidence") or "collector")
+    for edge in collected.get("edges") or []:
+        add_edge(edge.get("source"), edge.get("target"), edge.get("rel_type") or "DEPENDS_ON", edge.get("site") or "legacy", edge.get("evidence_source") or "collector", edge.get("confidence") or "OBSERVED", edge.get("criticality") or "optional")
+    return {"nodes": list(nodes.values()), "edges": edges, "sources": list(DISCOVERY_SOURCES), "missing_sources": missing_sources, "conflicts": conflicts, "unrestricted_network": False, "authority": "none"}
 
 
 def dependency_graph_persist(database, graph, now=None):
-    stamp = _now(now)
+    stamp = _dependency_now(now)
     graph = graph if isinstance(graph, dict) else {}
     with closing(_dependency_sqlite(database)) as db:
         db.execute("BEGIN IMMEDIATE")
@@ -274,13 +475,17 @@ def dependency_graph_persist(database, graph, now=None):
             db.execute(
                 """INSERT OR REPLACE INTO di_edges(
                     id,source,target,rel_type,direction,site,evidence_source,discovered,last_verified,confidence,
-                    verification_status,conditions,criticality,group_id,group_op,manual)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    verification_status,conditions,criticality,group_id,group_op,manual,strength,enrollment_version,
+                    valid_until,operator_confirmation,group_minimum)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     payload["id"], payload["source"], payload["target"], payload["rel_type"], payload["direction"],
                     payload["site"], payload["evidence_source"], payload["discovered"], payload["last_verified"],
                     payload["confidence"], payload["verification_status"], payload["conditions"], payload["criticality"],
                     payload.get("group_id"), payload.get("group_op"), int(payload.get("manual") or 0),
+                    payload.get("strength") or "UNKNOWN", payload.get("enrollment_version") or "",
+                    payload.get("valid_until"), "confirmed" if correction and correction[1] == "confirm" else payload.get("operator_confirmation") or "unreviewed",
+                    payload.get("group_minimum"),
                 ),
             )
         current = {node["id"] for node in graph.get("nodes") or []}
@@ -292,31 +497,42 @@ def dependency_graph_persist(database, graph, now=None):
         db.execute("INSERT INTO di_snapshots(digest,payload,observed) VALUES (?,?,?)", (digest, json.dumps({"nodes": len(current), "edges": len(graph.get("edges") or [])}), stamp))
         db.execute("DELETE FROM di_snapshots WHERE seq <= (SELECT COALESCE(MAX(seq),0)-50 FROM di_snapshots)")
         db.commit()
+    _GRAPH_CACHE.clear()
     return {"digest": digest, "authority": "none"}
 
 
 def dependency_graph_load(database, now=None, max_age=3600):
-    stamp = _now(now)
+    stamp = _dependency_now(now)
+    cache_key = (str(database), int(stamp), int(max_age))
+    cached = _GRAPH_CACHE.get(cache_key)
+    if cached is not None:
+        return json.loads(json.dumps(cached))
     try:
         with closing(_dependency_sqlite(database)) as db:
             dependency_intelligence_ensure_schema(db)
             nodes = [dict(zip(("id", "node_type", "site", "label", "last_verified", "status"), row)) for row in db.execute("SELECT id,node_type,site,label,last_verified,status FROM di_nodes")]
             edges = []
-            for row in db.execute("SELECT id,source,target,rel_type,direction,site,evidence_source,discovered,last_verified,confidence,verification_status,conditions,criticality,group_id,group_op,manual FROM di_edges"):
-                edge = dict(zip(("id", "source", "target", "rel_type", "direction", "site", "evidence_source", "discovered", "last_verified", "confidence", "verification_status", "conditions", "criticality", "group_id", "group_op", "manual"), row))
+            cols = [row[1] for row in db.execute("PRAGMA table_info(di_edges)")]
+            for row in db.execute("SELECT * FROM di_edges"):
+                edge = dict(zip(cols, row))
                 edge["confidence"] = canonical_confidence(edge["confidence"])
-                if edge["confidence"] not in ("CONFIRMED",) and _finite(edge["last_verified"]) and stamp - edge["last_verified"] > max_age:
+                freshness = FRESHNESS.get(edge.get("evidence_source"), max_age)
+                if edge["confidence"] not in ("CONFIRMED",) and _finite(edge["last_verified"]) and stamp - edge["last_verified"] > freshness:
+                    edge["confidence"] = "STALE"
+                if edge.get("valid_until") is not None and _finite(edge.get("valid_until")) and stamp > edge["valid_until"] and edge["confidence"] != "CONFIRMED":
                     edge["confidence"] = "STALE"
                 edges.append(edge)
             db.commit()
     except sqlite3.Error:
         return {"nodes": [], "edges": [], "status": "MEMORY_UNAVAILABLE", "authority": "none"}
-    return {"nodes": nodes, "edges": edges, "status": "OK", "authority": "none"}
+    loaded = {"nodes": nodes, "edges": edges, "status": "OK", "authority": "none"}
+    _GRAPH_CACHE[cache_key] = loaded
+    return json.loads(json.dumps(loaded))
 
 
 def dependency_correct(database, edge_id, action, payload=None, now=None):
-    stamp = _now(now)
-    if action not in ("confirm", "reject", "correct"):
+    stamp = _dependency_now(now)
+    if action not in ("confirm", "reject", "correct", "optional", "redundant", "ignore", "request_evidence"):
         raise ValueError("Invalid correction")
     blob = json.dumps(payload or {}, sort_keys=True)
     with closing(_dependency_sqlite(database)) as db:
@@ -326,8 +542,15 @@ def dependency_correct(database, edge_id, action, payload=None, now=None):
         if action == "reject":
             db.execute("DELETE FROM di_edges WHERE id=?", (edge_id,))
         elif action == "confirm":
-            db.execute("UPDATE di_edges SET confidence='CONFIRMED',verification_status='confirmed',manual=1 WHERE id=?", (edge_id,))
+            db.execute("UPDATE di_edges SET confidence='CONFIRMED',verification_status='confirmed',manual=1,operator_confirmation='confirmed',strength='HARD' WHERE id=?", (edge_id,))
+        elif action == "optional":
+            db.execute("UPDATE di_edges SET strength='OPTIONAL',criticality='optional',manual=1,operator_confirmation='optional' WHERE id=?", (edge_id,))
+        elif action == "redundant":
+            db.execute("UPDATE di_edges SET strength='REDUNDANT',criticality='redundant',manual=1,operator_confirmation='redundant' WHERE id=?", (edge_id,))
+        elif action in ("ignore", "request_evidence"):
+            db.execute("UPDATE di_edges SET operator_confirmation=?,manual=1 WHERE id=?", (action, edge_id))
         db.commit()
+    _GRAPH_CACHE.clear()
     return {"edge_id": edge_id, "action": action, "preserved": True, "authority": "none"}
 
 
@@ -349,13 +572,17 @@ def _adjacency(graph):
         parents.setdefault(child, []).append(edge)
         children.setdefault(parent, set()).add(child)
         if edge.get("group_id"):
-            groups.setdefault(edge["group_id"], {"op": edge.get("group_op") or "OR", "members": set(), "child": child})
+            groups.setdefault(edge["group_id"], {"op": edge.get("group_op") or "ANY_OF", "minimum": edge.get("group_minimum") or 1, "members": set(), "child": child})
             groups[edge["group_id"]]["members"].add(parent)
+            if edge.get("group_op"):
+                groups[edge["group_id"]]["op"] = edge.get("group_op")
+            if edge.get("group_minimum"):
+                groups[edge["group_id"]]["minimum"] = edge.get("group_minimum")
     return children, parents, groups
 
 
 def dependency_impact(graph, failed, health=None, now=None):
-    stamp = _now(now)
+    stamp = _dependency_now(now)
     health = health if isinstance(health, dict) else {}
     failed_set = set(failed if isinstance(failed, (list, tuple, set)) else [failed])
     children, parents, groups = _adjacency(graph)
@@ -381,24 +608,18 @@ def dependency_impact(graph, failed, health=None, now=None):
                 if edge.get("group_id"):
                     child_groups.setdefault(edge["group_id"], []).append(edge)
             for group_id, members in child_groups.items():
-                live = []
-                missing = False
+                member_health = dict(health)
                 for edge in members:
                     parent = edge["target"]
-                    sample = health.get(parent)
-                    if parent in affected:
-                        continue
-                    if not isinstance(sample, dict) or sample.get("status") != "healthy" or not _finite(sample.get("sample_time")) or stamp - sample["sample_time"] > 120:
-                        missing = True
-                        continue
-                    live.append(parent)
-                if not live:
-                    if missing:
-                        unknown.add(child)
-                    else:
-                        affected.add(child)
-                        changed = True
-                elif any(edge["target"] in affected for edge in members):
+                    if parent in affected or parent in failed_set:
+                        member_health[parent] = {"status": "unhealthy", "sample_time": stamp}
+                verdict = dependency_group_satisfied(members[0].get("group_op") or groups.get(group_id, {}).get("op"), [edge["target"] for edge in members], member_health, stamp, groups.get(group_id, {}).get("minimum") or members[0].get("group_minimum") or 1)
+                if verdict["state"] == "UNSATISFIED":
+                    affected.add(child)
+                    changed = True
+                elif verdict["state"] == "UNKNOWN":
+                    unknown.add(child)
+                elif any(edge["target"] in affected or edge["target"] in failed_set for edge in members):
                     redundant_ok.add(child)
     direct = sorted(node for node in affected if node not in failed_set and any(edge["target"] in failed_set for edge in parents.get(node, [])))
     indirect = sorted(node for node in affected if node not in failed_set and node not in direct)
@@ -467,7 +688,7 @@ def dependency_shared_upstream(graph, failed_nodes):
 
 
 def dependency_redundancy(graph, subject, health=None, now=None):
-    stamp = _now(now)
+    stamp = _dependency_now(now)
     health = health if isinstance(health, dict) else {}
     _children, parents, groups = _adjacency(graph)
     edges = parents.get(subject, [])
@@ -529,6 +750,7 @@ def dependency_spof(graph):
             findings.append({
                 "component": host,
                 "dependents": sorted(guests),
+                "message_sk": "Zariadenia %s bežia na rovnakom fyzickom hostiteľovi %s. Výpadok hostiteľa môže vyradiť všetky." % (", ".join(sorted(guests)), host),
                 "failure_scenario": "shared_host_failure",
                 "estimated_impact": len(guests),
                 "existing_redundancy": False,
@@ -577,7 +799,7 @@ def dependency_what_if(graph, question=None, targets=None, health=None, now=None
         result = dependency_redundancy(graph, targets[0] if targets else "", health, now)
     elif action == "criticality":
         ranked = [dependency_criticality(graph, node["id"]) for node in graph.get("nodes") or []]
-        ranked.sort(key=lambda row: CRITICALITY.index(row["level"]) if row["level"] in CRITICALITY else 99)
+        ranked.sort(key=lambda row: DEPENDENCY_CRITICALITY_LEVELS.index(row["level"]) if row["level"] in DEPENDENCY_CRITICALITY_LEVELS else 99)
         result = {"ranking": ranked[:10]}
     elif action == "site_failure":
         site = targets[0] if targets else ""
@@ -710,27 +932,54 @@ def dependency_map_view(database, now=None):
 
 
 def dependency_group_satisfied(op, members, health, now=None, minimum=1):
-    stamp = _now(now)
+    stamp = _dependency_now(now)
     health = health if isinstance(health, dict) else {}
-    live = []
-    unknown = []
+    unique = []
     for member in members or []:
+        if member not in unique:
+            unique.append(member)
+    live, failed, unknown = [], [], []
+    for member in unique:
         sample = health.get(member)
-        if not isinstance(sample, dict) or sample.get("status") != "healthy" or not _finite(sample.get("sample_time")) or stamp - sample["sample_time"] > 120:
+        if isinstance(sample, dict) and sample.get("status") in ("unhealthy", "failed", "down") and _finite(sample.get("sample_time")) and float(sample["sample_time"]) <= stamp + 5 and stamp - float(sample["sample_time"]) <= 120:
+            failed.append(member)
+            continue
+        if (
+            not isinstance(sample, dict)
+            or sample.get("status") != "healthy"
+            or not _finite(sample.get("sample_time"))
+            or float(sample["sample_time"]) > stamp + 5
+            or stamp - float(sample["sample_time"]) > 120
+        ):
             unknown.append(member)
         else:
             live.append(member)
     op = "ANY_OF" if op in ("OR", "ANY_OF") else "ALL_OF" if op in ("AND", "ALL_OF") else op
+    if op == "N_OF_M" and (type(minimum) is not int or minimum < 1 or minimum > max(len(unique), 1)):
+        return {"op": op, "live": live, "failed": failed, "unknown": unknown, "satisfied": False, "state": "UNSATISFIED", "reason": "impossible_group", "configured_is_not_healthy": True}
     if op == "ALL_OF":
-        ok = len(live) == len(list(members or [])) and not unknown
+        if failed:
+            state = "UNSATISFIED"
+        elif len(live) == len(unique) and unique:
+            state = "SATISFIED"
+        else:
+            state = "UNKNOWN"
     elif op == "N_OF_M":
-        ok = len(live) >= int(minimum)
+        need = int(minimum)
+        if len(live) >= need:
+            state = "SATISFIED"
+        elif len(live) + len(unknown) < need:
+            state = "UNSATISFIED"
+        else:
+            state = "UNKNOWN"
     else:
-        ok = bool(live)
-    state = "UNKNOWN" if unknown and not ok else "SATISFIED" if ok else "UNSATISFIED"
-    if ok and unknown:
-        state = "DEGRADED"
-    return {"op": op, "live": live, "unknown": unknown, "satisfied": ok, "state": state, "configured_is_not_healthy": True}
+        if live:
+            state = "SATISFIED"
+        elif unique and len(failed) == len(unique):
+            state = "UNSATISFIED"
+        else:
+            state = "UNKNOWN"
+    return {"op": op, "live": live, "failed": failed, "unknown": unknown, "satisfied": state == "SATISFIED", "state": state, "minimum": minimum, "configured_is_not_healthy": True}
 
 
 def dependency_cascade(graph, failed, health=None, now=None, monitoring=None):
@@ -771,7 +1020,7 @@ def dependency_cascade(graph, failed, health=None, now=None, monitoring=None):
 def dependency_scenario(kind, graph, health=None, now=None, evidence=None):
     evidence = evidence if isinstance(evidence, dict) else {}
     health = health if isinstance(health, dict) else {}
-    stamp = _now(now)
+    stamp = _dependency_now(now)
     messages = {
         "switch": "Prepínač je nedostupný. Dopad počítam len z uložených závislostí. Výpadok napájania netvrdím bez dôkazu o napájaní.",
         "host": "Hostiteľ je nedostupný. Služby na ňom nereštartujem samostatne, kým hostiteľ nie je overene dostupný.",
@@ -785,9 +1034,27 @@ def dependency_scenario(kind, graph, health=None, now=None, evidence=None):
     failed = evidence.get("failed") or ([target] if target else [])
     cascade = dependency_cascade(graph, failed, health, stamp, evidence.get("monitoring"))
     suppress = kind in ("switch", "host", "nas") and bool(cascade["impact"]["directly_affected"] or cascade["impact"]["indirectly_affected"])
+    affected = cascade["impact"]["directly_affected"] + cascade["impact"]["indirectly_affected"]
+    confirmed = [node for node in affected if isinstance(health.get(node), dict) and health[node].get("status") == "unhealthy"]
+    unknown = [node for node in affected if node not in confirmed]
+    message = messages.get(kind, "Vyhodnotenie používa len aktuálne dôkazy.")
+    if kind == "switch" and target:
+        message = (
+            "Prepínač %s je nedostupný. Identifikovala som %s potenciálne ovplyvnených zariadení. "
+            "Pri %s zariadeniach bola nedostupnosť potvrdená. Stav %s zariadení zatiaľ nepoznám. "
+            "Výpadok napájania netvrdím bez dôkazu o napájaní."
+            % (target, len(affected), len(confirmed), len(unknown))
+        )
+    if kind == "wan":
+        backup = evidence.get("backup")
+        sample = health.get(backup) if backup else None
+        if isinstance(sample, dict) and sample.get("status") == "healthy":
+            message = "Starlink je nedostupný. Internet funguje cez záložné 5G pripojenie. Lokalita momentálne nemá ďalšiu potvrdenú funkčnú zálohu."
     return {
         "kind": kind,
-        "message_sk": messages.get(kind, "Vyhodnotenie používa len aktuálne dôkazy."),
+        "message_sk": message,
+        "confirmed_unavailable": confirmed,
+        "unknown_devices": unknown,
         "cascade": cascade,
         "suppress_downstream_remediation": suppress,
         "physical_writes": False,
@@ -861,10 +1128,45 @@ def dependency_learn_candidate(incidents):
     }
 
 
-def dependency_nl_answer(question, graph, health=None, now=None, provider_available=True):
+def _fold_text(value):
+    table = str.maketrans("áäčďéíĺľňóôŕšťúýžÁÄČĎÉÍĹĽŇÓÔŔŠŤÚÝŽ", "aacdeillnoorstuyzaacdeillnoorstuyz")
+    return str(value or "").translate(table).lower()
+
+
+def dependency_resolve_assets(question, graph, site=None):
+    graph = graph if isinstance(graph, dict) else {"nodes": []}
+    folded = _fold_text(question)
+    exact, partial = [], []
+    for node in graph.get("nodes") or []:
+        if site and node.get("site") not in (site, None, ""):
+            continue
+        names = [node.get("id"), node.get("label"), *(node.get("aliases") or [])]
+        labels = [_fold_text(name) for name in names if name]
+        tokens = set(folded.replace("?", " ").replace(",", " ").split())
+        if any(label and label in tokens for label in labels):
+            exact.append(node)
+        elif any(label and len(label) >= 3 and label in folded for label in labels):
+            partial.append(node)
+    chosen = exact or []
+    if not chosen and len(partial) == 1:
+        chosen = partial
+    unique = []
+    seen = set()
+    for node in chosen or partial:
+        if node["id"] not in seen:
+            unique.append(node)
+            seen.add(node["id"])
+    ambiguous = len({(node.get("label") or node["id"]).split(":")[-1] for node in unique}) < len(unique) or (not exact and len(partial) > 1)
+    if len(unique) > 1 and len({node.get("site") for node in unique}) > 1:
+        ambiguous = True
+    return {"matches": unique, "ambiguous": ambiguous and len(unique) > 1, "exact": bool(exact)}
+
+
+def dependency_nl_answer(question, graph, health=None, now=None, provider_available=True, context=None):
     text = str(question or "")
+    folded = _fold_text(text)
     graph = graph if isinstance(graph, dict) else {"nodes": [], "edges": []}
-    nodes = {node["id"]: node for node in graph.get("nodes") or []}
+    context = context if isinstance(context, dict) else {}
     answer = {
         "question": text,
         "answer_sk": "Na túto otázku nemám overený vzťah v grafe. Nič nedomýšľam.",
@@ -877,38 +1179,63 @@ def dependency_nl_answer(question, graph, health=None, now=None, provider_availa
         "invented": False,
         "authority": "none",
         "provider_available": bool(provider_available),
+        "clarification_required": False,
     }
     if not provider_available:
         answer["recommendation"] = "AI provider nie je dostupný. Odpoveď ostáva deterministická z uloženého grafu."
-    def named(token):
-        for ident, node in nodes.items():
-            if token.lower() in ident.lower() or token.lower() in str(node.get("label") or "").lower():
-                return ident
-        return None
-    if "závisí" in text.lower() or "zavisi" in text.lower():
-        target = None
-        for ident in nodes:
-            if ident.lower() in text.lower():
-                target = ident
-                break
+    resolved = dependency_resolve_assets(text, graph, context.get("site"))
+    if context.get("asset_id") and not resolved["matches"]:
+        resolved = {"matches": [node for node in graph.get("nodes") or [] if node.get("id") == context.get("asset_id")], "ambiguous": False, "exact": True}
+    if resolved["ambiguous"]:
+        options = ["%s (%s)" % (node.get("label") or node["id"], node.get("site") or "legacy") for node in resolved["matches"]]
+        answer.update(answer_sk="Našla som viac zariadení: %s. Upresnite lokalitu alebo presný názov." % ", ".join(options), clarification_required=True, evidence=options, confidence="UNVERIFIED")
+        return answer
+    target = resolved["matches"][0]["id"] if resolved["matches"] else None
+    children, parents, _groups = _adjacency(graph)
+    if any(word in folded for word in ("zavisi", "zavisi od", "na com zavisi")):
         if target:
-            _children, parents, _groups = _adjacency(graph)
-            deps = [edge["target"] for edge in parents.get(target, [])]
-            answer.update(answer_sk="%s závisí od: %s." % (target, ", ".join(deps) if deps else "žiadnej potvrdenej závislosti"), path=deps, evidence=deps, confidence="CONFIRMED" if deps else "UNVERIFIED")
-    elif "single point" in text.lower() or "spof" in text.lower() or "najkritickej" in text.lower():
+            deps = parents.get(target, [])
+            confirmed = [edge["target"] for edge in deps if canonical_confidence(edge.get("confidence")) == "CONFIRMED"]
+            observed = [edge["target"] for edge in deps if canonical_confidence(edge.get("confidence")) != "CONFIRMED"]
+            answer.update(
+                answer_sk="%s ma potvrdene zavislosti: %s. Pozorovane alebo nepotvrdene: %s." % (target, ", ".join(confirmed) or "ziadne", ", ".join(observed) or "ziadne"),
+                path=confirmed,
+                evidence=deps,
+                confidence="CONFIRMED" if confirmed and not observed else "OBSERVED" if deps else "UNVERIFIED",
+                map="/dependency-intelligence?asset=" + target,
+            )
+    elif "najkritickej" in folded or "spof" in folded:
         findings = dependency_spof(graph)["findings"]
-        answer.update(answer_sk="Nájdené zdieľané závislosti: %s." % (", ".join(row["component"] for row in findings[:5]) or "žiadne z overeného grafu"), evidence=findings[:5], confidence="OBSERVED" if findings else "UNVERIFIED")
-    elif "vypnem" in text.lower() or "vypadne" in text.lower() or "reštart" in text.lower() or "restart" in text.lower():
-        target = next((ident for ident in nodes if ident.lower() in text.lower()), None)
+        answer.update(answer_sk="Najkritickejsie overene prvky: %s." % (", ".join(row["component"] for row in findings[:5]) or "ziadne z overeneho grafu"), evidence=findings[:5], confidence="OBSERVED" if findings else "UNVERIFIED")
+    elif any(word in folded for word in ("vypnem", "vypadne", "vypadku", "restart", "prestane")):
+        targets = [node["id"] for node in resolved["matches"]] or ([target] if target else [])
+        if "starlink" in folded and "5g" in folded:
+            targets = [node["id"] for node in graph.get("nodes") or [] if _fold_text(node.get("label") or node["id"]) in ("starlink", "5g", "lte")]
+        if targets:
+            impact = dependency_impact(graph, targets, health, now)
+            answer.update(answer_sk="Pri vypadku %s su dotknute: %s. Nezname: %s." % (", ".join(targets), ", ".join(impact["directly_affected"] + impact["indirectly_affected"]) or "ziadne overene sluzby", ", ".join(impact["unknown_impact"]) or "ziadne"), path=impact["directly_affected"], evidence=impact, confidence="OBSERVED")
+    elif "na tomto switchi" in folded or "na switchi" in folded or "bezia na" in folded or "bezi na" in folded:
         if target:
-            impact = dependency_impact(graph, [target], health, now)
-            answer.update(answer_sk="Pri výpadku %s sú priamo alebo nepriamo dotknuté: %s." % (target, ", ".join(impact["directly_affected"] + impact["indirectly_affected"]) or "žiadne overené služby"), path=impact["directly_affected"], evidence=impact, confidence="OBSERVED")
-    elif "redundant" in text.lower() or "záloh" in text.lower() or "zaloh" in text.lower():
-        target = next((ident for ident in nodes if ident.lower() in text.lower()), None)
-        if target:
-            red = dependency_redundancy(graph, target, health, now)
-            answer.update(answer_sk="Redundancia %s je %s. Nakonfigurovaná záloha sa nepovažuje za funkčnú bez aktuálneho dôkazu." % (target, red["state"]), evidence=red, confidence="OBSERVED" if red["state"] != "UNKNOWN_IMPACT" else "UNVERIFIED")
-    if not nodes:
+            hosted = [edge["source"] for edge in graph.get("edges") or [] if edge.get("target") == target and edge.get("rel_type") in ("HOSTED_ON", "CONNECTED_TO", "RUNS_ON")]
+            answer.update(answer_sk="Na %s su podla grafu: %s." % (target, ", ".join(hosted) or "ziadne overene zariadenia"), path=hosted, evidence=hosted, confidence="OBSERVED" if hosted else "UNVERIFIED")
+    elif "redundant" in folded or "zaloh" in folded:
+        subject = target or next((node["id"] for node in graph.get("nodes") or [] if "dns" in _fold_text(node.get("label") or node["id"])), None)
+        if subject:
+            red = dependency_redundancy(graph, subject, health, now)
+            answer.update(answer_sk="Redundancia %s je %s. Nakonfigurovana zaloha sa nepovazuje za funkcnu bez aktualneho dokazu." % (subject, red["state"]), evidence=red, confidence="OBSERVED" if red["state"] != "UNKNOWN_IMPACT" else "UNVERIFIED")
+    elif "sposobilo" in folded or "posledny vypadok" in folded:
+        answer.update(answer_sk="Posledny vypadok viem vysvetlit len z ulozenych incidentov a korelacii. Bez tych dokazov pricinu nepotvrdzujem.", confidence="UNVERIFIED", missing=["incident_history"])
+    elif "zmenilo" in folded:
+        answer.update(answer_sk="Zmeny infrastruktury citam z ulozenych snapshotov. Ak snapshot chyba, zmenu nevymyslam.", confidence="UNVERIFIED", missing=["change_history"])
+    elif "nemaju zaloh" in folded or "bez zalohy" in folded:
+        missing_backup = []
+        for node in graph.get("nodes") or []:
+            if node.get("node_type") == "APPLICATION" and not any(edge.get("source") == node["id"] and edge.get("rel_type") == "BACKED_UP_BY" for edge in graph.get("edges") or []):
+                missing_backup.append(node["id"])
+        answer.update(answer_sk="Sluzby bez evidovanej zalohy: %s." % (", ".join(missing_backup) or "v grafe som nenasla takuto sluzbu"), evidence=missing_backup, confidence="OBSERVED" if graph.get("nodes") else "UNVERIFIED")
+    elif "preco" in folded and "oprav" in folded:
+        answer.update(answer_sk="Opravu nevykonam, ak ju blokuje opravnenie, predchadzajuce zlyhanie, karantena alebo nadradena zavislost. Konkretny dovod je v rozhodnuti incidentu.", confidence="OBSERVED")
+    if not graph.get("nodes"):
         answer["missing"] = ["graph_empty"]
     return answer
 
@@ -964,7 +1291,7 @@ def dependency_simulate_isolated(graph, failed, health=None, now=None):
 
 
 def dependency_unified_decision(incident, graph, memory=None, policy=None, now=None):
-    stamp = _now(now)
+    stamp = _dependency_now(now)
     policy = policy if isinstance(policy, dict) else {}
     memory = memory if isinstance(memory, dict) else {}
     failed = [incident.get("asset_id")] if incident.get("asset_id") else []
@@ -1000,7 +1327,7 @@ def dependency_unified_decision(incident, graph, memory=None, policy=None, now=N
 
 
 def dependency_benchmark(asset_count, relationship_count, now=None):
-    stamp = _now(now)
+    stamp = _dependency_now(now)
     nodes = [{"id": "n%s" % i, "node_type": "HOST", "site": "lab", "label": "n%s" % i} for i in range(asset_count)]
     edges = []
     for i in range(relationship_count):
