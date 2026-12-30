@@ -38,7 +38,7 @@ class AuditRemediationTests(unittest.TestCase):
         self.addCleanup(lambda: os.environ.clear() or os.environ.update(self.env))
         os.environ["INFRAOPS_ADAPTIVE_RECOVERY_MODE"] = "ENFORCED"
 
-    def test_aud001_private_helpers_are_namespaced(self):
+    def test_private_helpers_are_namespaced(self):
         adaptive = Path("resolver/adaptive_recovery.py").read_text(encoding="utf-8")
         dependency = Path("resolver/dependency_intelligence.py").read_text(encoding="utf-8")
         self.assertNotIn("\ndef _now(", adaptive)
@@ -49,7 +49,7 @@ class AuditRemediationTests(unittest.TestCase):
         upgrade = Path("upgrades/upgrade-infraops-v238.py").read_text(encoding="utf-8")
         self.assertNotIn('"learning_quality"', upgrade.split("_intelligent_infrastructure_modules", 1)[-1][:2500])
 
-    def test_aud002_failed_docker_repair_blocks_after_reopen(self):
+    def test_failed_docker_repair_blocks_after_reopen(self):
         case = {"id": "inc-plex", "generation": 1, "fingerprint": "fp-plex", "event": json.dumps({"labels": {"site": "malachov"}})}
         target = {"kind": "docker", "device": "plex", "service": "plex"}
         identity = adaptive_identity_from_case(case, target)
@@ -66,7 +66,7 @@ class AuditRemediationTests(unittest.TestCase):
         guard = adaptive_pre_dispatch_guard(self.db, later, target, {"emergency_stop": False, "auto_mode": "full"}, NOW + 5)
         self.assertFalse(guard["allow"])
 
-    def test_aud002_identity_matrix(self):
+    def test_recovery_identity_matrix(self):
         base = adaptive_recovery_identity("malachov", "ubuntu", "nuc", "plex", "start")
         changed = adaptive_recovery_identity("malachov", "ubuntu", "nuc", "plex", "start", {"unit": "plex.service", "revision": "2"})
         other_site = adaptive_recovery_identity("bernolakovo", "ubuntu", "nuc", "plex", "start")
@@ -79,7 +79,7 @@ class AuditRemediationTests(unittest.TestCase):
             self.assertEqual(len(ident["enrollment_digest"]), 64)
             self.assertNotIn("dispatch", ident["target_identity"])
 
-    def test_aud003_premature_stability_is_deferred(self):
+    def test_premature_stability_is_deferred(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "linux_service_start", NOW, NOW)
         early = adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW + 1}, NOW + 1)
         self.assertTrue(early.get("deferred"))
@@ -90,7 +90,7 @@ class AuditRemediationTests(unittest.TestCase):
         self.assertNotEqual(projected.get("stability_seconds"), 1)
         self.assertNotEqual(projected["state"], "VERIFIED_SUCCESS")
 
-    def test_aud003_checkpoint_boundaries(self):
+    def test_stability_checkpoint_boundaries(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "linux_service_start", NOW, NOW)
         for offset in (299,):
             result = adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW + offset}, NOW + offset)
@@ -102,14 +102,14 @@ class AuditRemediationTests(unittest.TestCase):
         self.assertEqual(projected["state"], "VERIFIED_SUCCESS")
         self.assertGreaterEqual(projected["stability_seconds"], 1800)
 
-    def test_aud003_relapse_is_not_overwritten(self):
+    def test_relapse_is_not_overwritten_by_later_success(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "op", NOW, NOW)
         adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "unhealthy", "sample_time": NOW + 480}, NOW + 480)
         later = adaptive_stability_observe(self.db, "inc", 1, "m30", {"status": "healthy", "sample_time": NOW + 1800}, NOW + 1800)
         self.assertEqual(later["projection"], "relapsed")
         self.assertEqual(adaptive_stability_project(self.db, "inc", 1, NOW + 1800)["state"], "RELAPSED")
 
-    def test_aud003_future_and_reused_samples_rejected(self):
+    def test_future_and_reused_samples_are_rejected(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "op", NOW, NOW)
         future = adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW + 400}, NOW + 300)
         self.assertEqual(future["projection"], "unknown")
@@ -117,13 +117,13 @@ class AuditRemediationTests(unittest.TestCase):
         reused = adaptive_stability_observe(self.db, "inc", 1, "m30", {"status": "healthy", "sample_time": NOW + 1800}, NOW + 1800)
         self.assertEqual(reused["reason"], "sample_reused")
 
-    def test_aud004_runtime_sample_is_not_placeholder(self):
+    def test_runtime_stability_sample_is_not_placeholder(self):
         source = Path("resolver/runtime.py").read_text(encoding="utf-8")
         self.assertNotIn("sample={'status':'unknown'}", source)
         self.assertIn("resolver_adaptive_stability_sample", source)
         self.assertIn("service_recovery_observe", source)
 
-    def test_aud005_group_matrix(self):
+    def test_dependency_group_satisfaction_matrix(self):
         health = {
             "p1": {"status": "unhealthy", "sample_time": NOW},
             "p2": {"status": "healthy", "sample_time": NOW},
@@ -146,12 +146,12 @@ class AuditRemediationTests(unittest.TestCase):
         self.assertNotIn("app", impact["unaffected"])
         self.assertIn("app", impact["directly_affected"] + impact["indirectly_affected"])
 
-    def test_aud005_discovery_preserves_all_of(self):
+    def test_discovery_preserves_all_of_groups(self):
         graph = dependency_discover(self.db, {"redundant": {"app": [{"members": ["p1", "p2"], "op": "ALL_OF"}]}, "sites": {"app": "a", "p1": "a", "p2": "a"}}, NOW)
         ops = {edge.get("group_op") for edge in graph["edges"] if edge.get("group_id")}
         self.assertEqual(ops, {"ALL_OF"})
 
-    def test_aud008_lldp_does_not_overwrite_enrolled_nas(self):
+    def test_lldp_does_not_overwrite_enrolled_storage(self):
         graph = dependency_discover(
             self.db,
             {
@@ -164,7 +164,7 @@ class AuditRemediationTests(unittest.TestCase):
         self.assertEqual(nas["site"], "BB")
         self.assertEqual(nas["node_type"], "STORAGE")
 
-    def test_aud009_same_name_two_sites_stay_distinct(self):
+    def test_same_name_at_two_sites_stays_distinct(self):
         graph = dependency_discover(
             self.db,
             {"nodes": [
@@ -180,13 +180,13 @@ class AuditRemediationTests(unittest.TestCase):
         self.assertEqual(len(graph["nodes"]), 6)
         self.assertEqual(len({node["id"] for node in graph["nodes"]}), 6)
 
-    def test_aud010_missing_evidence_is_not_fresh(self):
+    def test_missing_evidence_is_not_fresh(self):
         case = {"id": "inc", "generation": 1, "fingerprint": "fp", "event": json.dumps({"labels": {"site": "malachov"}})}
         context = adaptive_runtime_context_from_case(case, {"kind": "ubuntu", "device": "dns1", "unit": "dns1"}, {"emergency_stop": False, "auto_mode": "full"}, [], self.db, NOW)
         self.assertFalse(context["evidence_fresh"])
         self.assertEqual(context["evidence_state"], "UNKNOWN")
 
-    def test_aud013_ambiguous_nas_asks_for_site(self):
+    def test_ambiguous_asset_name_asks_for_site(self):
         graph = {"nodes": [
             {"id": "bernolakovo:NAS-01", "label": "NAS-01", "site": "bernolakovo", "aliases": ["NAS-01"]},
             {"id": "malachov:NAS-01", "label": "NAS-01", "site": "malachov", "aliases": ["NAS-01"]},
@@ -195,7 +195,7 @@ class AuditRemediationTests(unittest.TestCase):
         self.assertTrue(answer["clarification_required"])
         self.assertFalse(answer["invented"])
 
-    def test_aud006_runtime_calls_unified_decision(self):
+    def test_runtime_calls_unified_decision(self):
         source = Path("resolver/adaptive_recovery.py").read_text(encoding="utf-8")
         self.assertIn("dependency_unified_decision", source)
         runtime = Path("resolver/runtime.py").read_text(encoding="utf-8")

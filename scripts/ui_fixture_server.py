@@ -35,7 +35,7 @@ USER = os.environ.get("JARVIS31_UI_USER", "admin")
 PASSWORD = os.environ.get("JARVIS31_UI_PASSWORD", "fixture-pass")
 SESSIONS: set[str] = set()
 CHAT: dict[str, list] = {}
-DB = str(Path(tempfile.mkdtemp(prefix="jarvis31-ui-")) / "agent.db")
+DB = str(Path(tempfile.mkdtemp(prefix="dependency-ui-")) / "agent.db")
 
 
 def _seed():

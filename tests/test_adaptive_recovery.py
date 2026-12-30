@@ -72,7 +72,7 @@ class AdaptiveRecoveryTests(unittest.TestCase):
             NOW,
         )
 
-    def test_01_two_independently_verified_stable_recoveries(self):
+    def test_two_independently_verified_stable_recoveries(self):
         self.record(1)
         self.record(2)
         lookup = adaptive_memory_lookup(self.db, site="malachov", device="dns1", fingerprint="fp", enrollment_digest=digest("enroll-dns1"), now=NOW)
@@ -91,14 +91,14 @@ class AdaptiveRecoveryTests(unittest.TestCase):
         self.assertEqual(decision["decision"], "REUSE_VERIFIED_RUNBOOK")
         self.assertEqual(decision["authority"], "none")
 
-    def test_02_failed_repair_followed_by_repeated_incident(self):
+    def test_failed_repair_followed_by_repeated_incident(self):
         failed_attempt_record(self.db, "fp", "linux_service_start", digest("t"), digest("e"), "escalated", NOW - 10)
         verdict = adaptive_failed_attempt_lookup(self.db, "fp", "linux_service_start", digest("t"), digest("e"), NOW)
         self.assertTrue(verdict["blocked"])
         decision = adaptive_recovery_decide({"mode": "ENFORCED", "emergency_stop": False, "failed_attempt_blocked": True, "memory_status": "OK"}, NOW)
         self.assertEqual(decision["decision"], "SUPPRESS_REPEATED_REPAIR")
 
-    def test_03_recovery_followed_by_relapse_after_eight_minutes(self):
+    def test_recovery_followed_by_relapse_after_eight_minutes(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "linux_service_start", NOW, NOW)
         adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "unhealthy", "sample_time": NOW + 480}, NOW + 480)
         projected = adaptive_stability_project(self.db, "inc", 1, NOW + 480, recurrent=True)
@@ -108,23 +108,23 @@ class AdaptiveRecoveryTests(unittest.TestCase):
         self.assertEqual(cool["expires"], again["expires"])
         self.assertFalse(again["extended"])
 
-    def test_04_same_device_name_at_another_site(self):
+    def test_same_device_name_at_another_site(self):
         self.record(1, site="malachov", device="dns1")
         lookup = adaptive_memory_lookup(self.db, site="bernolakovo", device="dns1", fingerprint="fp", enrollment_digest=digest("enroll-dns1"), now=NOW)
         self.assertEqual(lookup["exact"], [])
 
-    def test_05_changed_enrollment_configuration(self):
+    def test_changed_enrollment_configuration(self):
         self.record(1)
         lookup = adaptive_memory_lookup(self.db, site="malachov", device="dns1", fingerprint="fp", enrollment_digest=digest("changed"), now=NOW)
         self.assertEqual(lookup["exact"], [])
 
-    def test_06_missing_historical_evidence(self):
+    def test_missing_historical_evidence(self):
         lookup = adaptive_memory_lookup(self.db, site="malachov", device="dns1", fingerprint="fp", enrollment_digest=digest("enroll-dns1"), now=NOW)
         self.assertEqual(lookup["status"], "EMPTY")
         decision = adaptive_recovery_decide({"mode": "ENFORCED", "emergency_stop": False, "memory_status": "OK", "stable_verified_count": 0, "existing_fast_path_ok": False}, NOW)
         self.assertEqual(decision["decision"], "DIAGNOSE_FIRST")
 
-    def test_07_unavailable_memory_database(self):
+    def test_unavailable_memory_database(self):
         missing = str(Path(self.tmp.name) / "missing" / "no.db")
         lookup = adaptive_memory_lookup(missing, site="malachov", device="dns1", fingerprint="fp", enrollment_digest=digest("e"), now=NOW)
         self.assertEqual(lookup["status"], "MEMORY_UNAVAILABLE")
@@ -132,7 +132,7 @@ class AdaptiveRecoveryTests(unittest.TestCase):
         self.assertEqual(verdict["state"], "MEMORY_UNAVAILABLE")
         self.assertTrue(verdict["blocked"])
 
-    def test_08_sqlite_concurrency_and_rollback(self):
+    def test_sqlite_concurrency_and_rollback(self):
         errors = []
         def writer(n):
             try:
@@ -155,75 +155,75 @@ class AdaptiveRecoveryTests(unittest.TestCase):
             conn.close()
         self.assertEqual(count, 0)
 
-    def test_09_corrupted_historical_records(self):
+    def test_corrupted_historical_records(self):
         self.record(1)
         with sqlite3.connect(self.db) as conn:
             conn.execute("UPDATE adaptive_incident_memory SET integrity='deadbeef'")
         lookup = adaptive_memory_lookup(self.db, site="malachov", device="dns1", fingerprint="fp", enrollment_digest=digest("enroll-dns1"), now=NOW)
         self.assertEqual(lookup["exact"], [])
 
-    def test_10_duplicate_incident_notifications(self):
+    def test_duplicate_incident_notifications(self):
         first = self.record(1)
         second = self.record(1)
         self.assertFalse(first["duplicate"])
         self.assertTrue(second["duplicate"])
 
-    def test_11_concurrent_recovery_workers(self):
-        self.test_08_sqlite_concurrency_and_rollback()
+    def test_concurrent_recovery_workers(self):
+        self.test_sqlite_concurrency_and_rollback()
 
-    def test_12_process_restart_during_verification(self):
+    def test_process_restart_during_verification(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "op", NOW, NOW)
         projected = adaptive_stability_project(self.db, "inc", 1, NOW + 10)
         self.assertEqual(projected["state"], "OBSERVE_RECOVERY")
 
-    def test_13_process_restart_during_cooldown(self):
+    def test_process_restart_during_cooldown(self):
         started = adaptive_cooldown_start(self.db, "malachov", "dns1", "fp", "op", digest("e"), "relapse", NOW)
         loaded = adaptive_cooldown_get(self.db, "malachov", "dns1", "fp", "op", digest("e"), NOW + 10)
         self.assertTrue(loaded["active"])
         self.assertEqual(loaded["expires"], started["expires"])
 
-    def test_14_emergency_stop_during_planning(self):
+    def test_emergency_stop_during_planning(self):
         decision = adaptive_recovery_decide({"emergency_stop": True, "mode": "ENFORCED"}, NOW)
         self.assertEqual(decision["decision"], "ESCALATE_TO_OPERATOR")
         self.assertEqual(decision["policy_verdict"], "preserve_restriction")
 
-    def test_15_emergency_stop_immediately_before_dispatch(self):
+    def test_emergency_stop_immediately_before_dispatch(self):
         guard = adaptive_pre_dispatch_guard(self.db, {"id": "inc", "generation": 1, "fingerprint": "fp", "event": "{}"}, {"kind": "ubuntu", "device": "dns1"}, {"emergency_stop": True, "auto_mode": "full"}, NOW)
         self.assertFalse(guard["allow"])
 
-    def test_16_upstream_dependency_failure(self):
+    def test_upstream_dependency_failure(self):
         decision = adaptive_recovery_decide({"mode": "ENFORCED", "emergency_stop": False, "upstream_unhealthy": True, "memory_status": "OK"}, NOW)
         self.assertEqual(decision["decision"], "INVESTIGATE_UPSTREAM")
 
-    def test_17_spontaneous_service_recovery(self):
+    def test_spontaneous_service_recovery(self):
         self.record(1, outcome="SPONTANEOUS_RECOVERY", verification=None, stability=None)
         decision = adaptive_recovery_decide({"mode": "ENFORCED", "emergency_stop": False, "stable_verified_count": 0, "memory_status": "OK"}, NOW)
         self.assertNotEqual(decision["decision"], "REUSE_VERIFIED_RUNBOOK")
 
-    def test_18_stale_monitoring_evidence(self):
+    def test_stale_monitoring_evidence(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "op", NOW, NOW)
         result = adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW - 1000}, NOW + 300)
         self.assertEqual(result["projection"], "unknown")
 
-    def test_19_missing_monitoring_samples(self):
+    def test_missing_monitoring_samples(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "op", NOW, NOW)
         result = adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "unknown"}, NOW + 300)
         self.assertEqual(result["projection"], "unknown")
         projected = adaptive_stability_project(self.db, "inc", 1, NOW + 400)
         self.assertEqual(projected["state"], "INSUFFICIENT_EVIDENCE")
 
-    def test_20_alternative_remediation_unavailable(self):
+    def test_alternative_remediation_unavailable(self):
         decision = adaptive_recovery_decide({"mode": "ENFORCED", "emergency_stop": False, "failed_attempt_blocked": True, "diagnostics_exhausted": True, "memory_status": "OK"}, NOW)
         self.assertEqual(decision["decision"], "ESCALATE_TO_OPERATOR")
 
-    def test_21_conflicting_historical_outcomes(self):
+    def test_conflicting_historical_outcomes(self):
         self.record(1, outcome="VERIFIED_SUCCESS")
         self.record(2, outcome="VERIFIED_FAILURE", verification="failed", stability=None)
         lookup = adaptive_memory_lookup(self.db, site="malachov", device="dns1", fingerprint="fp", enrollment_digest=digest("enroll-dns1"), now=NOW)
         states = {row["outcome_state"] for row in lookup["exact"]}
         self.assertEqual(states, {"VERIFIED_SUCCESS", "VERIFIED_FAILURE"})
 
-    def test_22_operator_feedback_deduplication(self):
+    def test_operator_feedback_deduplication(self):
         first = adaptive_feedback_record(self.db, "inc", 1, "helpful", "ok", NOW)
         second = adaptive_feedback_record(self.db, "inc", 1, "helpful", "again", NOW + 1)
         self.assertTrue(first["recorded"])
@@ -232,7 +232,7 @@ class AdaptiveRecoveryTests(unittest.TestCase):
             count = conn.execute("SELECT COUNT(*) FROM adaptive_feedback").fetchone()[0]
         self.assertEqual(count, 1)
 
-    def test_23_shadow_mode_zero_physical_execution(self):
+    def test_shadow_mode_zero_physical_execution(self):
         os.environ["INFRAOPS_ADAPTIVE_RECOVERY_MODE"] = "SHADOW"
         applied = adaptive_apply_runtime_decision(self.db, {"id": "inc", "generation": 1, "fingerprint": "fp", "event": json.dumps({"labels": {"site": "malachov"}})}, {"kind": "ubuntu", "device": "dns1"}, {"emergency_stop": False, "auto_mode": "full"}, [], False, NOW)
         self.assertTrue(applied["shadow"])
@@ -240,21 +240,21 @@ class AdaptiveRecoveryTests(unittest.TestCase):
         guard = adaptive_pre_dispatch_guard(self.db, {"id": "inc", "generation": 1, "fingerprint": "fp", "event": "{}"}, {"kind": "ubuntu", "device": "dns1"}, {"emergency_stop": False, "auto_mode": "full"}, NOW)
         self.assertTrue(guard["allow"])
 
-    def test_24_disabled_mode_regression_compatibility(self):
+    def test_disabled_mode_regression_compatibility(self):
         os.environ["INFRAOPS_ADAPTIVE_RECOVERY_MODE"] = "DISABLED"
         self.assertEqual(adaptive_recovery_mode("malachov"), "DISABLED")
         applied = adaptive_apply_runtime_decision(self.db, {"id": "inc", "generation": 1, "fingerprint": "fp", "event": "{}"}, {"kind": "ubuntu", "device": "dns1"}, {"emergency_stop": False, "auto_mode": "full"}, [], True, NOW)
         self.assertFalse(applied["block_dispatch"])
         self.assertFalse(applied["decision"]["applies_to_dispatch"])
 
-    def test_25_generated_runtime_decision_parity(self):
+    def test_generated_runtime_decision_parity(self):
         context = {"mode": "ENFORCED", "emergency_stop": False, "failed_attempt_blocked": True, "memory_status": "OK"}
         package = adaptive_recovery_decide(context, NOW)
         generated = adaptive_recovery_decide(dict(context), NOW)
         self.assertEqual(package["decision"], generated["decision"])
         self.assertEqual(package["reason"], generated["reason"])
 
-    def test_26_incident_view_and_learning_stats_are_evidence_backed(self):
+    def test_incident_view_and_learning_stats_are_evidence_backed(self):
         self.record(1)
         view = __import__("resolver.adaptive_recovery", fromlist=["adaptive_incident_view"]).adaptive_incident_view(
             self.db, "inc-dns1-1", 1, "malachov", "dns1", "fp", digest("enroll-dns1"), NOW
@@ -266,7 +266,7 @@ class AdaptiveRecoveryTests(unittest.TestCase):
         self.assertFalse(stats["unknown_excluded_from_success"])
         self.assertEqual(stats["authority"], "none")
 
-    def test_27_database_migration_with_existing_records(self):
+    def test_database_migration_with_existing_records(self):
         with sqlite3.connect(self.db) as conn:
             conn.execute("CREATE TABLE IF NOT EXISTS resolver_outcomes(incident TEXT)")
             conn.execute("INSERT INTO resolver_outcomes VALUES ('legacy')")
@@ -276,45 +276,45 @@ class AdaptiveRecoveryTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM resolver_outcomes").fetchone()[0], 1)
             self.assertGreaterEqual(conn.execute("SELECT COUNT(*) FROM adaptive_incident_memory").fetchone()[0], 1)
 
-    def test_28_expired_cooldown_handling(self):
+    def test_expired_cooldown_handling(self):
         adaptive_cooldown_start(self.db, "malachov", "dns1", "fp", "op", digest("e"), "relapse", NOW)
         later = adaptive_cooldown_get(self.db, "malachov", "dns1", "fp", "op", digest("e"), NOW + 90000)
         self.assertFalse(later["active"])
         self.assertEqual(later["state"], "EXPIRED")
 
-    def test_29_recovery_reservation_reconciliation(self):
+    def test_recovery_reservation_reconciliation(self):
         scheduled = adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "op", NOW, NOW)
         self.assertFalse(scheduled["reservation_held"])
 
-    def test_30_authorization_denial_despite_ai_recommendation(self):
+    def test_authorization_denial_despite_ai_recommendation(self):
         decision = adaptive_recovery_decide({"mode": "ENFORCED", "emergency_stop": False, "policy_denied": True, "stable_verified_count": 2, "existing_fast_path_ok": True}, NOW)
         self.assertEqual(decision["decision"], "ESCALATE_TO_OPERATOR")
         self.assertEqual(decision["authority"], "none")
 
-    def test_31_failed_memory_persistence_after_escalation(self):
+    def test_failed_memory_persistence_after_escalation(self):
         missing = str(Path(self.tmp.name) / "no-dir" / "db")
         with self.assertRaises(Exception):
             adaptive_memory_record(missing, {"incident": "inc", "generation": 1, "site": "malachov", "device": "dns1", "fingerprint": "fp", "enrollment_digest": digest("e"), "outcome_state": "VERIFIED_FAILURE"}, NOW)
 
-    def test_32_late_and_out_of_order_monitoring_events(self):
+    def test_late_and_out_of_order_monitoring_events(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "op", NOW, NOW)
         adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW + 300}, NOW + 300)
         adaptive_stability_observe(self.db, "inc", 1, "m30", {"status": "healthy", "sample_time": NOW + 1800}, NOW + 1800)
         projected = adaptive_stability_project(self.db, "inc", 1, NOW + 1801)
         self.assertEqual(projected["state"], "VERIFIED_SUCCESS")
 
-    def test_33_duplicate_execution_prevention(self):
+    def test_duplicate_execution_prevention(self):
         first = self.record(1)
         second = self.record(1)
         self.assertTrue(second["duplicate"])
         self.assertEqual(first["id"], second["id"])
 
-    def test_34_unverified_repair_incorrectly_reported_as_success(self):
+    def test_unverified_repair_incorrectly_reported_as_success(self):
         self.record(1, outcome="UNVERIFIED", verification="command_exit", stability=None)
         decision = adaptive_recovery_decide({"mode": "ENFORCED", "emergency_stop": False, "stable_verified_count": 0, "existing_fast_path_ok": True, "memory_status": "OK"}, NOW)
         self.assertNotEqual(decision["decision"], "REUSE_VERIFIED_RUNBOOK")
 
-    def test_35_normal_resolution_cannot_bypass_blocked_fast_path(self):
+    def test_normal_resolution_cannot_bypass_blocked_fast_path(self):
         failed_attempt_record(self.db, "fp", "linux_service_start", digest("t"), digest("e"), "verification_failed", NOW)
         with sqlite3.connect(self.db) as conn:
             conn.execute("CREATE TABLE IF NOT EXISTS resolver_outcomes(incident TEXT,generation INTEGER,fingerprint TEXT,outcome TEXT,attempts INTEGER,operation TEXT,created REAL)")

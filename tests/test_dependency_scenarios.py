@@ -81,40 +81,40 @@ class DependencySpecTests(unittest.TestCase):
         dependency_graph_persist(self.db, graph, NOW)
         self.graph = dependency_graph_load(self.db, NOW)
 
-    def test_01_physical_neighbor_without_logical_dependency(self):
+    def test_physical_neighbor_is_not_logical_dependency(self):
         physical = build_topology_graph([("crs328", "neighbor", "nuc", "lldp", NOW)], NOW)
         self.assertFalse(physical["dependency_inference"])
         impact = dependency_impact({"nodes": self.graph["nodes"], "edges": [e for e in self.graph["edges"] if e["rel_type"] == "CONNECTED_TO"]}, ["crs328"], {}, NOW)
         self.assertEqual(impact["directly_affected"], [])
 
-    def test_02_confirmed_logical_dependency(self):
+    def test_confirmed_logical_dependency(self):
         impact = dependency_impact(self.graph, ["crs328"], {}, NOW)
         self.assertIn("nuc", impact["directly_affected"] + impact["indirectly_affected"] + impact["failed"])
 
-    def test_03_inferred_not_confirmed(self):
+    def test_inferred_relationship_is_not_confirmed(self):
         inferred = [e for e in self.graph["edges"] if e["confidence"] == "INFERRED"]
         self.assertTrue(inferred)
         self.assertTrue(all(e["verification_status"] != "confirmed" for e in inferred))
 
-    def test_04_conflicting_confidence(self):
+    def test_conflicting_confidence(self):
         self.assertEqual(canonical_confidence("CONFLICTING"), "CONFLICTING")
 
-    def test_05_stale(self):
+    def test_stale_relationship(self):
         graph = dependency_discover(self.db, {"topology_observations": [("sw1", "neighbor", "host1", "lldp", NOW)], "nodes": [], "edges": []}, NOW)
         dependency_graph_persist(self.db, graph, NOW)
         loaded = dependency_graph_load(self.db, NOW + 2000, max_age=60)
         self.assertTrue(any(e["confidence"] == "STALE" for e in loaded["edges"] if e["rel_type"] == "CONNECTED_TO"))
 
-    def test_06_changed_enrollment(self):
+    def test_changed_enrollment(self):
         refreshed = dependency_refresh(self.db, {"nodes": [{"id": "only", "node_type": "HOST", "site": "site-a"}], "edges": []}, NOW + 5)
         self.assertTrue(any(row["change_type"] == "device_removed" for row in refreshed["changes"]))
 
-    def test_07_duplicate_names_across_sites(self):
+    def test_duplicate_names_across_sites(self):
         ids = {(n["id"], n["site"]) for n in self.graph["nodes"]}
         self.assertIn(("dns", "site-a"), ids)
         self.assertIn(("dns-b", "site-b"), ids)
 
-    def test_08_shared_switch_failure(self):
+    def test_shared_switch_failure(self):
         health = {"nuc": {"status": "unhealthy", "sample_time": NOW}, "qnap": {"status": "unhealthy", "sample_time": NOW}}
         result = dependency_scenario("switch", self.graph, health, NOW, {"target": "crs328"})
         self.assertTrue(result["suppress_downstream_remediation"])
@@ -123,91 +123,91 @@ class DependencySpecTests(unittest.TestCase):
         self.assertIn("potenciálne ovplyvnených", result["message_sk"])
         self.assertIn("napájania", result["message_sk"])
 
-    def test_09_shared_host_failure(self):
+    def test_shared_host_failure(self):
         result = dependency_scenario("host", self.graph, {}, NOW, {"target": "nuc"})
         self.assertTrue(result["suppress_downstream_remediation"])
         self.assertIn("dns", result["cascade"]["impact"]["directly_affected"] + result["cascade"]["impact"]["indirectly_affected"])
 
-    def test_10_nas_storage_failure(self):
+    def test_nas_storage_failure(self):
         result = dependency_scenario("nas", self.graph, {}, NOW, {"target": "qnap"})
         self.assertFalse(result["data_mutation"])
         self.assertIn("plex", result["cascade"]["impact"]["directly_affected"] + result["cascade"]["impact"]["indirectly_affected"])
 
-    def test_11_dns_redundancy_loss(self):
+    def test_dns_redundancy_loss(self):
         group = dependency_group_satisfied("ANY_OF", ["dns", "dns2"], {"dns": {"status": "unhealthy", "sample_time": NOW}, "dns2": {"status": "healthy", "sample_time": NOW}}, NOW)
         self.assertTrue(group["satisfied"])
         self.assertEqual(group["state"], "SATISFIED")
         self.assertEqual(group["failed"], ["dns"])
 
-    def test_12_complete_dns_failure(self):
+    def test_complete_dns_failure(self):
         group = dependency_group_satisfied("ANY_OF", ["dns", "dns2"], {"dns": {"status": "unhealthy", "sample_time": NOW}, "dns2": {"status": "unhealthy", "sample_time": NOW}}, NOW)
         self.assertFalse(group["satisfied"])
         scenario = dependency_scenario("dns", self.graph, {}, NOW, {"failed": ["dns", "dns2"]})
         self.assertIn("internetu", scenario["message_sk"])
 
-    def test_13_successful_wan_failover(self):
+    def test_successful_wan_failover(self):
         group = dependency_group_satisfied("ANY_OF", ["starlink", "lte"], {"starlink": {"status": "unhealthy", "sample_time": NOW}, "lte": {"status": "healthy", "sample_time": NOW}}, NOW)
         self.assertTrue(group["satisfied"])
 
-    def test_14_failed_wan_failover(self):
+    def test_failed_wan_failover(self):
         group = dependency_group_satisfied("ANY_OF", ["starlink", "lte"], {"starlink": {"status": "unhealthy", "sample_time": NOW}, "lte": {"status": "unhealthy", "sample_time": NOW}}, NOW)
         self.assertFalse(group["satisfied"])
 
-    def test_15_shared_wan_router_failure(self):
+    def test_shared_wan_router_failure(self):
         impact = dependency_impact(self.graph, ["router"], {}, NOW)
         self.assertEqual(impact["failed"], ["router"])
 
-    def test_16_smart_home_bridge_failure(self):
+    def test_smart_home_bridge_failure(self):
         result = dependency_scenario("smarthome", self.graph, {}, NOW, {"target": "hue"})
         self.assertFalse(result["physical_writes"])
 
-    def test_17_monitoring_host_failure(self):
+    def test_monitoring_host_failure(self):
         result = dependency_scenario("monitoring", self.graph, {}, NOW, {"target": "nuc", "monitoring": {"grafana": {"status": "unavailable"}}})
         self.assertIn("grafana", result["cascade"]["monitoring_blind_spots"])
 
-    def test_18_circular_dependency(self):
+    def test_circular_dependency(self):
         graph = json.loads(json.dumps(self.graph))
         graph["edges"].append({"id": "c1", "source": "crs328", "target": "plex", "rel_type": "DEPENDS_ON", "confidence": "CONFIRMED", "criticality": "mandatory", "verification_status": "confirmed", "site": "site-a"})
         plan = dependency_recovery_plan(graph, ["crs328", "plex", "nuc"])
         self.assertFalse(plan["automatic_progression"])
         self.assertTrue(plan["operator_required"])
 
-    def test_19_multiple_simultaneous_failures(self):
+    def test_multiple_simultaneous_failures(self):
         impact = dependency_impact(self.graph, ["crs328", "starlink"], {}, NOW)
         self.assertEqual(impact["counts"]["failed"], 2)
 
-    def test_20_dependency_recovery(self):
+    def test_dependency_recovery(self):
         plan = dependency_recovery_plan(self.graph, ["plex", "qnap", "crs328"])
         self.assertTrue(plan["revalidate_between_steps"])
 
-    def test_21_independent_downstream_failure(self):
+    def test_independent_downstream_failure(self):
         cascade = dependency_cascade(self.graph, ["dns-b"], {}, NOW)
         self.assertEqual(cascade["states"].get("starlink"), "UNAFFECTED")
 
-    def test_22_all_of(self):
+    def test_all_of_group(self):
         result = dependency_group_satisfied("ALL_OF", ["router", "starlink"], {"router": {"status": "healthy", "sample_time": NOW}}, NOW)
         self.assertFalse(result["satisfied"])
 
-    def test_23_any_of(self):
+    def test_any_of_group(self):
         result = dependency_group_satisfied("ANY_OF", ["starlink", "lte"], {"lte": {"status": "healthy", "sample_time": NOW}, "starlink": {"status": "unhealthy", "sample_time": NOW}}, NOW)
         self.assertTrue(result["satisfied"])
 
-    def test_24_n_of_m(self):
+    def test_n_of_m_group(self):
         result = dependency_group_satisfied("N_OF_M", ["dns", "dns2"], {"dns": {"status": "healthy", "sample_time": NOW}, "dns2": {"status": "unhealthy", "sample_time": NOW}}, NOW, minimum=1)
         self.assertTrue(result["satisfied"])
 
-    def test_25_incorrect_inferred_relationship(self):
+    def test_incorrect_inferred_relationship(self):
         learned = dependency_learn_candidate([{"b_recovered_after_a": True}])
         self.assertFalse(learned["confirmed"])
         self.assertTrue(learned["correlation_is_not_dependency"])
 
-    def test_26_operator_confirmed(self):
+    def test_operator_confirmed_relationship(self):
         edge = next(e for e in self.graph["edges"] if e["rel_type"] == "DEPENDS_ON")
         dependency_correct(self.db, edge["id"], "confirm", {}, NOW)
         loaded = dependency_graph_load(self.db, NOW)
         self.assertEqual(next(e for e in loaded["edges"] if e["id"] == edge["id"])["confidence"], "CONFIRMED")
 
-    def test_27_operator_rejected(self):
+    def test_operator_rejected_relationship(self):
         edge = next(e for e in self.graph["edges"] if e["confidence"] == "INFERRED")
         dependency_correct(self.db, edge["id"], "reject", {}, NOW)
         graph = dependency_discover(self.db, fixture(), NOW + 1)
@@ -215,44 +215,44 @@ class DependencySpecTests(unittest.TestCase):
         loaded = dependency_graph_load(self.db, NOW + 1)
         self.assertFalse(any(e["id"] == edge["id"] for e in loaded["edges"]))
 
-    def test_28_historical_comparison(self):
+    def test_historical_comparison(self):
         hist = dependency_history_compare(self.db, NOW - 1, NOW + 1)
         self.assertTrue(hist["snapshots"])
 
-    def test_29_graph_revision_changed_during_planning(self):
+    def test_graph_revision_changed_during_planning(self):
         decision = dependency_unified_decision({"incident_id": "i", "generation": 1, "site_id": "site-a", "asset_id": "crs328", "evidence_revision": "e1"}, {**self.graph, "digest": "rev1"}, {}, {"emergency_stop": False, "authorized": False}, NOW)
         self.assertEqual(decision["graph_revision"], "rev1")
         self.assertFalse(decision["execution_authorized"])
 
-    def test_30_stale_execution_prerequisites(self):
+    def test_stale_execution_prerequisites(self):
         decision = dependency_unified_decision({"incident_id": "i", "generation": 1, "asset_id": "nuc"}, self.graph, {}, {"emergency_stop": True, "authorized": True}, NOW)
         self.assertEqual(decision["authorization_result"], "denied")
 
-    def test_31_twin_simulation_isolation(self):
+    def test_twin_simulation_isolation(self):
         before = json.dumps(self.graph, sort_keys=True, default=str)
         result = dependency_simulate_isolated(self.graph, ["crs328"], {}, NOW)
         self.assertTrue(result["simulation_only"])
         self.assertFalse(result["live_state_mutated"])
         self.assertEqual(json.dumps(self.graph, sort_keys=True, default=str), before)
 
-    def test_32_recovery_order(self):
+    def test_recovery_order(self):
         plan = dependency_recovery_plan(self.graph, ["plex", "qnap", "crs328"])
         self.assertFalse(plan["hardcoded_global_sequence"])
 
-    def test_33_spof(self):
+    def test_single_point_of_failure(self):
         findings = dependency_spof(self.graph)["findings"]
         self.assertTrue(any(row.get("hidden_shared_dependency") and row["component"] == "nuc" for row in findings))
 
-    def test_34_false_redundancy(self):
+    def test_false_redundancy(self):
         group = dependency_group_satisfied("ANY_OF", ["dns", "dns2"], {}, NOW)
         self.assertEqual(group["state"], "UNKNOWN")
         self.assertTrue(group["configured_is_not_healthy"])
 
-    def test_35_unknown_monitoring_coverage(self):
+    def test_unknown_monitoring_coverage(self):
         cascade = dependency_cascade(self.graph, ["nuc"], {}, NOW, {"grafana": {"status": "unknown"}})
         self.assertIn("grafana", cascade["monitoring_blind_spots"])
 
-    def test_36_concurrent_graph_updates(self):
+    def test_concurrent_graph_updates(self):
         errors = []
         def worker():
             try:
@@ -266,18 +266,18 @@ class DependencySpecTests(unittest.TestCase):
             thread.join()
         self.assertEqual(errors, [])
 
-    def test_37_db_restart_persistence(self):
+    def test_database_restart_persistence(self):
         loaded = dependency_graph_load(self.db, NOW)
         self.assertTrue(loaded["nodes"])
 
-    def test_38_ui_graph_rendering_uses_persisted_edges(self):
+    def test_ui_graph_rendering_uses_persisted_edges(self):
         view = dependency_map_view(self.db, NOW)
         self.assertTrue(view["nodes"])
         self.assertTrue(any(edge["rel_type"] == "CONNECTED_TO" for edge in view["edges"]))
         self.assertTrue(any(edge["confidence"] == "CONFIRMED" for edge in view["edges"]))
         self.assertEqual(view["legend"]["RED"], "confirmed failure")
 
-    def test_39_mobile_map_payload_is_filterable(self):
+    def test_mobile_map_payload_is_filterable(self):
         view = dependency_map_view(self.db, NOW)
         sites = {node["site"] for node in view["nodes"]}
         self.assertIn("site-a", sites)
@@ -286,7 +286,7 @@ class DependencySpecTests(unittest.TestCase):
         self.assertTrue(filtered)
         self.assertTrue(all(node["site"] == "site-b" for node in filtered))
 
-    def test_40_generated_runtime_decision_parity(self):
+    def test_generated_runtime_decision_parity(self):
         import importlib.util
         upgrade = Path(__file__).resolve().parents[1] / "upgrades" / "upgrade-infraops-v238.py"
         spec = importlib.util.spec_from_file_location("upgrade_v238_jarvis31", upgrade)
@@ -299,25 +299,25 @@ class DependencySpecTests(unittest.TestCase):
         self.assertEqual(package["states"].get("nuc"), generated["states"].get("nuc"))
         self.assertEqual(generated["authority"], "none")
 
-    def test_41_nl_dependency_explanation(self):
+    def test_natural_language_dependency_explanation(self):
         answer = dependency_nl_answer("Na čom závisí plex?", self.graph, {}, NOW)
         self.assertFalse(answer["invented"])
         self.assertIn("plex", answer["answer_sk"])
 
-    def test_42_ai_provider_unavailable(self):
+    def test_ai_provider_unavailable(self):
         answer = dependency_nl_answer("Kde mám single point of failure?", self.graph, {}, NOW, provider_available=False)
         self.assertFalse(answer["provider_available"])
         self.assertFalse(answer["invented"])
 
-    def test_43_estop_during_recovery_planning(self):
+    def test_emergency_stop_during_recovery_planning(self):
         decision = dependency_unified_decision({"incident_id": "i", "generation": 1, "asset_id": "crs328"}, self.graph, {}, {"emergency_stop": True}, NOW)
         self.assertEqual(decision["policy_result"], "deny")
 
-    def test_44_existing_topology_regression_flag(self):
+    def test_existing_topology_regression_flag(self):
         source = (Path(__file__).resolve().parents[1] / "resolver" / "topology_graph.py").read_text(encoding="utf-8")
         self.assertIn('"dependency_inference":False', source)
 
-    def test_45_end_to_end_cascading_incident(self):
+    def test_end_to_end_cascading_incident(self):
         decision = dependency_unified_decision(
             {"incident_id": "cascade", "generation": 1, "site_id": "site-a", "asset_id": "crs328", "health": {}, "evidence_revision": "e"},
             self.graph,
