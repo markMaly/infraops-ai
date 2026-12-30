@@ -166,6 +166,21 @@ Enforced by `architecture/production_freeze.py` and CI `scripts/architecture_bou
 - `PRODUCTION_*` registries empty
 - Synthetic evidence ≠ production evidence
 
+## Event bus lease renewal
+
+Durable outbox and consumer-claim ownership is stored as wall-clock
+`lease_expires_at` values so another process or a restarted worker can recover
+after expiry. In-process renewal waits use a monotonic clock and are never
+persisted. Renewal runs on a worker that is independent of handler execution,
+starts before the handler, and refreshes the consumer claim and outbox lease in
+one SQLite writer transaction so the two leases cannot diverge. The wait between
+renewals tracks the configured lease, keeps a margin before expiry, and accounts
+for scheduling delay and SQLite writer latency without busy polling. Claimed
+batch rows that are not yet dispatching stay leased until their turn. An expired
+claim is never revived; a failed renew fails closed, does not acknowledge, and
+leaves the delivery retryable. Delivery remains at-least-once with durable
+receipts and idempotent consumers.
+
 ## EDA policy revocation
 
 Policy revocation linearizes when the durable `policy_generation` increment commits
