@@ -122,6 +122,35 @@ class AuditRemediationTests(unittest.TestCase):
         self.assertIn("resolver_adaptive_stability_sample", runtime)
         self.assertIn("service_recovery_observe", source)
 
+    def test_stability_sample_requires_independent_application_health(self):
+        import runpy
+        from resolver.service_recovery import service_recovery_observe
+
+        upgrade = Path(__file__).resolve().parents[1] / "upgrades" / "upgrade-infraops-v238.py"
+        load = runpy.run_path(str(upgrade))["_load"]
+        target = {"kind": "ubuntu", "device": "nuc", "unit": "plex.service"}
+        reply = {"device": "nuc", "unit": "plex.service", "exit_code": 0,
+                 "service": {"LoadState": "loaded", "ActiveState": "active"}}
+        app = {"status": "unknown", "sample_time": NOW}
+        runtime = {
+            "resolver_case": lambda incident: {"event": "{}", "started": NOW - 10},
+            "resolver_service_target": lambda labels: target,
+            "service_recovery_observe": service_recovery_observe,
+            "device_rpc": lambda request: reply,
+            "resolver_service_application": lambda service, started: app,
+        }
+        exec(load("infrastructure/monitoring/recovery_observations"), runtime)
+        observe = runtime["resolver_adaptive_stability_sample"]
+        item = {"incident": "inc", "device": "nuc", "action_id": "linux_service_start"}
+        self.assertEqual(observe(item)["status"], "unknown")
+        app["status"] = "healthy"
+        sample = observe(item)
+        self.assertEqual((sample["status"], sample["sample_time"]), ("healthy", NOW))
+        reply["service"]["ActiveState"] = "inactive"
+        self.assertEqual(observe(item)["status"], "unhealthy")
+        reply["device"] = "different-host"
+        self.assertEqual(observe(item)["status"], "unknown")
+
     def test_dependency_group_satisfaction_matrix(self):
         health = {
             "p1": {"status": "unhealthy", "sample_time": NOW},

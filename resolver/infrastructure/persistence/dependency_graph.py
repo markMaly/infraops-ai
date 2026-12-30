@@ -7,7 +7,7 @@ from contextlib import closing
 from resolver.domain.contracts.observation_clock import finite_measurement, observation_time
 from resolver.domain.dependencies.model import FRESHNESS, canonical_confidence
 
-_GRAPH_CACHE = {}
+
 
 def open_dependency_database(database):
     return _dependency_sqlite(database)
@@ -76,6 +76,20 @@ def dependency_intelligence_ensure_schema(db):
             key TEXT PRIMARY KEY, value TEXT NOT NULL)"""
     )
 
+def _dependency_insert_rows(db, statement, rows):
+    """Batch bound values within SQLite's parameter limit and the caller's transaction."""
+    if not rows:
+        return
+    width = len(rows[0])
+    limit = db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) if hasattr(db, "getlimit") else 999
+    size = max(1, min(999, limit) // width)
+    placeholders = "(" + ",".join(["?"] * width) + ")"
+    for start in range(0, len(rows), size):
+        batch = rows[start:start + size]
+        db.execute(statement + " VALUES " + ",".join([placeholders] * len(batch)),
+                   [value for row in batch for value in row])
+
+
 def dependency_graph_persist(database, graph, now=None):
     stamp = observation_time(now)
     graph = graph if isinstance(graph, dict) else {}
@@ -91,8 +105,8 @@ def dependency_graph_persist(database, graph, now=None):
             for node in graph.get("nodes") or []
         ]
         if node_rows:
-            db.executemany(
-                "INSERT OR REPLACE INTO di_nodes(id,node_type,site,label,last_verified,status) VALUES (?,?,?,?,?,?)",
+            _dependency_insert_rows(
+                db, "INSERT OR REPLACE INTO di_nodes(id,node_type,site,label,last_verified,status)",
                 node_rows,
             )
         edge_rows = []
@@ -114,35 +128,31 @@ def dependency_graph_persist(database, graph, now=None):
                 payload.get("group_minimum"),
             ))
         if edge_rows:
-            db.executemany(
-                """INSERT OR REPLACE INTO di_edges(
+            _dependency_insert_rows(
+                db, """INSERT OR REPLACE INTO di_edges(
                     id,source,target,rel_type,direction,site,evidence_source,discovered,last_verified,confidence,
                     verification_status,conditions,criticality,group_id,group_op,manual,strength,enrollment_version,
-                    valid_until,operator_confirmation,group_minimum)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    valid_until,operator_confirmation,group_minimum)""",
                 edge_rows,
             )
         current = {node["id"] for node in graph.get("nodes") or []}
         change_rows = [("device_enrolled", added, "graph_persist", stamp, 1) for added in sorted(current - previous)]
         change_rows.extend(("device_removed", removed, "graph_persist", stamp, 1) for removed in sorted(previous - current))
         if change_rows:
-            db.executemany("INSERT INTO di_changes(change_type,subject,evidence,observed,verified) VALUES (?,?,?,?,?)", change_rows)
+            _dependency_insert_rows(db, "INSERT INTO di_changes(change_type,subject,evidence,observed,verified)", change_rows)
         digest = hashlib.sha256(json.dumps({"nodes": sorted(current), "edges": sorted(edge["id"] for edge in graph.get("edges") or [])}, separators=(",", ":")).encode()).hexdigest()
         db.execute("INSERT INTO di_snapshots(digest,payload,observed) VALUES (?,?,?)", (digest, json.dumps({"nodes": len(current), "edges": len(graph.get("edges") or [])}), stamp))
         db.execute("DELETE FROM di_snapshots WHERE seq <= (SELECT COALESCE(MAX(seq),0)-50 FROM di_snapshots)")
         db.commit()
-    _GRAPH_CACHE.clear()
     return {"digest": digest, "authority": "none"}
 
 def dependency_graph_load(database, now=None, max_age=3600):
     stamp = observation_time(now)
-    cache_key = (str(database), int(stamp), int(max_age))
-    cached = _GRAPH_CACHE.get(cache_key)
-    if cached is not None:
-        return json.loads(json.dumps(cached))
     try:
         with closing(_dependency_sqlite(database)) as db:
             dependency_intelligence_ensure_schema(db)
+            # Keep the topology and its revision in one SQLite read snapshot.
+            db.execute("BEGIN")
             nodes = [dict(zip(("id", "node_type", "site", "label", "last_verified", "status"), row)) for row in db.execute("SELECT id,node_type,site,label,last_verified,status FROM di_nodes")]
             edges = []
             cols = [row[1] for row in db.execute("PRAGMA table_info(di_edges)")]
@@ -155,19 +165,13 @@ def dependency_graph_load(database, now=None, max_age=3600):
                 if edge.get("valid_until") is not None and finite_measurement(edge.get("valid_until")) and stamp > edge["valid_until"] and edge["confidence"] != "CONFIRMED":
                     edge["confidence"] = "STALE"
                 edges.append(edge)
+            row = db.execute("SELECT digest FROM di_snapshots ORDER BY seq DESC LIMIT 1").fetchone()
+            digest = row[0] if row else None
             db.commit()
     except sqlite3.Error:
         return {"nodes": [], "edges": [], "status": "MEMORY_UNAVAILABLE", "authority": "none"}
-    digest = None
-    try:
-        with closing(_dependency_sqlite(database)) as db:
-            row = db.execute("SELECT digest FROM di_snapshots ORDER BY seq DESC LIMIT 1").fetchone()
-            digest = None if not row else row[0]
-    except sqlite3.Error:
-        digest = None
-    loaded = {"nodes": nodes, "edges": edges, "status": "OK", "digest": digest, "revision": digest, "authority": "none"}
-    _GRAPH_CACHE[cache_key] = loaded
-    return json.loads(json.dumps(loaded))
+    return {"nodes": nodes, "edges": edges, "status": "OK", "digest": digest, "revision": digest, "authority": "none"}
+
 
 def dependency_correct(database, edge_id, action, payload=None, now=None):
     stamp = observation_time(now)
@@ -189,7 +193,6 @@ def dependency_correct(database, edge_id, action, payload=None, now=None):
         elif action in ("ignore", "request_evidence"):
             db.execute("UPDATE di_edges SET operator_confirmation=?,manual=1 WHERE id=?", (action, edge_id))
         db.commit()
-    _GRAPH_CACHE.clear()
     return {"edge_id": edge_id, "action": action, "preserved": True, "authority": "none"}
 
 def dependency_history_compare(database, earlier, later):
@@ -507,15 +510,16 @@ def dependency_candidate_decide(database, candidate_id, action, now=None):
     with closing(_dependency_sqlite(database)) as db:
         db.execute("BEGIN IMMEDIATE")
         dependency_intelligence_ensure_schema(db)
-        row = db.execute("SELECT source,target,supporting,sample_size,site FROM di_candidates WHERE id=?", (candidate_id,)).fetchone()
+        row = db.execute("SELECT source,target,supporting,sample_size,site,operator_decision FROM di_candidates WHERE id=?", (candidate_id,)).fetchone()
         if not row:
             db.commit()
             return {"updated": False, "reason": "candidate_absent", "authority": "none"}
         db.execute("UPDATE di_candidates SET operator_decision=?, last_seen=? WHERE id=?", (action, stamp, candidate_id))
+        site = row[4] or "legacy"
+        edge_id = hashlib.sha256(("%s>%s:DEPENDS_ON:%s" % (row[0], row[1], site)).encode()).hexdigest()
         if action == "confirm":
-            site = row[4] or "legacy"
-            edge_id = hashlib.sha256(("%s>%s:DEPENDS_ON:%s" % (row[0], row[1], site)).encode()).hexdigest()
             payload = {"id": edge_id, "source": row[0], "target": row[1], "rel_type": "DEPENDS_ON", "confidence": "CONFIRMED", "site": site, "evidence_source": "operator", "criticality": "mandatory", "direction": "forward", "discovered": stamp, "last_verified": stamp, "verification_status": "confirmed", "conditions": "{}", "manual": 1}
+            payload.update(candidate_id=candidate_id, strength="HARD", operator_confirmation="confirmed")
             db.execute(
                 """INSERT OR REPLACE INTO di_corrections(edge_id,action,payload,observed) VALUES (?,?,?,?)""",
                 (edge_id, "confirm", json.dumps(payload), stamp),
@@ -528,8 +532,26 @@ def dependency_candidate_decide(database, candidate_id, action, now=None):
                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (edge_id, row[0], row[1], "DEPENDS_ON", "forward", site, "operator", stamp, stamp, "CONFIRMED", "confirmed", "{}", "mandatory", None, None, 1, "HARD", "", None, "confirmed", None),
             )
+        elif row[5] == "confirm":
+            # Never undo a separate operator edit made after candidate confirmation.
+            correction = db.execute(
+                "SELECT payload FROM di_corrections WHERE edge_id=? AND action='confirm'", (edge_id,)
+            ).fetchone()
+            saved = json.loads(correction[0]) if correction else {}
+            # Older confirmations have no candidate_id. Match their full edge identity.
+            if (saved.get("candidate_id", candidate_id) == candidate_id
+                    and saved.get("id") == edge_id and saved.get("site") == site
+                    and saved.get("source") == row[0] and saved.get("target") == row[1]
+                    and saved.get("rel_type") == "DEPENDS_ON" and saved.get("evidence_source") == "operator"):
+                db.execute(
+                    "DELETE FROM di_edges WHERE id=? AND source=? AND target=? AND site=? AND manual=1",
+                    (edge_id, row[0], row[1], site),
+                )
+                db.execute(
+                    "UPDATE di_corrections SET action='reject', observed=? WHERE edge_id=?",
+                    (stamp, edge_id),
+                )
         db.commit()
-    _GRAPH_CACHE.clear()
     return {"updated": True, "action": action, "graph_confirmed": action == "confirm", "authority": "none"}
 
 

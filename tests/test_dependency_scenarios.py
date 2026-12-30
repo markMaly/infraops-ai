@@ -81,6 +81,82 @@ class DependencySpecTests(unittest.TestCase):
         dependency_graph_persist(self.db, graph, NOW)
         self.graph = dependency_graph_load(self.db, NOW)
 
+    def test_graph_reload_sees_same_second_operator_changes_across_runtimes(self):
+        import runpy
+        upgrade = Path(__file__).resolve().parents[1] / "upgrades" / "upgrade-infraops-v238.py"
+        load = runpy.run_path(str(upgrade))["_load"]
+        runtime = {}
+        for module in ("application/ports/dependency_graph", "domain/contracts/observation_clock", "domain/dependencies/model",
+                       "infrastructure/persistence/dependency_graph"):
+            exec(load(module), runtime)
+        edge = next(e for e in self.graph["edges"] if e["rel_type"] == "STORED_ON")
+        runtime["dependency_correct"](self.db, edge["id"], "reject", now=NOW)
+        self.assertNotIn(edge["id"], {e["id"] for e in dependency_graph_load(self.db, NOW)["edges"]})
+        runtime["dependency_graph_persist"](self.db, {"nodes": [], "edges": []}, NOW)
+        self.assertEqual(dependency_graph_load(self.db, NOW), runtime["dependency_graph_load"](self.db, NOW))
+
+    def test_bulk_graph_writes_preserve_history_and_rollback(self):
+        from contextlib import closing
+        from unittest.mock import patch
+        from resolver.infrastructure.persistence import dependency_graph as storage
+
+        nodes = [dict(self.graph["nodes"][0], id="asset-%s" % i, label="O'Brien") for i in range(205)]
+        edges = [dict(self.graph["edges"][0], id=str(i), source=nodes[i]["id"],
+                      target=nodes[i + 1]["id"]) for i in range(204)]
+        statements = []
+        connect = storage._dependency_sqlite
+
+        def traced(database):
+            db = connect(database)
+            db.set_trace_callback(statements.append)
+            return db
+
+        with patch.object(storage, "_dependency_sqlite", traced):
+            dependency_graph_persist(self.db, {"nodes": nodes, "edges": edges}, NOW)
+        saved = dependency_graph_load(self.db, NOW)
+        self.assertEqual(len(saved["edges"]), len(edges))
+        self.assertEqual({n["label"] for n in saved["nodes"]}, {"O'Brien"})
+        with closing(connect(self.db)) as db:
+            count = db.execute("SELECT COUNT(*) FROM di_changes WHERE subject LIKE 'asset-%'").fetchone()[0]
+            self.assertEqual(count, len(nodes))
+        edges[-1]["source"] = object()
+        with self.assertRaises(sqlite3.Error):
+            dependency_graph_persist(self.db, {"nodes": nodes[:-1], "edges": edges}, NOW)
+        self.assertEqual(dependency_graph_load(self.db, NOW), saved)
+        self.assertLess(sum(s.lstrip().startswith("INSERT") for s in statements), 30)
+
+    def test_reversing_confirmation_retracts_only_the_learned_dependency(self):
+        from resolver.dependency_intelligence import dependency_candidate_decide
+        from resolver.adaptive_recovery import adaptive_memory_record, adaptive_recovery_migrate
+
+        adaptive_recovery_migrate(self.db, NOW)
+        for site in ("site-a", "site-b"):
+            for i, device in enumerate(["storage"] + ["player"] * 5):
+                adaptive_memory_record(self.db, {
+                    "incident": "%s-%d" % (site, i), "generation": 1, "site": site,
+                    "device": device, "service": device, "fingerprint": device,
+                    "enrollment_digest": "a" * 64, "outcome_state": "VERIFIED_SUCCESS",
+                    "verification_result": "independent", "evidence_ts": NOW + i,
+                }, NOW + 10)
+        from resolver.dependency_intelligence import dependency_learn_from_history
+        candidates = dependency_learn_from_history(self.db, NOW + 10)["candidates"]
+        ids = {c["site"]: c["id"] for c in candidates if c["source"] == "player"}
+        self.assertEqual(set(ids), {"site-a", "site-b"})
+        for ident in ids.values():
+            dependency_candidate_decide(self.db, ident, "confirm", NOW + 11)
+
+        def learned_sites():
+            graph = dependency_graph_load(self.db, NOW + 12)
+            return {e["site"] for e in graph["edges"] if e["source"] == "player"}
+
+        self.assertEqual(learned_sites(), {"site-a", "site-b"})
+        dependency_candidate_decide(self.db, ids["site-a"], "reject", NOW + 12)
+        self.assertEqual(learned_sites(), {"site-b"})
+        dependency_graph_persist(self.db, self.graph, NOW + 12)
+        self.assertEqual(learned_sites(), {"site-b"})
+        dependency_candidate_decide(self.db, ids["site-b"], "correct", NOW + 13)
+        self.assertEqual(learned_sites(), set())
+
     def test_physical_neighbor_is_not_logical_dependency(self):
         physical = build_topology_graph([("crs328", "neighbor", "nuc", "lldp", NOW)], NOW)
         self.assertFalse(physical["dependency_inference"])
