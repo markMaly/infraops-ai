@@ -226,12 +226,17 @@ class Eda010ContinuousRenewalTests(unittest.TestCase):
         )
         renewals_before = self.bus.metrics()["lease_renewals"]
         drained = self.bus.drain_outbox()
+        metrics = self.bus.metrics()
         self.assertGreaterEqual(
             drained["delivered"],
             1,
-            msg=f"expected delivery under continuous renew; drained={drained!r}",
+            msg=(
+                "expected delivery under continuous renew; "
+                f"drained={drained!r} renewals={metrics.get('lease_renewals')} "
+                f"renewal_failures={metrics.get('lease_renewal_failures')}"
+            ),
         )
-        self.assertGreater(self.bus.metrics()["lease_renewals"], renewals_before)
+        self.assertGreater(metrics["lease_renewals"], renewals_before)
 
 
 class DrainBatchRenewFailClosedTests(unittest.TestCase):

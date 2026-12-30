@@ -302,7 +302,7 @@ class Eda022RenewExceptionCancelTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_renew_db_exception_cancels_before_protected_commit(self):
-        original = self.bus.renew_consumer_claim
+        original = self.bus.renew_delivery_leases
         calls = {"n": 0}
 
         def boom(**kwargs):
@@ -311,7 +311,7 @@ class Eda022RenewExceptionCancelTests(unittest.TestCase):
                 raise sqlite3.OperationalError("database is locked")
             return original(**kwargs)
 
-        self.bus.renew_consumer_claim = boom  # type: ignore[method-assign]
+        self.bus.renew_delivery_leases = boom  # type: ignore[method-assign]
         effects = {"committed": 0}
 
         def handler(event):

@@ -33,7 +33,7 @@
 | Phase XXXI mandatory enrollment / Mode1 bind | `test_phase31_audits` | WAN enroll+family+mgmt; DNS authenticity; QNAP auth; admission→exec; Homebridge | Required |
 | Phase XXXII Technitium autonomous / lifecycle | `test_phase32_audits` | 21-step DNS recovery; mode rename; reservation lifecycle; deploy readiness | Required |
 | Recovery authority and verification | `test_isolated_recovery_authority` / `test_recovery_verification_preflight` | Authority seeding deny; genuine verification | Required |
-| Event bus durability | `test_event_bus_durability` / `test_event_bus_failure_recovery` | Outbox atomicity, consumer claims, fencing, crash recovery, DLQ; active Emergency Stop leaves deliveries unacknowledged and retryable | Required |
+| Event bus durability | `test_event_bus_durability` / `test_event_bus_failure_recovery` / `test_lease_renewal` | Outbox atomicity, consumer claims, fencing, crash recovery, DLQ; continuous lease renewal for long handlers and claimed batches; active Emergency Stop leaves deliveries unacknowledged and retryable | Required |
 | Event-driven recovery sandbox | `test_event_driven_recovery_sandbox` | >10K events, replay, projection rebuild, crash and concurrency | Required |
 
 Coverage gate in CI: statement `--fail-under=70` (do not lower). Enrollment+worker `--fail-under=95`. Readiness/contracts/root_cause/adapter_priority progress `--fail-under=70`. Target for RC: ≥85% statements / ≥95% safety-critical; thresholds must not be lowered. Last full-suite measure ~71% overall; safety-critical enrollment+worker ~96%; Phase XXI module cluster climbing via `test_phase21_coverage_gaps.py` — **≥85% overall not claimed**.
