@@ -66,11 +66,20 @@ def dependency_port_learn_from_history(*args, **kwargs):
     return invoke_dependency_graph("dependency_learn_from_history", *args, **kwargs)
 
 
+def dependency_port_candidate_list(*args, **kwargs):
+    return invoke_dependency_graph("dependency_candidate_list", *args, **kwargs)
+
+
+def dependency_port_history_compare(*args, **kwargs):
+    return invoke_dependency_graph("dependency_history_compare", *args, **kwargs)
+
+
 def dependency_ports_ready():
     required = (
         "dependency_graph_load", "dependency_impact", "dependency_unified_decision",
         "dependency_health_snapshot", "dependency_health_project", "dependency_graph_persist",
-        "dependency_discover", "dependency_learn_from_history",
+        "dependency_discover", "dependency_learn_from_history", "dependency_candidate_list",
+        "dependency_history_compare",
     )
     missing = [name for name in required if not callable(_IMPL.get(name))]
     return {"ready": not missing, "missing": missing, "authority": "none"}

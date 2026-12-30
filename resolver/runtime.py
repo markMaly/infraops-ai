@@ -3362,31 +3362,12 @@ def resolver_forward_reconciliation_tick():
 
 def resolver_tick(*, runtime_ports=None):
 	import os
-	if 'adaptive_stability_due' in globals():
+	if 'adaptive_process_stability_due' in globals():
 		try:
-			for item in adaptive_stability_due(DB):
-				site_mode=adaptive_recovery_mode(item.get('site')) if 'adaptive_recovery_mode' in globals() else 'DISABLED'
-				if site_mode=='DISABLED':
-					continue
-				sample=resolver_adaptive_stability_sample(item)
-				observed=adaptive_stability_observe(DB,item['incident'],item['generation'],item['checkpoint'],sample)
-				if observed.get('projection')=='relapsed' and 'adaptive_cooldown_start' in globals():
-					digest=item.get('enrollment_digest')
-					fingerprint=item.get('fingerprint')
-					if not digest or not fingerprint or not item.get('action_id'):
-						print('Adaptive cooldown identity incomplete',flush=True)
-					else:
-						adaptive_cooldown_start(DB,item.get('site'),item.get('device'),fingerprint,item.get('action_id'),digest,'relapse')
-					if 'adaptive_memory_finalize' in globals():
-						finalized=adaptive_memory_finalize(DB,item['incident'],item['generation'],'RELAPSED')
-						if finalized.get('updated') is not True:
-							print('Adaptive learning gap:', finalized.get('reason'), flush=True)
-				elif 'adaptive_stability_project' in globals():
-					projected=adaptive_stability_project(DB,item['incident'],item['generation'])
-					if projected.get('state')=='VERIFIED_SUCCESS' and 'adaptive_memory_finalize' in globals():
-						finalized=adaptive_memory_finalize(DB,item['incident'],item['generation'],'VERIFIED_SUCCESS',projected.get('stability_seconds'))
-						if finalized.get('updated') is not True:
-							print('Adaptive learning gap:', finalized.get('reason'), flush=True)
+			for result in adaptive_process_stability_due(DB,resolver_adaptive_stability_sample if 'resolver_adaptive_stability_sample' in globals() else None,adaptive_recovery_mode if 'adaptive_recovery_mode' in globals() else None):
+				finalized=result.get('finalized') or {}
+				if finalized and finalized.get('updated') is not True:
+					print('Adaptive learning gap:', finalized.get('reason'), flush=True)
 		except (ValueError,TypeError,KeyError,sqlite3.Error):
 			print('Adaptive stability observation unavailable',flush=True)
 	if 'dependency_refresh' in globals() and 'adaptive_recovery_config' in globals():
@@ -3570,15 +3551,10 @@ def resolver_tick(*, runtime_ports=None):
 				diagnosis=None
 				if 'adaptive_diagnostic_plan' in globals():
 					checks=['host_health','storage_health','memory_health','dependency_health','application_health']
-					observations=[]
-					if 'dependency_health_snapshot' in globals():
-						snapshot=dependency_health_snapshot(DB)
-						for record in snapshot.get('records') or []:
-							if record.get('status') in ('FAILED','UNREACHABLE','DEGRADED'):
-								observations.append({'check':'storage_health' if record.get('source')=='nas_health' else 'dependency_health','status':record.get('status'),'asset':record.get('asset'),'reason':record.get('reason')})
+					observations=adaptive_collect_diagnostics(DB,c,target) if 'adaptive_collect_diagnostics' in globals() else []
 					diagnosis=adaptive_diagnostic_plan(DB,ident,generation,checks,observations)
 					diagnosis['observations']=observations
-					diagnosis['storage_unavailable']=any(item.get('check')=='storage_health' for item in observations)
+					diagnosis['storage_unavailable']=any(item.get('check')=='storage_health' and item.get('status') in ('FAILED','UNREACHABLE','DEGRADED') for item in observations)
 				with resolver_database.connect(DB) as db:
 					resolver_log(db,ident,'adaptive_diagnostics',{'generation':generation,'diagnosis':diagnosis,'decision':(adaptive.get('decision') or {}).get('decision')})
 				if (adaptive.get('decision') or {}).get('decision')=='ESCALATE_TO_OPERATOR':

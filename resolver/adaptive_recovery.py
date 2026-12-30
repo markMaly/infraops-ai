@@ -2,6 +2,7 @@
 from resolver.application.services.recovery_settings import adaptive_recovery_config, adaptive_recovery_mode
 from resolver.application.use_cases.adaptive_recovery import (
     adaptive_apply_runtime_decision,
+    adaptive_collect_diagnostics,
     adaptive_current_correlations,
     adaptive_dependency_reevaluation,
     adaptive_pre_dispatch_guard,
@@ -28,6 +29,7 @@ from resolver.infrastructure.persistence.recovery_memory import (
     adaptive_failed_attempt_lookup,
     adaptive_failed_attempt_record_on,
     adaptive_feedback_record,
+    adaptive_latest_feedback,
     adaptive_incident_view,
     adaptive_issue_escalation,
     adaptive_learning_stats,
@@ -39,6 +41,7 @@ from resolver.infrastructure.persistence.recovery_memory import (
     adaptive_recovery_migrate,
     adaptive_runtime_restrictions,
     adaptive_stability_due,
+    adaptive_process_stability_due,
     adaptive_stability_observe,
     adaptive_stability_project,
     adaptive_stability_schedule,

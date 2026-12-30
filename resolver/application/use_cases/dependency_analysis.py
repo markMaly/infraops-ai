@@ -3,7 +3,7 @@ import sqlite3
 from contextlib import closing
 
 from resolver.domain.contracts.observation_clock import observation_time
-from resolver.domain.dependencies.evaluation import dependency_criticality
+from resolver.domain.dependencies.evaluation import dependency_criticality, dependency_recovery_order, dependency_shared_upstream
 from resolver.domain.dependencies.model import LAYERS, WHAT_IF_QUESTIONS
 from resolver.application.ports.dependency_graph import (
     dependency_port_discover,
@@ -14,6 +14,8 @@ from resolver.application.ports.dependency_graph import (
     dependency_port_health_project,
     dependency_port_health_snapshot,
     dependency_port_learn_from_history,
+    dependency_port_candidate_list,
+    dependency_port_history_compare,
     dependency_port_open_database,
     dependency_port_refresh_mark,
     dependency_port_refresh_state,
@@ -61,12 +63,22 @@ def dependency_map_view(database, now=None):
         sample = health.get(node["id"]) if isinstance(health, dict) else None
         state = sample.get("state") if isinstance(sample, dict) else "UNKNOWN"
         nodes.append({**node, "criticality": crit["level"], "criticality_reasons": crit["reasons"], "health": state or "UNKNOWN", "freshness": (sample or {}).get("freshness") or "UNKNOWN"})
+    failed = [node["id"] for node in nodes if node.get("health") in ("FAILED", "UNREACHABLE", "DEGRADED")]
+    unknown = [node["id"] for node in nodes if node.get("health") in (None, "", "UNKNOWN", "STALE")]
+    stamp = observation_time(now)
+    history = dependency_port_history_compare(database, stamp - 86400 * 30, stamp + 5)
     return {
         "nodes": nodes,
         "edges": graph.get("edges") or [],
         "filters": ["site", "node_type", "confidence", "rel_type"],
         "what_if_questions": list(WHAT_IF_QUESTIONS),
         "status": graph.get("status"),
+        "candidates": dependency_port_candidate_list(database),
+        "recovery_order": dependency_recovery_order(graph, failed).get("order") if failed else [],
+        "shared_failure": dependency_shared_upstream(graph, failed) if len(failed) >= 2 else {"shared": [], "reason": "fewer_than_two_failures"},
+        "blind_spots": unknown,
+        "history": history,
+        "history_sk": "Porovnanie uložených snímok grafu. Ak snímka chýba, zmenu nevymýšľam.",
         "authority": "none",
         "physical_changes": False,
         "layers": LAYERS,

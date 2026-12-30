@@ -21,6 +21,7 @@ from resolver.adaptive_recovery import (  # noqa: E402
     adaptive_recovery_migrate,
 )
 from resolver.dependency_intelligence import (  # noqa: E402
+    dependency_candidate_decide,
     dependency_discover,
     dependency_graph_load,
     dependency_graph_persist,
@@ -79,6 +80,12 @@ def _seed():
         NOW,
     )
     dependency_graph_persist(DB, graph, NOW)
+    with __import__("sqlite3").connect(DB) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO di_candidates(id,source,target,supporting,contradictory,sample_size,first_seen,last_seen,confidence,operator_decision) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            ("cand-plex-qnap", "plex", "qnap", '["ep-1","ep-2","ep-3","ep-4","ep-5"]', "[]", 5, NOW, NOW, "INFERRED", "unreviewed"),
+        )
+        conn.commit()
     return digest
 
 
@@ -166,6 +173,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, {"error": "Invalid credentials."})
         if not self._authed():
             return self._send(401, {"error": "authentication_required"})
+        if path == "/dependency-intelligence/candidate":
+            return self._send(200, dependency_candidate_decide(DB, body.get("candidate_id"), body.get("action"), NOW))
         if path == "/dependency-intelligence/what-if":
             graph = dependency_graph_load(DB, NOW)
             return self._send(200, dependency_what_if(graph, body.get("question"), body.get("targets") or [], body.get("health"), NOW))
@@ -175,7 +184,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/chat":
             message = str(body.get("message") or "")
             graph = dependency_graph_load(DB, NOW)
-            answer = dependency_nl_answer(message, graph, None, NOW)
+            context = {}
+            prior = next((row[1] for row in reversed(CHAT.get("legacy", [])) if row[0] == "user"), "")
+            if prior:
+                from resolver.dependency_intelligence import dependency_resolve_assets
+                resolved = dependency_resolve_assets(prior, graph)
+                if resolved.get("matches") and not resolved.get("ambiguous"):
+                    context = {"asset_id": resolved["matches"][0]["id"], "site": resolved["matches"][0].get("site")}
+            answer = dependency_nl_answer(message, graph, None, NOW, context=context)
             reply = answer["answer_sk"]
             CHAT.setdefault("legacy", []).append(["user", message])
             CHAT["legacy"].append(["assistant", reply])

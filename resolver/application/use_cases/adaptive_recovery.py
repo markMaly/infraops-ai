@@ -124,6 +124,50 @@ def adaptive_current_correlations(database, case):
     except (sqlite3.Error, TypeError, ValueError):
         return [{"reason": "correlations_unreadable"}]
 
+def adaptive_collect_diagnostics(database, case, target, now=None):
+    """Read-only diagnostic observations from stored health. Missing evidence stays unknown."""
+    stamp = observation_time(now)
+    identity = adaptive_identity_from_case(case, target)
+    observations = []
+    try:
+        snapshot = dependency_port_health_snapshot(database, stamp)
+    except Exception:
+        snapshot = {"records": [], "status": "MONITORING_UNAVAILABLE"}
+    records = {row.get("asset"): row for row in snapshot.get("records") or [] if isinstance(row, dict)}
+    host = records.get(identity.get("device"))
+    observations.append({
+        "check": "host_health",
+        "status": (host or {}).get("status") or "UNKNOWN",
+        "asset": identity.get("device"),
+        "reason": None if host else "host_health_missing",
+    })
+    storage = [row for row in records.values() if row.get("source") == "nas_health" or row.get("source") == "qnap_health"]
+    if not storage:
+        observations.append({"check": "storage_health", "status": "UNKNOWN", "reason": "storage_health_missing"})
+    else:
+        failed = [row for row in storage if row.get("status") in ("FAILED", "UNREACHABLE", "DEGRADED")]
+        observations.append({
+            "check": "storage_health",
+            "status": "FAILED" if failed else storage[0].get("status") or "UNKNOWN",
+            "asset": (failed or storage)[0].get("asset"),
+            "reason": "storage_unavailable" if failed else None,
+        })
+    observations.append({"check": "memory_health", "status": "UNKNOWN", "reason": "memory_monitor_absent"})
+    reevaluation = adaptive_dependency_reevaluation(database, case, target, stamp)
+    observations.append({
+        "check": "dependency_health",
+        "status": "FAILED" if reevaluation.get("upstream_unhealthy") else "UNKNOWN" if reevaluation.get("state") == "UNKNOWN" else "HEALTHY",
+        "reason": reevaluation.get("reason"),
+    })
+    app = records.get(identity.get("service")) or records.get(identity.get("device"))
+    observations.append({
+        "check": "application_health",
+        "status": (app or {}).get("status") or "UNKNOWN",
+        "reason": None if app else "application_health_missing",
+    })
+    return observations
+
+
 def adaptive_dependency_reevaluation(database, case, target, now=None):
     stamp = observation_time(now)
     identity = adaptive_identity_from_case(case, target)

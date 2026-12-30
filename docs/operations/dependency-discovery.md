@@ -8,7 +8,9 @@ Sources consumed during refresh:
 - topology observations already stored by collectors
 - Docker and service recovery enrollment
 - local topology inventory, dependency memory, and monitoring target tables when those tables exist
-- explicitly supplied MikroTik, Linux, QNAP, and smart-home observations
+- stored MikroTik inventory and router health, QNAP storage, Linux watchdog services, and smart-home dependency rows when those tables exist
+- Docker and service recovery enrollment from the process environment
+- explicitly supplied MikroTik, Linux, QNAP, and smart-home observations when a stored row is absent
 
 If a source is absent, the graph records the missing integration. It does not invent relationships. LLDP and CDP remain adjacency evidence.
 

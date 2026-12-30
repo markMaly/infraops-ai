@@ -436,6 +436,24 @@ def dependency_learn_from_history(database, now=None):
     return {"candidates": proposals, "confirmed": False, "authority": "none"}
 
 
+def dependency_candidate_list(database):
+    try:
+        with closing(_dependency_sqlite(database)) as db:
+            dependency_intelligence_ensure_schema(db)
+            rows = db.execute("SELECT id,source,target,supporting,sample_size,confidence,operator_decision FROM di_candidates WHERE operator_decision='unreviewed' ORDER BY last_seen DESC LIMIT 20").fetchall()
+    except sqlite3.Error:
+        return []
+    listed = []
+    for ident, source, target, supporting, sample, confidence, decision in rows:
+        listed.append({
+            "id": ident, "source": source, "target": target, "supporting": json.loads(supporting or "[]"),
+            "sample_size": sample, "confidence": confidence, "operator_decision": decision,
+            "proposal_sk": "Kandidát: %s môže závisieť od %s. Podporné nezávislé obnovy: %s. Toto nie je potvrdený fakt." % (source, target, sample),
+            "confirmed": False,
+        })
+    return listed
+
+
 def dependency_candidate_decide(database, candidate_id, action, now=None):
     stamp = observation_time(now)
     if action not in ("confirm", "reject", "correct"):
@@ -450,9 +468,18 @@ def dependency_candidate_decide(database, candidate_id, action, now=None):
         db.execute("UPDATE di_candidates SET operator_decision=?, last_seen=? WHERE id=?", (action, stamp, candidate_id))
         if action == "confirm":
             edge_id = hashlib.sha256(("%s>%s:DEPENDS_ON" % (row[0], row[1])).encode()).hexdigest()
+            payload = {"id": edge_id, "source": row[0], "target": row[1], "rel_type": "DEPENDS_ON", "confidence": "CONFIRMED", "site": "legacy", "evidence_source": "operator", "criticality": "mandatory", "direction": "forward", "discovered": stamp, "last_verified": stamp, "verification_status": "confirmed", "conditions": "{}", "manual": 1}
             db.execute(
                 """INSERT OR REPLACE INTO di_corrections(edge_id,action,payload,observed) VALUES (?,?,?,?)""",
-                (edge_id, "confirm", json.dumps({"id": edge_id, "source": row[0], "target": row[1], "rel_type": "DEPENDS_ON", "confidence": "CONFIRMED", "site": "legacy", "evidence_source": "operator", "criticality": "mandatory", "direction": "forward", "discovered": stamp, "last_verified": stamp, "verification_status": "confirmed", "conditions": "{}", "manual": 1}), stamp),
+                (edge_id, "confirm", json.dumps(payload), stamp),
+            )
+            db.execute(
+                """INSERT OR REPLACE INTO di_edges(
+                    id,source,target,rel_type,direction,site,evidence_source,discovered,last_verified,confidence,
+                    verification_status,conditions,criticality,group_id,group_op,manual,strength,enrollment_version,
+                    valid_until,operator_confirmation,group_minimum)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (edge_id, row[0], row[1], "DEPENDS_ON", "forward", "legacy", "operator", stamp, stamp, "CONFIRMED", "confirmed", "{}", "mandatory", None, None, 1, "HARD", "", None, "confirmed", None),
             )
         db.commit()
     _GRAPH_CACHE.clear()
@@ -495,4 +522,6 @@ bind_dependency_graph(
     dependency_refresh_mark=dependency_refresh_mark,
     dependency_evidence_digest=dependency_evidence_digest,
     dependency_learn_from_history=dependency_learn_from_history,
+    dependency_candidate_list=dependency_candidate_list,
+    dependency_history_compare=dependency_history_compare,
 )

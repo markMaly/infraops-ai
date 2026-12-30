@@ -58,8 +58,8 @@ class RecoveryRuntimeBehaviorTests(unittest.TestCase):
         self.addCleanup(lambda: os.environ.clear() or os.environ.update(self.env))
         os.environ["INFRAOPS_ADAPTIVE_RECOVERY_MODE"] = "ENFORCED"
         os.environ.pop("INFRAOPS_ADAPTIVE_RECOVERY_SITES", None)
-        os.environ["INFRAOPS_ADAPTIVE_CHECKPOINT_M5_SECONDS"] = "30"
-        os.environ["INFRAOPS_ADAPTIVE_CHECKPOINT_M30_SECONDS"] = "60"
+        os.environ.pop("INFRAOPS_ADAPTIVE_CHECKPOINT_M5_SECONDS", None)
+        os.environ.pop("INFRAOPS_ADAPTIVE_CHECKPOINT_M30_SECONDS", None)
 
     def bind_runtime(self):
         fixture = legacy.ResolverTests("test_firing_analysis_then_planning_models_are_separate")
@@ -81,15 +81,37 @@ class RecoveryRuntimeBehaviorTests(unittest.TestCase):
             adaptive_cooldown_start,
         ):
             fixture.env[fn.__name__] = fn
+        from resolver.adaptive_recovery import adaptive_process_stability_due, adaptive_collect_diagnostics
+        fixture.env["adaptive_process_stability_due"] = adaptive_process_stability_due
+        fixture.env["adaptive_collect_diagnostics"] = adaptive_collect_diagnostics
         from resolver.application.services.recovery_settings import adaptive_recovery_config, adaptive_recovery_mode
         fixture.env["adaptive_recovery_config"] = adaptive_recovery_config
         fixture.env["adaptive_recovery_mode"] = adaptive_recovery_mode
-        fixture.event(labels={"alertname": "DNS stopped", "site": "malachov", "infraops_action": "start_service"})
+        fixture.event(labels={"alertname": "InfraOps Technitium stopped", "site": "malachov", "infraops_action": "recover_technitium", "instance": "dns1:9100"})
         return fixture
 
+    def bind_stability_collector(self, fixture, target):
+        from resolver.infrastructure.monitoring import recovery_observations
+        from resolver.service_recovery import match_service_recovery, service_recovery_enrollment
+        os.environ["INFRAOPS_SERVICE_RECOVERY_ENABLED"] = "1"
+        os.environ["INFRAOPS_SERVICE_RECOVERY_ENROLLMENT"] = json.dumps([target])
+        fixture.env["match_service_recovery"] = match_service_recovery
+        fixture.env["service_recovery_enrollment"] = service_recovery_enrollment
+        fixture.env["service_recovery_observe"] = service_recovery_observe
+        recovery_observations.resolver_case = fixture.env["resolver_case"]
+        recovery_observations.resolver_service_target = fixture.env["resolver_service_target"]
+        recovery_observations.service_recovery_observe = service_recovery_observe
+        recovery_observations.device_rpc = fixture.rpc
+        recovery_observations.dns_probe = fixture.env["dns_probe"]
+        fixture.env["resolver_adaptive_stability_sample"] = recovery_observations.resolver_adaptive_stability_sample
+
     def test_verified_recovery_creates_memory_before_stability_finalization(self):
+        from resolver.application.services.recovery_settings import adaptive_recovery_config
+        cfg = adaptive_recovery_config()
+        self.assertEqual(cfg["checkpoint_m5"], 300)
+        self.assertEqual(cfg["checkpoint_m30"], 1800)
         fixture = self.bind_runtime()
-        target = {"device": "dns1", "kind": "technitium", "unit": "dns.service", "dns_server": "dns1", "probe_domain": "test.example", "expected_address": "192.168.7.36"}
+        target = {"instance": "dns1:9100", "device": "dns1", "kind": "technitium", "unit": "dns.service", "dns_server": "dns1", "probe_domain": "test.example", "expected_address": "192.168.7.36"}
         dispatch = hashlib.sha256(b"alert-1:service:1").hexdigest()
         fixture.phase("verifying", operation=dispatch, attempts=1, attempt_at=time.time() - 20)
         audit = {"id": dispatch, "kind": "automatic_service_start", "status": "executed", "approval_source": "full_auto", "request": {"selector": "dns1", "unit": "dns.service", "operation": "Start stopped systemd service"}, "results": {"process_verified": True, "transaction_status": "process_verified"}}
@@ -100,7 +122,7 @@ class RecoveryRuntimeBehaviorTests(unittest.TestCase):
         self.assertEqual(fixture.case()["phase"], "verification_review")
         with sqlite3.connect(fixture.db) as conn:
             memory = conn.execute("SELECT outcome_state,site,device,service,action_id,dispatch_id,enrollment_digest FROM adaptive_incident_memory").fetchall()
-            scheduled = conn.execute("SELECT checkpoint,target_kind,enrollment_digest,fingerprint FROM adaptive_stability").fetchall()
+            scheduled = conn.execute("SELECT checkpoint,target_kind,enrollment_digest,fingerprint,due_at,verified_at FROM adaptive_stability").fetchall()
         self.assertEqual(len(memory), 1)
         self.assertEqual(memory[0][0], "UNVERIFIED")
         self.assertEqual(memory[0][2], "dns1")
@@ -108,26 +130,46 @@ class RecoveryRuntimeBehaviorTests(unittest.TestCase):
         self.assertTrue(memory[0][6])
         self.assertEqual({row[0] for row in scheduled}, {"immediate", "m5", "m30"})
         self.assertEqual(scheduled[0][1], "technitium")
-        verified_at = time.time()
+        verified_at = next(row[5] for row in scheduled if row[0] == "m5")
+        due = {row[0]: row[4] for row in scheduled}
+        self.assertAlmostEqual(due["m5"] - verified_at, 300, delta=1)
+        self.assertAlmostEqual(due["m30"] - verified_at, 1800, delta=1)
         case = fixture.case()
         identity = adaptive_identity_from_case(case, target)
-        def sample(item):
-            return {"status": "healthy", "sample_time": time.time(), "source": "dns_probe"}
-        fixture.env["resolver_adaptive_stability_sample"] = sample
-        time.sleep(31)
+        database = fixture.db
+        incident = case["id"]
+        generation = case["generation"]
+        fingerprint = case["fingerprint"]
+        event = case["event"]
+        # Restart the isolated runtime against the same database before checkpoints.
+        restarted = self.bind_runtime()
+        restarted.db = database
+        restarted.env["DB"] = database
+        restarted.rpc.side_effect = lambda q: [audit] if q["_ui"] == "list" else {"device": "dns1", "unit": "dns.service", "exit_code": 0, "service": {"LoadState": "loaded", "ActiveState": "active"}}
+        restarted.env["device_rpc"] = restarted.rpc
+        restarted.env["dns_probe"] = Mock(return_value={"server": "dns1", "rcode": 0, "truncated": False, "answers": ["192.168.7.36"]})
+        self.bind_stability_collector(restarted, target)
+        fixture = restarted
+        with sqlite3.connect(database) as conn:
+            still = conn.execute("SELECT outcome_state FROM adaptive_incident_memory WHERE incident=?", (incident,)).fetchone()
+        self.assertEqual(still[0], "UNVERIFIED")
+        time.sleep(max(0, verified_at + 305 - time.time()))
+        sample = fixture.env["resolver_adaptive_stability_sample"]({"incident": incident, "generation": generation, "device": "dns1", "action_id": "technitium_service_start"})
+        self.assertEqual(sample["status"], "healthy")
+        self.assertEqual(sample["source"], "service_recovery_observe")
         fixture.env["resolver_tick"]()
-        time.sleep(31)
+        time.sleep(max(0, verified_at + 1805 - time.time()))
         fixture.env["resolver_tick"]()
-        projected = adaptive_stability_project(fixture.db, case["id"], case["generation"])
+        projected = adaptive_stability_project(database, incident, generation)
         self.assertEqual(projected["state"], "VERIFIED_SUCCESS")
-        self.assertGreaterEqual(projected["stability_seconds"], 60)
-        lookup = adaptive_memory_lookup(fixture.db, site=identity["site"], device=identity["device"], fingerprint=case["fingerprint"], enrollment_digest=identity["enrollment_digest"], service=identity["service"])
+        self.assertGreaterEqual(projected["stability_seconds"], 1800)
+        lookup = adaptive_memory_lookup(database, site=identity["site"], device=identity["device"], fingerprint=fingerprint, enrollment_digest=identity["enrollment_digest"], service=identity["service"])
         self.assertEqual(lookup["exact"][0]["outcome_state"], "VERIFIED_SUCCESS")
-        stats = adaptive_learning_stats(fixture.db)
+        stats = adaptive_learning_stats(database)
         self.assertGreaterEqual(stats["verified_recoveries"], 1)
         later = adaptive_apply_runtime_decision(
-            fixture.db,
-            {"id": "alert-2", "generation": 1, "fingerprint": case["fingerprint"], "event": case["event"], "sample_time": time.time()},
+            database,
+            {"id": "alert-2", "generation": 1, "fingerprint": fingerprint, "event": event, "sample_time": time.time()},
             target,
             {"emergency_stop": False, "auto_mode": "full"},
             [],
@@ -282,15 +324,15 @@ class RecoveryRuntimeBehaviorTests(unittest.TestCase):
             identity = adaptive_identity_from_case(case, target)
             before = adaptive_runtime_context_from_case(case, target, {"emergency_stop": False, "auto_mode": "full"}, [], self.db, NOW + number)
             adaptive_recovery_open_episode(self.db, {"incident": case["id"], "generation": 1, "fingerprint": "fp-plex", "dispatch_id": "dispatch-%s" % number, "verification_result": "independent"}, identity, NOW + number, NOW + number)
-            adaptive_stability_observe(self.db, case["id"], 1, "m5", {"status": "healthy" if outcome == "VERIFIED_SUCCESS" else "unhealthy", "sample_time": NOW + number + 30, "source": "probe"}, NOW + number + 30)
+            adaptive_stability_observe(self.db, case["id"], 1, "m5", {"status": "healthy" if outcome == "VERIFIED_SUCCESS" else "unhealthy", "sample_time": NOW + number + 300, "source": "probe"}, NOW + number + 300)
             if outcome == "VERIFIED_SUCCESS":
-                adaptive_stability_observe(self.db, case["id"], 1, "m30", {"status": "healthy", "sample_time": NOW + number + 60, "source": "probe"}, NOW + number + 60)
-                projected = adaptive_stability_project(self.db, case["id"], 1, NOW + number + 60)
-                adaptive_memory_finalize(self.db, case["id"], 1, "VERIFIED_SUCCESS", projected.get("stability_seconds"), NOW + number + 60)
+                adaptive_stability_observe(self.db, case["id"], 1, "m30", {"status": "healthy", "sample_time": NOW + number + 1800, "source": "probe"}, NOW + number + 1800)
+                projected = adaptive_stability_project(self.db, case["id"], 1, NOW + number + 1800)
+                adaptive_memory_finalize(self.db, case["id"], 1, "VERIFIED_SUCCESS", projected.get("stability_seconds"), NOW + number + 1800)
             else:
-                adaptive_memory_finalize(self.db, case["id"], 1, "RELAPSED", None, NOW + number + 30)
+                adaptive_memory_finalize(self.db, case["id"], 1, "RELAPSED", None, NOW + number + 300)
                 with sqlite3.connect(self.db) as conn:
-                    adaptive_failed_attempt_record_on(conn, "fp-plex", identity["action_id"], identity["target_hash"], identity["enrollment_digest"], "verification_failed", NOW + number + 30)
+                    adaptive_failed_attempt_record_on(conn, "fp-plex", identity["action_id"], identity["target_hash"], identity["enrollment_digest"], "verification_failed", NOW + number + 300)
                     conn.commit()
             return before, identity
         first, identity = episode(1, "VERIFIED_SUCCESS")
@@ -300,12 +342,12 @@ class RecoveryRuntimeBehaviorTests(unittest.TestCase):
         third, _ = episode(3, "VERIFIED_SUCCESS")
         self.assertGreaterEqual(third["stable_verified_count"], 2)
         fourth, _ = episode(4, "RELAPSED")
-        fifth_case = {"id": "ep-5", "generation": 1, "fingerprint": "fp-plex", "event": json.dumps({"labels": {"site": "malachov"}}), "sample_time": NOW + 40}
-        fifth = adaptive_apply_runtime_decision(self.db, fifth_case, target, {"emergency_stop": False, "auto_mode": "full"}, [], True, NOW + 40)
+        fifth_case = {"id": "ep-5", "generation": 1, "fingerprint": "fp-plex", "event": json.dumps({"labels": {"site": "malachov"}}), "sample_time": NOW + 2500}
+        fifth = adaptive_apply_runtime_decision(self.db, fifth_case, target, {"emergency_stop": False, "auto_mode": "full"}, [], True, NOW + 2500)
         self.assertIn(fifth["decision"]["decision"], ("SUPPRESS_REPEATED_REPAIR", "INVESTIGATE_UPSTREAM", "ESCALATE_TO_OPERATOR", "ALTERNATIVE_REMEDIATION"))
         self.assertTrue(fifth["block_dispatch"])
         self.assertTrue(adaptive_slovak_explanation(fifth["decision"]))
-        stats = adaptive_learning_stats(self.db, NOW + 40)
+        stats = adaptive_learning_stats(self.db, NOW + 2500)
         self.assertEqual(stats["verified_recoveries"], 3)
 
     def test_incorrect_feedback_changes_later_decision(self):
@@ -386,6 +428,118 @@ class RecoveryRuntimeBehaviorTests(unittest.TestCase):
         self.assertEqual(memory, "UNVERIFIED")
         reopened = adaptive_stability_due(self.db, NOW + 10)
         self.assertTrue(any(item["incident"] == "pending" for item in reopened) or pending == "relapsed")
+
+    def test_rejected_candidate_is_not_reproposed_without_new_evidence(self):
+        from resolver.adaptive_recovery import adaptive_memory_record
+        from resolver.dependency_intelligence import dependency_candidate_decide, dependency_candidate_list, dependency_learn_from_history
+        for index in range(5):
+            adaptive_memory_record(self.db, {
+                "incident": "qnap-%s" % index, "generation": 1, "site": "malachov", "device": "qnap", "service": "qnap",
+                "fingerprint": "fp-qnap", "enrollment_digest": hashlib.sha256(b"qnap").hexdigest(),
+                "outcome_state": "VERIFIED_SUCCESS", "verification_result": "independent", "evidence_ts": NOW + index,
+            }, NOW + 10)
+            adaptive_memory_record(self.db, {
+                "incident": "plex-%s" % index, "generation": 1, "site": "malachov", "device": "plex", "service": "plex",
+                "fingerprint": "fp-plex", "enrollment_digest": hashlib.sha256(b"plex").hexdigest(),
+                "outcome_state": "VERIFIED_SUCCESS", "verification_result": "independent", "evidence_ts": NOW + index + 0.5,
+            }, NOW + 10)
+        learned = dependency_learn_from_history(self.db, NOW + 10)
+        candidate = next(row for row in learned["candidates"] if row["source"] == "plex" and row["target"] == "qnap")
+        confirmed = dependency_learn_from_history(self.db, NOW + 10)
+        other = next(row for row in confirmed["candidates"] if row["source"] == "plex" and row["target"] == "qnap")
+        dependency_candidate_decide(self.db, other["id"], "confirm", NOW + 11)
+        loaded = dependency_graph_load(self.db, NOW + 11)
+        self.assertTrue(any(edge.get("source") == "plex" and edge.get("target") == "qnap" and edge.get("confidence") == "CONFIRMED" for edge in loaded.get("edges") or []))
+        dependency_candidate_decide(self.db, candidate["id"], "reject", NOW + 11)
+        again = dependency_learn_from_history(self.db, NOW + 12)
+        self.assertFalse(any(row["id"] == candidate["id"] for row in again["candidates"]))
+        self.assertFalse(any(row["id"] == candidate["id"] for row in dependency_candidate_list(self.db)))
+
+    def test_refresh_reads_stored_authorized_sources_without_manual_observations(self):
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("CREATE TABLE topology_inventory (device TEXT, menu TEXT, count INTEGER, status TEXT, observed REAL)")
+            conn.execute("INSERT INTO topology_inventory VALUES ('gw1','/ip/neighbor',2,'ok',?)", (time.time(),))
+            conn.execute("CREATE TABLE qnap_storage_latest (device TEXT PRIMARY KEY, observed REAL, result TEXT)")
+            conn.execute("INSERT INTO qnap_storage_latest VALUES ('qnap', ?, '{}')", (time.time(),))
+            conn.execute("CREATE TABLE mikrotik_router_health_latest (device TEXT PRIMARY KEY, observed REAL, result TEXT)")
+            conn.execute("INSERT INTO mikrotik_router_health_latest VALUES ('gw1', ?, '{}')", (time.time(),))
+            conn.execute("CREATE TABLE watchdog_state (service TEXT PRIMARY KEY, container TEXT, failed INTEGER, observed REAL)")
+            conn.execute("INSERT INTO watchdog_state VALUES ('plex','plex',0,?)", (time.time(),))
+            conn.execute("CREATE TABLE smarthome_dependency_latest (site TEXT PRIMARY KEY, observed REAL, result TEXT)")
+            conn.execute("INSERT INTO smarthome_dependency_latest VALUES ('malachov', ?, '{}')", (time.time(),))
+            conn.execute("CREATE TABLE monitoring_targets (target TEXT, kind TEXT, site TEXT)")
+            conn.execute("INSERT INTO monitoring_targets VALUES ('alloy','monitor','malachov')")
+            conn.execute("CREATE TABLE dependency_memory (source TEXT, target TEXT, relation TEXT, site TEXT)")
+            conn.execute("INSERT INTO dependency_memory VALUES ('plex','qnap','STORED_ON','malachov')")
+            conn.commit()
+        os.environ["INFRAOPS_DOCKER_RECOVERY_ENROLLMENT"] = json.dumps([{"service": "plex", "device": "nuc", "site": "malachov"}])
+        refreshed = dependency_refresh(self.db, None, time.time())
+        ids = {node["id"] for node in refreshed.get("nodes") or []}
+        self.assertTrue({"gw1", "qnap", "plex", "alloy", "malachov"} <= ids or {"gw1", "qnap", "plex", "alloy"} <= ids)
+        self.assertTrue(any(edge.get("source") == "plex" and edge.get("target") == "qnap" for edge in refreshed.get("edges") or []))
+        missing = {row.get("source") for row in refreshed.get("missing_sources") or []}
+        self.assertNotIn("qnap_inventory", missing)
+
+    def test_diagnostic_collector_marks_missing_memory_unknown(self):
+        from resolver.adaptive_recovery import adaptive_collect_diagnostics
+        dependency_health_project(self.db, [{"asset": "qnap", "site": "malachov", "status": "FAILED", "source": "nas_health", "sample_time": NOW, "freshness": "FRESH", "confidence": "OBSERVED", "reason": "health_warning"}], NOW)
+        observations = adaptive_collect_diagnostics(self.db, {"id": "inc", "generation": 1, "fingerprint": "fp", "event": json.dumps({"labels": {"site": "malachov"}})}, {"kind": "docker", "device": "plex", "service": "plex"}, NOW)
+        by_check = {row["check"]: row for row in observations}
+        self.assertEqual(by_check["storage_health"]["status"], "FAILED")
+        self.assertEqual(by_check["storage_health"]["reason"], "storage_unavailable")
+        self.assertEqual(by_check["memory_health"]["status"], "UNKNOWN")
+        self.assertEqual(by_check["memory_health"]["reason"], "memory_monitor_absent")
+
+    def test_map_view_exposes_history_and_blind_spots(self):
+        from resolver.dependency_intelligence import dependency_map_view
+        dependency_graph_persist(self.db, {"nodes": [{"id": "plex", "node_type": "APPLICATION", "site": "malachov", "label": "plex"}], "edges": []}, NOW)
+        view = dependency_map_view(self.db, NOW)
+        self.assertIn("plex", view["blind_spots"])
+        self.assertTrue(view["history"]["bounded"])
+        self.assertIn("snímok", view["history_sk"])
+
+    def test_suppressed_repair_records_unavailable_storage(self):
+        from resolver.adaptive_recovery import adaptive_diagnostic_plan
+        dependency_health_project(self.db, [{"asset": "qnap", "site": "malachov", "status": "FAILED", "source": "nas_health", "sample_time": NOW, "freshness": "FRESH", "confidence": "OBSERVED", "reason": "health_warning"}], NOW)
+        snapshot = dependency_health_snapshot(self.db, NOW)
+        observations = [{"check": "storage_health", "status": record["status"], "asset": record["asset"]} for record in snapshot["records"] if record["status"] == "FAILED"]
+        plan = adaptive_diagnostic_plan(self.db, "inc-docker", 1, ["host_health", "storage_health", "memory_health", "dependency_health", "application_health"], observations, NOW)
+        self.assertIn("storage_health", plan["checks"])
+        self.assertLessEqual(len(plan["checks"]), 3)
+        with sqlite3.connect(self.db) as conn:
+            stored = conn.execute("SELECT status FROM adaptive_diagnostics WHERE incident='inc-docker' AND check_id='storage_health'").fetchone()
+        self.assertEqual(stored[0], "FAILED")
+
+    def test_shadow_mode_does_not_block_dispatch(self):
+        os.environ["INFRAOPS_ADAPTIVE_RECOVERY_MODE"] = "SHADOW"
+        guard = adaptive_pre_dispatch_guard(self.db, {"id": "inc", "generation": 1, "fingerprint": "fp", "event": json.dumps({"labels": {"site": "malachov"}}), "sample_time": NOW}, {"kind": "ubuntu", "device": "dns1", "unit": "dns1"}, {"emergency_stop": False, "auto_mode": "full"}, NOW)
+        self.assertTrue(guard["allow"])
+        self.assertEqual(guard["reason"], "mode_does_not_change_dispatch")
+
+    def test_disabled_tick_does_not_sample_or_refresh(self):
+        fixture = self.bind_runtime()
+        os.environ["INFRAOPS_ADAPTIVE_RECOVERY_MODE"] = "DISABLED"
+        calls = {"sample": 0, "refresh": 0}
+        fixture.env["adaptive_stability_due"] = lambda database: [{"incident": "x", "generation": 1, "site": "malachov", "checkpoint": "m5"}]
+        fixture.env["resolver_adaptive_stability_sample"] = lambda item: calls.__setitem__("sample", calls["sample"] + 1) or {"status": "unknown"}
+        fixture.env["adaptive_stability_observe"] = lambda *args, **kwargs: {"projection": "pending"}
+        fixture.env["adaptive_recovery_mode"] = lambda site=None: "DISABLED"
+        fixture.env["adaptive_recovery_config"] = lambda: {"mode": "DISABLED", "sites": {}}
+        fixture.env["dependency_refresh"] = lambda database: calls.__setitem__("refresh", calls["refresh"] + 1)
+        fixture.env["resolver_tick"]()
+        self.assertEqual(calls["sample"], 0)
+        self.assertEqual(calls["refresh"], 0)
+
+    def test_feedback_verdicts_stay_site_scoped(self):
+        from resolver.adaptive_recovery import adaptive_feedback_record, adaptive_latest_feedback
+        for index, verdict in enumerate(("helpful", "incorrect_diagnosis", "incorrect_recommendation", "repair_unsuccessful", "repair_successful", "additional_review_required")):
+            adaptive_feedback_record(self.db, "inc-" + verdict, 1, verdict, "note", NOW + index, operator="operator-1", site="malachov", target="dns1", fingerprint="fp", decision="DIAGNOSE_FIRST")
+        self.assertEqual(adaptive_latest_feedback(self.db, "fp", "malachov", "dns1"), "additional_review_required")
+        self.assertIsNone(adaptive_latest_feedback(self.db, "fp", "bernolakovo", "dns1"))
+        applied = adaptive_apply_runtime_decision(self.db, {"id": "inc-next", "generation": 1, "fingerprint": "fp", "event": json.dumps({"labels": {"site": "malachov"}}), "sample_time": NOW + 10}, {"kind": "ubuntu", "device": "dns1", "unit": "dns1"}, {"emergency_stop": False, "auto_mode": "full"}, [], True, NOW + 10)
+        self.assertEqual(applied["decision"]["decision"], "ESCALATE_TO_OPERATOR")
+        other = adaptive_apply_runtime_decision(self.db, {"id": "inc-other", "generation": 1, "fingerprint": "fp", "event": json.dumps({"labels": {"site": "bernolakovo"}}), "sample_time": NOW + 10}, {"kind": "ubuntu", "device": "dns1", "unit": "dns1"}, {"emergency_stop": False, "auto_mode": "full"}, [], True, NOW + 10)
+        self.assertNotEqual(other["decision"]["reason"], "operator_feedback")
 
     def test_generated_runtime_exposes_recovery_and_dependency_ports(self):
         database = str(Path(self.tmp.name) / "generated.db")

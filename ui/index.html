@@ -1341,7 +1341,9 @@ async function topologyCommandPage(root){
  stage.tabIndex=0;
  const detail=card('Detail zariadenia','Priamy a nepriamy dopad len z uloženého grafu.');
  const sim=card('What-if','Iba čítanie. Žiadne fyzické zmeny.');
- root.append(stage,detail,sim);
+ const candidates=card('Navrhované závislosti','Kandidát nie je potvrdený fakt. Potvrdenie vyžaduje operátora.');
+ const history=card('História a obnova','Poradie obnovy a slepé miesta len z uloženého grafu.');
+ root.append(stage,detail,sim,candidates,history);
  let graph={nodes:[],edges:[]};
  try{graph=await request('/dependency-intelligence');}
  catch(_e){
@@ -1465,6 +1467,18 @@ async function topologyCommandPage(root){
    const tech=el('details');tech.append(el('summary','Technický detail'));tech.append(el('pre',JSON.stringify(result.result||result,null,2)));sim.append(tech);
   }catch(err){sim.append(el('p',err.message||'Simulácia nedostupná.','warning'));}
  };
+ for(const candidate of graph.candidates||[]){
+  candidates.append(el('p',candidate.proposal_sk||'Kandidát bez vysvetlenia.'));
+  candidates.append(button('Potvrdiť',async()=>{await request('/dependency-intelligence/candidate',{candidate_id:candidate.id,action:'confirm'});navigate('topology');}));
+  candidates.append(button('Zamietnuť',async()=>{await request('/dependency-intelligence/candidate',{candidate_id:candidate.id,action:'reject'});navigate('topology');}));
+ }
+ history.append(el('p',graph.history_sk||'História nie je dostupná.'));
+ history.append(el('p','Poradie obnovy: '+((graph.recovery_order||[]).join(', ')||'žiadne zlyhané uzly')));
+ history.append(el('p','Spoločná príčina: '+(((graph.shared_failure||{}).shared_upstreams||[]).join(', ')||'neurčená')));
+ history.append(el('p','Slepé miesta: '+((graph.blind_spots||[]).slice(0,12).join(', ')||'žiadne')));
+ history.append(el('p','Snímky: '+(((graph.history||{}).snapshots||[]).length)+' · zmeny: '+(((graph.history||{}).changes||[]).length)));
+ history.append(el('a','Incidenty','#'));
+ history.lastChild.href='#incidents';
  draw();
 }
 /* Production UI/UX overhaul — design system + workspaces (loaded after core). */

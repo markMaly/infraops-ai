@@ -542,6 +542,30 @@ def adaptive_stability_project(database, incident, generation, now=None, recurre
         return {"state": "VERIFIED_SUCCESS", "stability_seconds": duration, "authority": "none"}
     return {"state": "UNVERIFIED", "authority": "none"}
 
+def adaptive_process_stability_due(database, sample_fn, mode_fn=None, now=None):
+    """Observe due stability checkpoints and finalize learning from stored identity."""
+    results = []
+    for item in adaptive_stability_due(database, now):
+        site_mode = mode_fn(item.get("site")) if callable(mode_fn) else "DISABLED"
+        if site_mode == "DISABLED":
+            continue
+        sample = sample_fn(item) if callable(sample_fn) else {"status": "unknown", "reason": "sample_collector_missing"}
+        observed = adaptive_stability_observe(database, item["incident"], item["generation"], item["checkpoint"], sample, now)
+        finalized = None
+        if observed.get("projection") == "relapsed":
+            digest = item.get("enrollment_digest")
+            fingerprint = item.get("fingerprint")
+            if digest and fingerprint and item.get("action_id"):
+                adaptive_cooldown_start(database, item.get("site"), item.get("device"), fingerprint, item.get("action_id"), digest, "relapse", now)
+            finalized = adaptive_memory_finalize(database, item["incident"], item["generation"], "RELAPSED", None, now)
+        else:
+            projected = adaptive_stability_project(database, item["incident"], item["generation"], now)
+            if projected.get("state") == "VERIFIED_SUCCESS":
+                finalized = adaptive_memory_finalize(database, item["incident"], item["generation"], "VERIFIED_SUCCESS", projected.get("stability_seconds"), now)
+        results.append({"item": item, "observed": observed, "finalized": finalized})
+    return results
+
+
 def adaptive_stability_due(database, now=None):
     stamp = observation_time(now)
     try:

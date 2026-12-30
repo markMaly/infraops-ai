@@ -39,8 +39,13 @@ def dependency_collect_authorized_sources(database, observations=None):
         with closing(_dependency_sqlite(database)) as db:
             present = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "topology_inventory" in present:
-                for device, role, site in db.execute(tables["topology_inventory"]):
-                    nodes.append({"id": device, "node_type": role if role in NODE_TYPES else "HOST", "site": site or "legacy", "label": device, "evidence": "topology_inventory"})
+                columns = {row[1] for row in db.execute("PRAGMA table_info(topology_inventory)")}
+                if {"device", "role", "site"} <= columns:
+                    for device, role, site in db.execute("SELECT device,role,site FROM topology_inventory LIMIT 200"):
+                        nodes.append({"id": device, "node_type": role if role in NODE_TYPES else "HOST", "site": site or "legacy", "label": device, "evidence": "topology_inventory"})
+                else:
+                    for (device,) in db.execute("SELECT DISTINCT device FROM topology_inventory LIMIT 200"):
+                        nodes.append({"id": device, "node_type": "HOST", "site": "legacy", "label": device, "evidence": "topology_inventory"})
             else:
                 missing.append({"source": "topology_inventory", "reason": "table_absent", "required_enrollment": "topology inventory"})
             if "dependency_memory" in present:
@@ -53,6 +58,19 @@ def dependency_collect_authorized_sources(database, observations=None):
                     nodes.append({"id": target, "node_type": "MONITORING_SERVICE" if kind == "monitor" else "APPLICATION", "site": site or "legacy", "label": target, "evidence": "monitoring_targets"})
             else:
                 missing.append({"source": "monitoring_targets", "reason": "integration_unavailable", "required_enrollment": "monitoring target inventory"})
+            stored = (
+                ("qnap_storage_latest", "SELECT device FROM qnap_storage_latest LIMIT 40", "STORAGE", "qnap_inventory"),
+                ("mikrotik_router_health_latest", "SELECT device FROM mikrotik_router_health_latest LIMIT 40", "ROUTER", "mikrotik_neighbors"),
+                ("watchdog_state", "SELECT service FROM watchdog_state LIMIT 40", "APPLICATION", "linux_service_manager"),
+                ("smarthome_dependency_latest", "SELECT site FROM smarthome_dependency_latest LIMIT 20", "SMART_HOME_CONTROLLER", "smarthome_inventory"),
+            )
+            for table, query, node_type, source in stored:
+                if table not in present:
+                    missing.append({"source": source, "reason": "stored_evidence_absent", "table": table})
+                    continue
+                for (ident,) in db.execute(query):
+                    if ident:
+                        nodes.append({"id": ident, "node_type": node_type, "site": "legacy", "label": ident, "evidence": source})
     except sqlite3.Error:
         missing.append({"source": "local_inventory", "reason": "database_unavailable"})
     for key, source in (
@@ -63,6 +81,8 @@ def dependency_collect_authorized_sources(database, observations=None):
     ):
         rows = observations.get(key)
         if rows is None:
+            if any(node.get("evidence") == source for node in nodes):
+                continue
             missing.append({"source": source, "reason": "observation_not_supplied", "required_enrollment": source})
             continue
         if not isinstance(rows, list):

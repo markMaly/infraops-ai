@@ -678,6 +678,16 @@ V238_INTELLIGENT_POST = '''
                 return self.respond(200,json.dumps(result,default=str))
             except Exception:
                 return self.respond(503,json.dumps({'error':'dependency_answer_unavailable','invented':False,'authority':'none'}))
+        if self.path=='/dependency-intelligence/candidate':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                result=dependency_candidate_decide(DB,body.get('candidate_id'),body.get('action'))
+                return self.respond(200,json.dumps(result,default=str))
+            except ValueError:
+                return self.respond(400,json.dumps({'error':'invalid_candidate'}))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'candidate_unavailable'}))
         if self.path=='/dependency-intelligence/correction':
             if not self.application_admin_authorized():
                 return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
