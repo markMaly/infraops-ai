@@ -105,6 +105,80 @@ class RecoveryRuntimeBehaviorTests(unittest.TestCase):
         recovery_observations.dns_probe = fixture.env["dns_probe"]
         fixture.env["resolver_adaptive_stability_sample"] = recovery_observations.resolver_adaptive_stability_sample
 
+    def test_five_dispatches_require_independent_verification_before_learning(self):
+        from unittest.mock import patch
+        from resolver.adaptive_recovery import adaptive_runtime_maintenance_tick
+        from resolver.infrastructure.monitoring import recovery_observations
+
+        fixture = self.bind_runtime()
+        adaptive_recovery_migrate(fixture.db, time.time())
+        os.environ["INFRAOPS_SERVICE_FULL_AUTO_ENABLED"] = "1"
+        target = {"instance": "dns1:9100", "device": "dns1", "kind": "technitium",
+                  "unit": "dns.service", "dns_server": "dns1", "probe_domain": "test.example",
+                  "expected_address": "192.168.7.36"}
+        fixture.env["adaptive_runtime_maintenance_tick"] = adaptive_runtime_maintenance_tick
+        fixture.env["adaptive_pre_dispatch_guard"] = adaptive_pre_dispatch_guard
+        audits = []
+        active = False
+
+        def rpc(request):
+            nonlocal active
+            if request["_ui"] == "repair_application_ack":
+                self.assertIn(request["dispatch_id"], {a["id"] for a in audits})
+                return {"status": "application_verified", "target": request["target"], "dispatch_id": request["dispatch_id"]}
+            if request["_ui"] == "list":
+                return audits
+            if request["_ui"] == "ssh_host_status":
+                return {"device": "dns1", "unit": "dns.service", "exit_code": 0,
+                        "service": {"LoadState": "loaded", "ActiveState": "active" if active else "inactive"}}
+            if request["_ui"] == "full_auto_service_start":
+                self.assertFalse(active)
+                active = True
+                audits.append({"id": request["dispatch_id"], "kind": "automatic_service_start",
+                               "status": "executed", "approval_source": "full_auto",
+                               "request": {"selector": request["device"], "unit": request["expected_unit"],
+                                           "operation": "Start stopped systemd service"},
+                               "results": {"process_verified": True, "transaction_status": "process_verified"}})
+                return audits[-1]
+            raise AssertionError(request)
+
+        fixture.rpc.side_effect = rpc
+        fixture.env["dns_probe"] = lambda q: (
+            {"server": "dns1", "rcode": 0, "truncated": False, "answers": ["192.168.7.36"]}
+            if active else {"server": "dns1", "error": "TimeoutError"})
+        clock = time.time()
+        with patch.dict(vars(recovery_observations)), patch("time.time", side_effect=lambda: clock):
+            self.bind_stability_collector(fixture, target)
+            for number in range(1, 6):
+                active = False
+                ident = "alert-%d" % number
+                if number > 1:
+                    fixture.event(ident=ident, fingerprint="fp-%d" % number, labels={
+                        "alertname": "InfraOps Technitium stopped", "site": "malachov",
+                        "infraops_action": "recover_technitium", "instance": "dns1:9100"})
+                def case():
+                    return fixture.env["resolver_case"](ident)
+
+                for _ in range(8):
+                    fixture.due()
+                    fixture.tick()
+                    if case()["phase"] in ("verifying", "escalated"):
+                        break
+                self.assertEqual(case()["phase"], "verifying", case()["detail"])
+                self.assertEqual(len(audits), number)
+                self.assertEqual(adaptive_learning_stats(fixture.db, clock)["verified_recoveries"], number - 1)
+                clock += 20
+                fixture.tick()
+                self.assertEqual(case()["phase"], "verification_review", case()["detail"])
+                clock += 301
+                fixture.tick()
+                self.assertEqual(adaptive_learning_stats(fixture.db, clock)["verified_recoveries"], number - 1)
+                clock += 1500
+                fixture.tick()
+                self.assertEqual(adaptive_learning_stats(fixture.db, clock)["verified_recoveries"], number)
+                clock += 3600
+        self.assertEqual(len({entry["id"] for entry in audits}), 5)
+
     def test_verified_recovery_creates_memory_before_stability_finalization(self):
         from resolver.application.services.recovery_settings import adaptive_recovery_config
         cfg = adaptive_recovery_config()

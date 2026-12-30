@@ -76,6 +76,10 @@ def dependency_collect_isolated_lab(observations=None):
             continue
         device = row.get("device_id") or row.get("device")
         peer = row.get("peer") or row.get("address") or row.get("mac-address") or row.get("mac")
+        if not peer and row.get("source") in ("lldp", "cdp"):
+            identity = row.get("identity")
+            if isinstance(identity, str) and _ID.fullmatch(identity.strip()):
+                peer = identity.strip()
         site = row.get("site") or "legacy"
         if device:
             nodes.append({"id": device, "node_type": "SWITCH" if row.get("source") in ("lldp", "cdp") else "HOST", "site": site, "label": device, "evidence": "isolated_lab_neighbors"})

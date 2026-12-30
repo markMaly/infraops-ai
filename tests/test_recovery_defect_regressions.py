@@ -151,6 +151,37 @@ class AuditRemediationTests(unittest.TestCase):
         reply["device"] = "different-host"
         self.assertEqual(observe(item)["status"], "unknown")
 
+    def test_diagnosis_gate_requires_policy_and_respects_explicit_block(self):
+        from resolver.adaptive_recovery import adaptive_runtime_diagnosis_gate
+
+        for blocked, policy in ((False, None), (True, lambda *args: True)):
+            with self.subTest(blocked=blocked):
+                gate = adaptive_runtime_diagnosis_gate(
+                    self.db, {}, {}, {}, [], {"eligible_fast_path": True}, None, "ENFORCED",
+                    apply_fn=lambda *args: {"mode": "ENFORCED", "allow_fast_path": True,
+                                            "block_dispatch": blocked},
+                    fast_path_fn=policy,
+                )
+                self.assertFalse(gate["allow_fast"])
+                self.assertEqual(gate["blocked"], blocked)
+
+    def test_dispatch_guard_preserves_explicit_hold_and_observation(self):
+        from unittest.mock import patch
+        from resolver.application.use_cases import adaptive_recovery as recovery
+
+        case = {"id": "hold", "generation": 1, "fingerprint": "fp", "event": "{}"}
+        target = {"kind": "ubuntu", "device": "dns1"}
+        for verdict, blocked in (("DIAGNOSE_FIRST", True), ("OBSERVE_RECOVERY", True),
+                                 ("ALTERNATIVE_REMEDIATION", False)):
+            with self.subTest(verdict=verdict):
+                applied = {"mode": "ENFORCED", "block_dispatch": blocked,
+                           "decision": {"decision": verdict, "reason": "hold_requested"}}
+                with patch.object(recovery, "adaptive_apply_runtime_decision", return_value=applied):
+                    result = adaptive_pre_dispatch_guard(
+                        self.db, case, target, {"emergency_stop": False, "auto_mode": "full"}, NOW)
+                self.assertFalse(result["allow"])
+                self.assertEqual(result["reason"], "hold_requested")
+
     def test_dependency_group_satisfaction_matrix(self):
         health = {
             "p1": {"status": "unhealthy", "sample_time": NOW},

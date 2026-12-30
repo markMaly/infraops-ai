@@ -537,11 +537,11 @@ def dependency_candidate_decide(database, candidate_id, action, now=None):
         if not row:
             db.commit()
             return {"updated": False, "reason": "candidate_absent", "authority": "none"}
-        db.execute("UPDATE di_candidates SET operator_decision=?, last_seen=? WHERE id=?", (action, stamp, candidate_id))
         site = _candidate_confirmation_site(db, row)
         if not site:
             db.commit()
             return {"updated": False, "reason": "candidate_site_unknown", "authority": "none"}
+        db.execute("UPDATE di_candidates SET operator_decision=?, last_seen=? WHERE id=?", (action, stamp, candidate_id))
         if site != (row[4] or ""):
             db.execute("UPDATE di_candidates SET site=? WHERE id=?", (site, candidate_id))
         edge_id = hashlib.sha256(("%s>%s:DEPENDS_ON:%s" % (row[0], row[1], site)).encode()).hexdigest()

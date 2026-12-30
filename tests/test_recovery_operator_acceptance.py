@@ -157,6 +157,52 @@ class OperatorAcceptanceTests(unittest.TestCase):
         blocked = dependency_discover(self.db, {}, NOW)
         self.assertTrue(any(row.get("reason") == "collector_discovery_not_enabled" for row in blocked.get("missing_sources") or []))
 
+    def test_isolated_routeros_collector_refresh_tracks_lldp_change(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from threading import Thread
+        from unittest.mock import patch
+
+        peers = [{"identity": "ap1", "interface": "ether2", "discovered-by": "lldp"}]
+        requests = []
+
+        class Router(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                tables = {"/rest/system/identity": {"name": "sw1"}, "/rest/ip/neighbor": peers}
+                body = json.dumps(tables.get(self.path, [])).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        with HTTPServer(("127.0.0.1", 0), Router) as server:
+            thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+            thread.start()
+            try:
+                target = {"device_id": "sw1", "site": "malachov", "transport": "mikrotik_rest",
+                          "rest": {"origin": "http://127.0.0.1:%d" % server.server_port,
+                                   "username": "fixture", "password": "fixture", "allow_insecure_http_test": True}}
+                env = {"INFRAOPS_DEPLOYMENT": "test", "INFRAOPS_DEPENDENCY_COLLECTORS": "1",
+                       "INFRAOPS_NETWORK_COLLECTORS_JSON": json.dumps([target]), "NO_PROXY": "127.0.0.1"}
+                with patch.dict(os.environ, env, clear=True):
+                    for step, peer in enumerate(("ap1", "ap2")):
+                        peers[0]["identity"] = peer
+                        graph = dependency_refresh(self.db, {}, NOW + step)
+                        self.assertEqual(requests.count("/rest/ip/neighbor"), step + 1)
+                        links = [e for e in graph["edges"] if e["source"] == "sw1"]
+                        self.assertEqual([(e["target"], e["rel_type"], e["confidence"]) for e in links],
+                                         [(peer, "CONNECTED_TO", "OBSERVED")])
+                    os.environ["INFRAOPS_DEPLOYMENT"] = "production"
+                    dependency_discover(self.db, {}, NOW + 2)
+                    self.assertEqual(requests.count("/rest/ip/neighbor"), 2)
+            finally:
+                server.shutdown()
+                thread.join()
+
     def test_unconfirmed_edge_does_not_authorize_recovery(self):
         dependency_graph_persist(self.db, {
             "nodes": [

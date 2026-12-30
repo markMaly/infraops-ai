@@ -355,9 +355,7 @@ def adaptive_pre_dispatch_guard(database, case, target, settings, now=None):
     context = adaptive_runtime_context_from_case(case, target, settings, correlations, database, now)
     if context.get("quarantine") or context.get("stale_generation") or context.get("pending_dispatch"):
         return {"allow": False, "reason": "existing_restriction", "restrictions": context.get("restriction_reasons"), "authority": "none"}
-    if applied["block_dispatch"] or applied["decision"]["decision"] != "REUSE_VERIFIED_RUNBOOK" and applied["decision"]["decision"] != "DIAGNOSE_FIRST":
-        if applied["decision"]["decision"] in ("SUPPRESS_REPEATED_REPAIR", "INVESTIGATE_UPSTREAM", "WAIT_FOR_EVIDENCE", "ESCALATE_TO_OPERATOR"):
-            return {"allow": False, "reason": applied["decision"]["reason"], "decision": applied["decision"], "authority": "none"}
-    if applied["decision"]["decision"] == "WAIT_FOR_EVIDENCE":
-        return {"allow": False, "reason": "evidence_invalid", "authority": "none"}
+    decision = applied["decision"]
+    if applied["block_dispatch"] or decision["decision"] not in ("REUSE_VERIFIED_RUNBOOK", "DIAGNOSE_FIRST"):
+        return {"allow": False, "reason": decision["reason"], "decision": decision, "authority": "none"}
     return {"allow": True, "reason": "existing_policy", "decision": applied["decision"], "reevaluation": reevaluation, "authority": "none"}

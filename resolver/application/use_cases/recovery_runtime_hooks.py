@@ -38,11 +38,12 @@ def adaptive_runtime_diagnosis_gate(database, case, target, settings, correlatio
     if not callable(apply):
         return {"handled": False, "allow_fast": None, "adaptive": None, "hold": None, "authority": "none"}
     adaptive = apply(database, case, target, settings, correlations, bool(strategy and strategy.get("eligible_fast_path")))
-    allow_fast = (quality is None or quality.get("allow_fast_path") is True)
-    if callable(fast_path):
-        allow_fast = allow_fast and fast_path(strategy, case, settings, correlations)
+    allow_fast = bool(
+        callable(fast_path) and (quality is None or quality.get("allow_fast_path") is True)
+        and fast_path(strategy, case, settings, correlations)
+    )
     if adaptive and adaptive.get("mode") == "ENFORCED":
-        allow_fast = bool(adaptive.get("allow_fast_path")) and allow_fast
+        allow_fast = not adaptive.get("block_dispatch") and bool(adaptive.get("allow_fast_path")) and allow_fast
     hold = None
     blocked = bool(adaptive and adaptive.get("mode") == "ENFORCED" and adaptive.get("block_dispatch") and not allow_fast)
     if blocked and callable(hold_fn):

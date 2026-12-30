@@ -3523,28 +3523,17 @@ def resolver_tick(*, runtime_ports=None):
 		target=service_target if service_target is not None else {'kind':'docker','device':docker_target['service']}
 		try:
 			strategy=recovery_strategy(DB,c['fingerprint'],target['kind'],target['device'])
-			labels=json.loads(c.get('event') or '{}').get('labels') or {}
-			site=labels.get('site') or labels.get('location') or labels.get('locality') or 'legacy'
-			mode=adaptive_recovery_mode(site) if 'adaptive_recovery_mode' in globals() else 'DISABLED'
-			if mode=='ENFORCED' and 'recovery_strategy_with_negatives' in globals():
+			mode='DISABLED'
+			if 'adaptive_recovery_mode' in globals():
 				try:
-					action=globals().get('adaptive_action_id')
-					digest_fn=globals().get('adaptive_enrollment_digest')
-					hash_fn=globals().get('adaptive_target_hash')
-					kind=target['kind']
-					device=target['device']
-					identity_fn=globals().get('adaptive_recovery_identity')
-					service_name=target.get('unit') or target.get('service') or device
-					if identity_fn:
-						identity=identity_fn(site,kind,device,service_name,'restart' if target.get('restart') else 'start')
-						action_id=identity['action_id']
-						revision=identity['enrollment_digest']
-						target_hash=identity['target_hash']
-					else:
-						action_id=action(kind) if action else 'service_start'
-						revision=digest_fn(kind,device,service_name,hashlib.sha256(json.dumps({'kind':kind,'device':device,'service':service_name},sort_keys=True).encode()).hexdigest()) if digest_fn else hashlib.sha256(device.encode()).hexdigest()
-						target_hash=hash_fn(site,device,service_name) if hash_fn else hashlib.sha256(device.encode()).hexdigest()
-					strategy=recovery_strategy_with_negatives(DB,c['fingerprint'],kind,device,action_id,target_hash,revision)
+					# Use the same enrollment revision and site as the dispatch guard.
+					identity=globals()['adaptive_identity_from_case'](c,target)
+					mode=adaptive_recovery_mode(identity['site'])
+					if mode=='ENFORCED':
+						strategy=globals()['recovery_strategy_with_negatives'](
+							DB,c['fingerprint'],target['kind'],target['device'],
+							identity['action_id'],identity['target_hash'],identity['enrollment_digest'],
+						)
 				except (ValueError,TypeError,sqlite3.Error,KeyError):
 					strategy={**(strategy or {}),'eligible_fast_path':False,'failed_attempt_blocked':True,'failed_attempt_unknown':True}
 			adaptive=None

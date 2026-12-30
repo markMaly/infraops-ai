@@ -249,10 +249,20 @@ class AdaptiveRecoveryTests(unittest.TestCase):
 
     def test_generated_runtime_decision_parity(self):
         context = {"mode": "ENFORCED", "emergency_stop": False, "failed_attempt_blocked": True, "memory_status": "OK"}
-        package = adaptive_recovery_decide(context, NOW)
-        generated = adaptive_recovery_decide(dict(context), NOW)
-        self.assertEqual(package["decision"], generated["decision"])
-        self.assertEqual(package["reason"], generated["reason"])
+        import runpy
+        upgrade = Path(__file__).resolve().parents[1] / "upgrades" / "upgrade-infraops-v238.py"
+        load = runpy.run_path(str(upgrade))["_load"]
+        runtime = {}
+        for module in ("domain/contracts/observation_clock", "domain/recovery/decisions"):
+            exec(load(module), runtime)
+        for override in ({}, {"mode": "SHADOW"}, {"mode": "DISABLED"}, {"emergency_stop": True},
+                         {"memory_status": "MEMORY_UNAVAILABLE"}, {"failed_attempt_blocked": False}):
+            with self.subTest(override=override):
+                case = {**context, **override}
+                package = adaptive_recovery_decide(case, NOW)
+                generated = runtime["adaptive_recovery_decide"](dict(case), NOW)
+                self.assertEqual(package, generated)
+                self.assertEqual(generated["authority"], "none")
 
     def test_incident_view_and_learning_stats_are_evidence_backed(self):
         self.record(1)

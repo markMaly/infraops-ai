@@ -157,6 +157,21 @@ class DependencySpecTests(unittest.TestCase):
         dependency_candidate_decide(self.db, ids["site-b"], "correct", NOW + 13)
         self.assertEqual(learned_sites(), set())
 
+    def test_unresolved_site_keeps_candidate_available_for_review(self):
+        from resolver.dependency_intelligence import dependency_candidate_decide
+        with sqlite3.connect(self.db) as db:
+            db.execute("""INSERT INTO di_candidates
+                (id,source,target,supporting,contradictory,sample_size,first_seen,last_seen,
+                 confidence,operator_decision,site)
+                VALUES ('ambiguous','player','storage','[]','[]',5,1,1,'INFERRED','unreviewed','')""")
+        result = dependency_candidate_decide(self.db, "ambiguous", "confirm", NOW)
+        self.assertFalse(result["updated"])
+        self.assertEqual(result["reason"], "candidate_site_unknown")
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute(
+                "SELECT operator_decision,last_seen FROM di_candidates WHERE id='ambiguous'"
+            ).fetchone(), ("unreviewed", 1))
+
     def test_missing_candidate_site_confirms_the_recovery_site(self):
         from resolver.dependency_intelligence import dependency_candidate_decide, dependency_learn_from_history
         from resolver.adaptive_recovery import adaptive_memory_record, adaptive_recovery_migrate
