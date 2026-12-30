@@ -295,6 +295,10 @@ Recovery lifecycle latencies (hermetic success, FIX-23 pack): webhook→resolved
 | **R5-02** JWKS max stale | High | `resolver/cloudflare_access.py` `fetch_access_jwks` | Refresh exception served cached keys with **no max age** | **PASS (software)** | `bc1a511` | `tests.test_cloudflare_access_origin` + F-02 suite (30 OK); store `docs/pr19-aud-r5-02-jwks-stale.md` |
 | **R5-03** accept diagnostics | High | `scripts/aud_r4_08_prod_staging_accept.py` · staging workflow | FAIL exited before JSON; upload `if-no-files-found: ignore` hid evidence | **PASS (software)** | `746a2c1` | `tests.test_aud_r4_08_prod_staging` (9 OK incl. drift→FAIL evidence); store `docs/pr19-aud-r5-03-accept-diagnostics.md` |
 
+The test paths in this historical table record the names used at the time. Current
+coverage is in `tests/test_generated_runtime_namespace.py` for R5-01 and
+`tests/test_production_staging_acceptance.py` for R5-03.
+
 ### R5-01 detail (identity gate — correct FAIL)
 
 | Field | Value |

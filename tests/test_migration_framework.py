@@ -64,6 +64,7 @@ class MigrationFrameworkTests(unittest.TestCase):
             self.assertTrue(any("missing_entry_point" in e for e in errors))
 
     def test_execute_replays_interrupted_started_row(self):
+        from contextlib import closing
         import sqlite3
         import tempfile
         from pathlib import Path
@@ -74,7 +75,7 @@ class MigrationFrameworkTests(unittest.TestCase):
             migration = Migration(version=238, path=script, label=script.name)
             db = str(Path(tmp) / "ledger.db")
             sha = migration.content_sha256()
-            with sqlite3.connect(db) as conn, conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute(
                     "CREATE TABLE migration_ledger ("
                     "version INTEGER NOT NULL, script TEXT NOT NULL, "
@@ -132,18 +133,31 @@ class MigrationFrameworkTests(unittest.TestCase):
         self.assertIn("check_migrations", preflight)
         self.assertIn('"migrations": check_migrations()', preflight)
 
-    def test_release_checksums_bind_discovered_migration_digests(self):
+    def test_release_checksums_bind_the_release_and_current_migration_digests(self):
         import json
+
+        from scripts.release_artifacts import build_release_checksums
 
         checksums = json.loads(
             (ROOT / "deploy" / "release-checksums.json").read_text(encoding="utf-8")
         )
-        scripts = (checksums.get("migrations") or {}).get("scripts") or {}
-        self.assertTrue(scripts, "release-checksums.json must bind migration script digests")
-        discovered = {m.label: m.content_sha256() for m in discover_migrations(ROOT)}
-        for label, sha in discovered.items():
-            self.assertIn(label, scripts)
-            self.assertEqual(scripts[label]["sha256"], sha, label)
+        frozen_scripts = (checksums.get("migrations") or {}).get("scripts") or {}
+        self.assertTrue(frozen_scripts, "release-checksums.json must bind migration script digests")
+        self.assertEqual(checksums["migrations"]["count"], len(frozen_scripts))
+        self.assertRegex(checksums["commit"], r"^[0-9a-f]{40}$")
+        for label, metadata in frozen_scripts.items():
+            self.assertRegex(metadata["sha256"], r"^[0-9a-f]{64}$", label)
+            self.assertEqual(checksums["upgrades"]["upgrades/" + label]["sha256"], metadata["sha256"])
+
+        current = build_release_checksums(repo=ROOT, commit=checksums["commit"])
+        discovered = {
+            migration.label: {
+                "version": migration.version,
+                "sha256": migration.content_sha256(),
+            }
+            for migration in discover_migrations(ROOT)
+        }
+        self.assertEqual(current["migrations"]["scripts"], discovered)
 
 
 if __name__ == "__main__":

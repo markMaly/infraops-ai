@@ -1,8 +1,10 @@
 """V2.38 F1 Hybrid AI Engine — hermetic unit + integration coverage."""
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from resolver.hybrid_ai_engine import (
@@ -14,7 +16,9 @@ from resolver.hybrid_ai_engine import (
     hybrid_ai_engine_snapshot,
     provider_health_snapshot,
     record_token_usage,
+    reserve_cloud_budget,
     run_hybrid_ai,
+    settle_cloud_reservation,
     select_backends,
     validate_structured_response,
 )
@@ -109,6 +113,46 @@ class HybridAiEngineV238Tests(unittest.TestCase):
         self.assertGreaterEqual(budget.daily_spent, 0.0)
         self.assertFalse(budget.blocked)
 
+    def test_cloud_reservation_settlement_is_idempotent_and_conflict_safe(self):
+        reservation = reserve_cloud_budget(
+            self.db,
+            estimate_usd=0.01,
+            session="settlement-retry",
+            provider="openai",
+            daily_limit=1.0,
+            monthly_limit=10.0,
+        )
+        self.assertIsNotNone(reservation)
+        measured_cost = settle_cloud_reservation(
+            self.db,
+            reservation,
+            prompt_tokens=12,
+            completion_tokens=4,
+        )
+        self.assertEqual(
+            settle_cloud_reservation(
+                self.db,
+                reservation,
+                prompt_tokens=12,
+                completion_tokens=4,
+            ),
+            measured_cost,
+        )
+        with self.assertRaisesRegex(ValueError, "reservation_settlement_conflict"):
+            settle_cloud_reservation(
+                self.db,
+                reservation,
+                prompt_tokens=13,
+                completion_tokens=4,
+            )
+        with closing(sqlite3.connect(self.db)) as db:
+            row = db.execute(
+                "SELECT prompt_tokens, completion_tokens, estimated_usd, status "
+                "FROM hybrid_ai_token_usage WHERE id=?",
+                (reservation,),
+            ).fetchone()
+        self.assertEqual(row, (12, 4, measured_cost, "ok"))
+
     def test_budget_blocks_when_exceeded(self):
         record_token_usage(
             self.db,
@@ -129,6 +173,55 @@ class HybridAiEngineV238Tests(unittest.TestCase):
         )
         self.assertFalse(result.ok)
         self.assertEqual(result.reason, "budget_exceeded")
+
+    def test_invalid_budget_values_are_rejected_before_reservation(self):
+        invalid_amounts = (float("nan"), float("inf"), float("-inf"), -1.0, True)
+        for estimate in invalid_amounts:
+            with self.subTest(estimate=estimate), self.assertRaisesRegex(ValueError, "invalid_estimate_usd"):
+                reserve_cloud_budget(
+                    self.db,
+                    estimate_usd=estimate,
+                    session="test",
+                    provider="openai",
+                    daily_limit=1.0,
+                    monthly_limit=10.0,
+                )
+        for limit_name in ("daily_limit", "monthly_limit"):
+            with self.subTest(limit=limit_name), self.assertRaisesRegex(ValueError, f"invalid_{limit_name}"):
+                limits = {"daily_limit": 1.0, "monthly_limit": 10.0}
+                limits[limit_name] = float("nan")
+                reserve_cloud_budget(
+                    self.db,
+                    estimate_usd=0.01,
+                    session="test",
+                    provider="openai",
+                    **limits,
+                )
+        with self.assertRaisesRegex(ValueError, "invalid_timestamp"):
+            reserve_cloud_budget(
+                self.db,
+                estimate_usd=0.01,
+                session="test",
+                provider="openai",
+                daily_limit=1.0,
+                monthly_limit=10.0,
+                now=float("nan"),
+            )
+
+    def test_unreadable_cost_ledger_blocks_cloud_dispatch(self):
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("CREATE TABLE ai_cost (id TEXT PRIMARY KEY)")
+        calls = []
+        with self.assertRaises(sqlite3.OperationalError):
+            run_hybrid_ai(
+                prompt="Anything",
+                mode="cloud_only",
+                cloud_call=lambda prompt: calls.append(prompt),
+                cloud_configured=True,
+                local_configured=False,
+                database=self.db,
+            )
+        self.assertEqual(calls, [])
 
     def test_offline_and_null_local(self):
         selection = select_backends(mode="offline", local_configured=True, cloud_configured=True)

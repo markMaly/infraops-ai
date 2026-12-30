@@ -1,1 +1,1 @@
-"""Clean Architecture package."""
+"""Infrastructure adapters implementing application ports."""

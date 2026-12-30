@@ -1,0 +1,18 @@
+{
+  "independent_probes": {
+    "cpu_percent": 22.5,
+    "memory_percent": 41.0,
+    "disk_percent": 55.0,
+    "load": 0.4,
+    "systemd_ok": true,
+    "docker_ok": true,
+    "temperature_c": 48.0,
+    "containers": [
+      {"name": "infraops-ai", "state": "running"}
+    ]
+  },
+  "monitoring_stack": {
+    "grafana": "healthy",
+    "prometheus": "healthy"
+  }
+}

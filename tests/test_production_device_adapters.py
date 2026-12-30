@@ -222,6 +222,7 @@ class ProductionHostFlows(unittest.TestCase):
                 {"ActiveState":"failed","InvocationID":self.old},ssh,
             ))
         ssh.assert_called_once()
+        self.assertIn("infraops-device-write", ssh.call_args.args[1])
 
     def test_authority_evidence_never_fabricates_from_config_flags(self):
         """Phase XX: config booleans are not observation evidence."""

@@ -11,16 +11,35 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import tempfile
-from sqlite_backup import stage_recovery, verify_backup
-from sqlite_recovery_prepare import prepare_recovery
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from resolver.infrastructure.persistence.private_file_security import (
+    create_windows_private_file as _create_windows_private_file,
+    open_windows_private_file as _open_windows_private_file,
+    windows_private_acl as _windows_private_acl,
+)
+if __package__:
+    from .sqlite_backup import stage_recovery, verify_backup
+    from .sqlite_recovery_prepare import prepare_recovery
+else:
+    from sqlite_backup import stage_recovery, verify_backup
+    from sqlite_recovery_prepare import prepare_recovery
 
 def private(path,directory=False):
     path=Path(path)
     if not path.is_absolute() or path.resolve()!=path:
         raise ValueError("Canonical absolute path required")
     info=path.lstat()
-    if info.st_uid!=os.geteuid() or info.st_mode&0o077:
+    if os.name=="nt":
+        if getattr(info,"st_file_attributes",0)&getattr(stat,"FILE_ATTRIBUTE_REPARSE_POINT",0x400):
+            raise ValueError("Reparse-point paths are not private regular paths")
+        _windows_private_acl(path)
+    elif info.st_uid!=os.geteuid() or info.st_mode&0o077:
         raise ValueError("Private operator-owned path required")
     if directory:
         if not stat.S_ISDIR(info.st_mode):
@@ -33,16 +52,25 @@ def verify_file(path,expected):
     private(path)
     if not isinstance(expected,str) or not re.fullmatch(r"[a-f0-9]{64}",expected):
         raise ValueError("Invalid expected checksum")
-    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    if os.name=="nt":
+        fd=_open_windows_private_file(path)
+    else:
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
     with os.fdopen(fd,"rb") as stream:
         info=os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o077 or info.st_nlink!=1:
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1
+                or (os.name!="nt" and (info.st_uid!=os.geteuid() or info.st_mode&0o077))):
             raise ValueError("Untrusted backup file")
         checksum=hashlib.file_digest(stream,"sha256").hexdigest()
+        after_handle=os.fstat(stream.fileno())
     after=path.lstat()
     identity=lambda s:(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
-    if identity(info)!=identity(after) or checksum!=expected:
-        raise ValueError("Backup checksum or identity mismatch")
+    path_identity=lambda s:(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns)
+    if (identity(info)!=identity(after_handle)
+            or path_identity(info)!=path_identity(after)):
+        raise ValueError("Backup checksum validation failed: identity changed during verification")
+    if checksum!=expected:
+        raise ValueError("Backup checksum mismatch")
 
 def rehearsal(backup,destination,manifest_sha256,agent_database):
     backup=private(backup,True)
@@ -94,7 +122,11 @@ def rehearsal(backup,destination,manifest_sha256,agent_database):
         # Publish only a report, never a runnable database or service config.
         report={"schema":1,"manifest_sha256":manifest_sha256,"databases":rows,"ledger_checksums_verified":len(ledgers),"source_checksums_verified":len(sources),"automatic_replay":False,"requires_operator_review":True,"production_authorized":False}
         destination.mkdir(mode=0o700,exist_ok=False)
-        fd=os.open(destination/"report.json",os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+        private(destination,True)
+        if os.name=="nt":
+            fd=_create_windows_private_file(destination/"report.json")
+        else:
+            fd=os.open(destination/"report.json",os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
         with os.fdopen(fd,"w") as stream:
             json.dump(report,stream,indent=2)
             stream.flush()

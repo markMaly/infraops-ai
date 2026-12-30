@@ -29,7 +29,27 @@ class HttpSecurityHelpersTests(unittest.TestCase):
     def test_html_csp_allows_inline_spa_but_blocks_framing(self):
         headers = dict(sec.security_response_headers("text/html; charset=utf-8"))
         csp = headers["Content-Security-Policy"]
-        self.assertIn("script-src 'unsafe-inline'", csp)
+        self.assertIn("script-src 'none'", csp)
+        self.assertIn("style-src 'none'", csp)
+        self.assertNotIn("unsafe-inline", csp)
+        import base64
+        import hashlib
+        import re
+
+        html = (ROOT / "ui/index.html").read_text()
+        offline = (ROOT / "ui/offline.html").read_text()
+        with patch.object(sec, "HTML", html, create=True), patch.object(
+            sec, "JARVIS_OFFLINE", offline, create=True
+        ):
+            csp = dict(sec.security_response_headers("text/html"))["Content-Security-Policy"]
+        self.assertNotIn("unsafe-inline", csp)
+        for tag in ("script", "style"):
+            blocks = re.findall(f"<{tag}>(.*?)</{tag}>", html + offline, re.S)
+            self.assertTrue(blocks)
+            expected = {"'sha256-" + base64.b64encode(hashlib.sha256(
+                block.encode()).digest()).decode() + "'" for block in blocks}
+            directive = csp.split(tag + "-src ", 1)[1].split(";")[0]
+            self.assertEqual(set(directive.split()), expected)
         self.assertIn("frame-ancestors 'none'", csp)
 
     def test_api_rate_limit_and_ai_bucket(self):

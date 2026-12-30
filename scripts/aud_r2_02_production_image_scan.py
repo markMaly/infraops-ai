@@ -71,8 +71,8 @@ def _managed_dockerfile() -> str:
 def build_image(work: Path, tip_short: str, agent: bytes) -> tuple[str, str]:
     ctx = work / "context"
     ctx.mkdir(parents=True, exist_ok=True)
-    dockerfile = _managed_dockerfile()
-    (ctx / "Dockerfile").write_text(dockerfile, encoding="utf-8")
+    dockerfile = _managed_dockerfile().encode("utf-8")
+    (ctx / "Dockerfile").write_bytes(dockerfile)
     (ctx / "requirements.txt").write_bytes(
         (ROOT / "requirements-integrations.lock.txt").read_bytes()
     )

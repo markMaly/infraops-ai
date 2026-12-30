@@ -1,7 +1,7 @@
 """Phase XXI: verified automatic recovery with real authority (no allowed=True bypass).
 
 Quarantine without independent verify remains covered by
-``tests.test_phase20_continuous_worker_e2e``. This suite proves terminal
+``tests.test_continuous_worker_quarantine_e2e``. This suite proves terminal
 ``verified_automatic_repair`` with enrollment, real authorize_transport_write,
 reservation/claim/fence, Emergency Stop clear, deps, management path, and
 exactly one mutation — plus learning/Jira outbox evidence when tables exist.

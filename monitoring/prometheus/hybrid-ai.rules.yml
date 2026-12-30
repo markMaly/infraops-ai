@@ -19,3 +19,21 @@ groups:
         annotations:
           summary: "InfraOps AI backend {{ $labels.backend }} high latency"
           description: "Observed AI backend latency {{ $value }}ms exceeds 30s soft threshold (advisory SLA window is 1800s)."
+      - alert: InfraOpsAiModelProviderUnavailable
+        expr: infraops_ai_model_registry_provider_up == 0
+        for: 10m
+        labels:
+          severity: warning
+          component: hybrid-ai
+        annotations:
+          summary: "JI-12.1 model provider {{ $labels.provider }} unavailable"
+          description: "The registered provider is not active; model routing may use deterministic fallback."
+      - alert: InfraOpsAiNoValidatedModel
+        expr: sum(infraops_ai_model_registry_models{state=~"validated|active"}) < 1
+        for: 15m
+        labels:
+          severity: warning
+          component: hybrid-ai
+        annotations:
+          summary: "JI-12.1 has no eligible model"
+          description: "No validated or active model is available; do not infer production readiness from fallback behavior."

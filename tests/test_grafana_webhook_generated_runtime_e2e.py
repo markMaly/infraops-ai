@@ -219,8 +219,21 @@ if "infraops-device-write" in command:
     state["ActiveState"] = "active"
     state["SubState"] = "running"
     state["InvocationID"] = "inv-after"
-    state_path.write_text(json.dumps(state))
-    counter_path.write_text(str(int(counter_path.read_text() or "0") + 1))
+    # Atomic + fsync so the next systemctl show (independent verify) cannot
+    # race a partial/unflushed write and leave the claim stuck verifying.
+    tmp = state_path.with_suffix(state_path.suffix + ".tmp")
+    payload = json.dumps(state)
+    with tmp.open("w", encoding="utf-8") as fh:
+        fh.write(payload)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, state_path)
+    # Read counter before truncating for write (recurrence episodes).
+    next_count = str(int(counter_path.read_text(encoding="utf-8") or "0") + 1)
+    with counter_path.open("w", encoding="utf-8") as fh:
+        fh.write(next_count)
+        fh.flush()
+        os.fsync(fh.fileno())
     # Signal parent harness to restore IsolatedDnsResponder (real UDP service).
     if control:
         Path(control).write_text("restore", encoding="utf-8")
@@ -720,23 +733,30 @@ raise SystemExit(1)
         if dns_responder is None or not getattr(dns_responder, "port", None):
             return "unknown"
         name = domain if domain.endswith(".") else domain + "."
-        try:
-            req = dns_message.make_query(name, dns_rdatatype.A)
-            resp = dns_query.udp(
-                req, dns_responder.host, port=int(dns_responder.port), timeout=1.5
-            )
-        except Exception:
-            return "unreachable"
-        try:
-            answers = []
-            for rrset in resp.answer:
-                for rr in rrset:
-                    answers.append(rr.to_text())
-            if resp.rcode() == 0 and answers and all(a == expected for a in answers):
-                return "healthy"
-            return "unhealthy"
-        except Exception:
-            return "unknown"
+        last = "unreachable"
+        # Restore watcher is asynchronous; retry live probes instead of inventing healthy.
+        for _attempt in range(8):
+            try:
+                req = dns_message.make_query(name, dns_rdatatype.A)
+                resp = dns_query.udp(
+                    req, dns_responder.host, port=int(dns_responder.port), timeout=1.5
+                )
+            except Exception:
+                last = "unreachable"
+                time.sleep(0.1)
+                continue
+            try:
+                answers = []
+                for rrset in resp.answer:
+                    for rr in rrset:
+                        answers.append(rr.to_text())
+                if resp.rcode() == 0 and answers and all(a == expected for a in answers):
+                    return "healthy"
+                last = "unhealthy"
+            except Exception:
+                last = "unknown"
+            time.sleep(0.1)
+        return last
 
     def _wait_phase_beyond_diagnosing(self, db: str, ident: str, timeout: float = 60.0):
         deadline = time.time() + timeout
@@ -1100,8 +1120,18 @@ if "infraops-device-write" in command:
     state["ActiveState"] = "active"
     state["SubState"] = "running"
     state["InvocationID"] = "inv-after"
-    state_path.write_text(json.dumps(state))
-    counter_path.write_text(str(int(counter_path.read_text() or "0") + 1))
+    tmp = state_path.with_suffix(state_path.suffix + ".tmp")
+    payload = json.dumps(state)
+    with tmp.open("w", encoding="utf-8") as fh:
+        fh.write(payload)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, state_path)
+    next_count = str(int(counter_path.read_text(encoding="utf-8") or "0") + 1)
+    with counter_path.open("w", encoding="utf-8") as fh:
+        fh.write(next_count)
+        fh.flush()
+        os.fsync(fh.fileno())
     if control:
         Path(control).write_text("restore", encoding="utf-8")
     print("applied", end="")

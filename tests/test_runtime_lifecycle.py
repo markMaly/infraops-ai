@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import time
 import unittest
@@ -6,6 +7,8 @@ from unittest.mock import Mock
 import test_upgrade_v232 as legacy
 from resolver import recovery_orchestration as recovery
 from resolver import repair_planner as planner
+
+SECURE_INBOX_OPEN = hasattr(os, 'O_NOFOLLOW') and hasattr(os, 'O_NONBLOCK')
 
 class RuntimeLifecycleTests(unittest.TestCase):
     def setUp(self):
@@ -20,6 +23,7 @@ class RuntimeLifecycleTests(unittest.TestCase):
     def test_fresh_startup_creates_schema(self):
         self.assertEqual(self.f.rows("recovery_reservations"),[])
         self.assertEqual(self.f.rows("repair_plans"),[])
+    @unittest.skipUnless(SECURE_INBOX_OPEN, 'requires POSIX secure inbox open flags')
     def test_invalid_batch_rolls_back(self):
         good={"id":"a","fingerprint":"fp","received":time.time(),"status":"firing","labels":{}}
         path=self.f.inbox/"bad.json"
@@ -27,6 +31,7 @@ class RuntimeLifecycleTests(unittest.TestCase):
         self.env["resolver_ingest"]()
         self.assertTrue(path.with_suffix(".bad").exists())
         self.assertEqual(self.f.rows("resolver_cases"),[])
+    @unittest.skipUnless(SECURE_INBOX_OPEN, 'requires POSIX secure inbox open flags')
     def test_generation_supersession_quarantines_previous_claim(self):
         now=time.time()-10
         self.f.event(received=now)
@@ -162,6 +167,7 @@ class RuntimeLifecycleTests(unittest.TestCase):
         self.assertEqual([r[3] for r in self.f.rows("resolver_outcomes")],["escalated"])
         self.assertEqual(len([r for r in self.f.rows("resolver_journal") if r[3]=="startup_recovery"]),1)
 
+    @unittest.skipUnless(SECURE_INBOX_OPEN, 'requires POSIX secure inbox open flags')
     def test_oversized_inbox_and_quarantine_collision(self):
         path=self.f.inbox/"bad.json"
         previous=path.with_suffix(".bad")
@@ -173,6 +179,7 @@ class RuntimeLifecycleTests(unittest.TestCase):
         self.assertEqual(len(list(self.f.inbox.glob("*.bad"))),2)
         self.assertEqual(self.f.rows("resolver_cases"),[])
 
+    @unittest.skipUnless(SECURE_INBOX_OPEN, 'requires POSIX secure inbox open flags')
     def test_committed_webhook_survives_unlink_failure_without_replay(self):
         from unittest.mock import patch
         event={"id":"alert-1","fingerprint":"fp-1","received":time.time(),"status":"firing","labels":{}}
@@ -196,8 +203,8 @@ class RuntimeLifecycleTests(unittest.TestCase):
         self.assertEqual(self.f.rows("resolver_journal"),before)
         self.assertEqual(self.f.case()["last_received"],stamp+2)
 
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'requires POSIX FIFO support')
     def test_fifo_inbox_is_quarantined_without_blocking(self):
-        import os
         path=self.f.inbox/"fifo.json"
         os.mkfifo(path)
         self.env["resolver_ingest"]()
@@ -205,6 +212,17 @@ class RuntimeLifecycleTests(unittest.TestCase):
         self.assertTrue(path.with_suffix(".bad").exists())
         self.assertEqual(self.f.rows("resolver_cases"),[])
 
+    @unittest.skipIf(SECURE_INBOX_OPEN, 'exercises platforms without POSIX secure inbox flags')
+    def test_inbox_without_secure_open_flags_quarantines_valid_event(self):
+        path=self.f.inbox/"unsupported.json"
+        content=json.dumps([{"id":"a","fingerprint":"fp","received":time.time(),"status":"firing","labels":{}}]).encode()
+        path.write_bytes(content)
+        self.env["resolver_ingest"]()
+        self.assertFalse(path.exists())
+        self.assertEqual(path.with_suffix(".bad").read_bytes(),content)
+        self.assertEqual(self.f.rows("resolver_cases"),[])
+
+    @unittest.skipUnless(SECURE_INBOX_OPEN, 'requires POSIX secure inbox open flags')
     def test_negative_event_timestamp_is_rejected(self):
         path=self.f.inbox/"negative.json"
         path.write_text(json.dumps([{"id":"a","fingerprint":"fp","received":-1,"status":"firing","labels":{}}]))
@@ -216,12 +234,18 @@ class RuntimeLifecycleTests(unittest.TestCase):
         target=self.f.inbox/"external.txt"
         target.write_text("unchanged")
         path=self.f.inbox/"link.json"
-        path.symlink_to(target)
+        try:
+            path.symlink_to(target)
+        except OSError as exc:
+            if getattr(exc, 'winerror', None)==1314:
+                self.skipTest('Windows symlink creation requires a privilege or developer mode')
+            raise
         self.env["resolver_ingest"]()
         self.assertTrue(path.with_suffix(".bad").is_symlink())
         self.assertEqual(target.read_text(),"unchanged")
         self.assertEqual(self.f.rows("resolver_cases"),[])
 
+    @unittest.skipUnless(SECURE_INBOX_OPEN, 'requires POSIX secure inbox open flags')
     def test_orphan_alias_cannot_be_rebound(self):
         with sqlite3.connect(self.f.db) as db:
             db.execute("INSERT INTO incident_aliases VALUES (?,?)",("orphan","missing"))

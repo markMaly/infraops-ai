@@ -23,7 +23,7 @@
 | Deploy rollback fixtures | `test_m610_rollback_validation` | Isolated temp deploy | Required |
 | Phase XXI generated-runtime worker | `test_phase21_generated_runtime_worker_e2e` | Dual OS processes; inbox→verified resolve; 1 mutation | Required (mandatory CI job `v237-generated-runtime-recovery`) |
 | Phase XXI verified recovery | `test_phase21_verified_recovery_e2e` | Authority + enrollment → verified_automatic_repair | Required |
-| Phase XXI post-mutation finalize | `test_phase21_post_mutation_finalize` | verifying claim; fence release only on verified | Required |
+| Verified recovery finalization | `test_verified_recovery_finalization` | verifying claim; fence release only on verified | Required |
 | Phase XXI Mode 1 enrollment rollback | `test_phase21_mode1_runtime_rollback` | Enroll start+rollback; auto rollback; registries empty | Required |
 | Phase XXI Mode 2 / Mode 3 | `test_phase21_mode2_mode3` | No auto-rollback; observe blocks mutations | Required |
 | Phase XXVII finalize/topology/zero-touch | `test_phase27_audits` | Contract expected_state; enrollment revalidate; P0–P6; zero-touch rollback quarantine | Required |
@@ -32,17 +32,19 @@
 | Phase XXX real collectors / admission / handoff | `test_phase30_audits` | AUD-001..009 collectors; WAN inventory/lock; DNS lock-before-peer; engine handoff | Required |
 | Phase XXXI mandatory enrollment / Mode1 bind | `test_phase31_audits` | WAN enroll+family+mgmt; DNS authenticity; QNAP auth; admission→exec; Homebridge | Required |
 | Phase XXXII Technitium autonomous / lifecycle | `test_phase32_audits` | 21-step DNS recovery; mode rename; reservation lifecycle; deploy readiness | Required |
-| Phase XXV–XXVI regressions | `test_phase25_audits` / `test_phase26_audits` | Authority seeding deny; genuine verification | Required |
+| Recovery authority and verification | `test_isolated_recovery_authority` / `test_recovery_verification_preflight` | Authority seeding deny; genuine verification | Required |
+| Event bus durability | `test_event_bus_durability` / `test_event_bus_failure_recovery` | Outbox atomicity, consumer claims, fencing, crash recovery, DLQ; active Emergency Stop leaves deliveries unacknowledged and retryable | Required |
+| Event-driven recovery sandbox | `test_event_driven_recovery_sandbox` | >10K events, replay, projection rebuild, crash and concurrency | Required |
 
 Coverage gate in CI: statement `--fail-under=70` (do not lower). Enrollment+worker `--fail-under=95`. Readiness/contracts/root_cause/adapter_priority progress `--fail-under=70`. Target for RC: ≥85% statements / ≥95% safety-critical; thresholds must not be lowered. Last full-suite measure ~71% overall; safety-critical enrollment+worker ~96%; Phase XXI module cluster climbing via `test_phase21_coverage_gaps.py` — **≥85% overall not claimed**.
 
-Phase XXI hermetic suites: `test_phase21_*.py` (verified recovery, generated runtime, verify/finalize, Mode 1–3, multi-step enrollment, typed audit, crash/restart, Jira isolated lifecycle, Memory reuse, correlation, readiness metrics, process identity, negatives, adapter priority, coverage gaps).
+Phase XXI hermetic suites: `test_phase21_*.py` (verified recovery, generated runtime, Mode 1–3, multi-step enrollment, crash/restart, coverage gaps), plus `test_typed_mutation_verification.py`, `test_upstream_recovery_correlation.py`, `test_recovery_readiness_metrics.py`, `test_adapter_priority_inventory.py`, `test_deployed_process_identity.py`, `test_jira_isolated_http_lifecycle.py`, `test_verified_incident_memory_reuse.py`, `test_recovery_authorization_boundaries.py`, and `test_verified_recovery_finalization.py`.
 
 Phase XII: additional CI report gates enrollment + worker diagnostics at ≥95%, and readiness/contracts progress report at ≥70 (global unchanged).
 
-Phase XIV: `tests/test_phase14_recovery_functional.py` must fail against optional-marker / fail-open-verify / string-fence incomplete implementations.
+Phase XIV: `tests/test_software_recovery_functional.py` must fail against optional-marker / fail-open-verify / string-fence incomplete implementations.
 
-Phase XV: `tests/test_phase15_recovery_integrity.py` must fail against transport-as-independent-evidence, fabricated timestamps, false no-op verify, synthetic multi-step fences, revoked enrollment replay, and `applied=True`-only verified finals.
+Phase XV: `tests/test_software_recovery_integrity.py` must fail against transport-as-independent-evidence, fabricated timestamps, false no-op verify, synthetic multi-step fences, revoked enrollment replay, and `applied=True`-only verified finals.
 
 Phase XVIII: `tests/test_incident_closure_ack.py` must reject missing/inconsistent execution claims/journals and dict `expected_state`. `tests/test_nuc_discovery.py` covers schema 2 host inventory without secret leakage.
 

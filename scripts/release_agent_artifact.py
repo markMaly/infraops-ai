@@ -115,7 +115,7 @@ def generate_release_agent_v2381() -> dict:
             "kind": "generated_upgrade_chain",
             "route": (
                 "supported chain → 2.37 → upgrade-infraops-v238.py → 2.38 → "
-                "upgrade-infraops-v2381.py → 2.38.1"
+                "upgrade-infraops-v2381.py → 2.38.1 (includes Phase 10 premium UX routes)"
             ),
             "upgrade_script": "upgrades/upgrade-infraops-v2381.py",
             "upgrade_script_sha256": hashlib.sha256(upgrade_path.read_bytes()).hexdigest(),

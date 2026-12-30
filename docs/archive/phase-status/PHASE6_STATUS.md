@@ -6,6 +6,8 @@
 **Production automatic recovery:** NO-GO  
 **Production observe-only:** NO-GO until green CI + staging A–J external evidence on final SHA
 
+Historical test paths below reflect the audited baseline. The execution safety suite is now `tests/test_execution_admission_and_lab_safety.py`.
+
 ## PR6 audit findings
 
 | ID | Priority | Root cause | Status | Changed files | Regression tests | Remaining |

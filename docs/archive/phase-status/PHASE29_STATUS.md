@@ -21,6 +21,8 @@
 
 ## Local verification
 
+Historical command names below refer to the tested revision; the adapter priority suite is now `test_adapter_priority_inventory`.
+
 ```text
 INFRAOPS_DEPLOYMENT=test python3 -m unittest \
   tests.test_phase29_audits tests.test_phase28_audits tests.test_phase27_audits \

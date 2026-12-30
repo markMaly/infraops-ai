@@ -28,6 +28,31 @@ class RbacTests(unittest.TestCase):
         self.assertEqual(rbac.permission_for_http("POST", "/auth/password"), rbac.PERM_AUTH_PASSWORD_CHANGE)
         self.assertEqual(rbac.permission_for_http("POST", "/auth/recovery"), rbac.PERM_AUTH_PASSWORD_RECOVERY)
         self.assertEqual(rbac.permission_for_http("POST", "/operator-config"), rbac.PERM_SETTINGS_ADMIN)
+        # Viewer api.read must not cover operational Premium UX / WAN / recovery reads.
+        self.assertEqual(rbac.permission_for_http("GET", "/wan-health"), rbac.PERM_API_WRITE)
+        self.assertEqual(
+            rbac.permission_for_http("GET", "/recovery-readiness"), rbac.PERM_API_WRITE
+        )
+        self.assertEqual(
+            rbac.permission_for_http("GET", "/api/premium-ux/operations"),
+            rbac.PERM_SETTINGS_ADMIN,
+        )
+        self.assertEqual(
+            rbac.permission_for_http("GET", "/api/premium-ux/operations/digital_twin"),
+            rbac.PERM_SETTINGS_ADMIN,
+        )
+        self.assertEqual(
+            rbac.permission_for_http("GET", "/api/premium-ux/status"),
+            rbac.PERM_API_READ,
+        )
+        self.assertEqual(
+            rbac.permission_for_http("POST", "/api/premium-ux/go-nogo"),
+            rbac.PERM_SETTINGS_ADMIN,
+        )
+        self.assertFalse(
+            rbac.has_permission(rbac.ROLE_VIEWER, rbac.PERM_SETTINGS_ADMIN)
+        )
+        self.assertFalse(rbac.has_permission(rbac.ROLE_VIEWER, rbac.PERM_API_WRITE))
 
     def test_identity_allows(self):
         viewer = rbac.Identity(kind="browser", role=rbac.ROLE_VIEWER, username="v")

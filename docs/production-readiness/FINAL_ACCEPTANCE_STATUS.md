@@ -1,6 +1,8 @@
 # Final production acceptance
 
 > **SUPERSEDED (historical PR #3).** Not the PR #19 V2.38 Exact (`sha256:f98a2ed9…` @ bind `9551a72`). See store `docs/pr19-v238-final-acceptance.md`. Production **NO-GO**.
+>
+> The historical behavioral test below is now `tests/test_deploy_recovery_acceptance.py`.
 
 **Branch:** `fix/bug-201-202-forward-quarantine` (PR #3)  
 **Base tip:** `1b44e833ed13043d633beff5e98bb4eeb055d3e9`  

@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,10 +93,77 @@ class GrafanaReconcileBusyTimeoutTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "agent.sqlite")
-            with _grafana_sync_connect(path) as db:
+            with closing(_grafana_sync_connect(path)) as db:
                 row = db.execute("PRAGMA busy_timeout").fetchone()
             self.assertIsNotNone(row)
             self.assertGreaterEqual(int(row[0]), 30000)
+
+    def test_connections_close_for_package_and_generated_reconciliation(self):
+        import sqlite3
+        from unittest.mock import patch
+        from resolver import grafana_alert_reconciliation as module
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree = ast.parse(generate_release_agent_v238()['agent'])
+        namespace = dict(vars(module))
+        for name in ('record_sync_health', 'load_sync_health', 'local_firing_fingerprints', 'reconcile_grafana_alerts'):
+            node = [item for item in tree.body if isinstance(item, ast.FunctionDef) and item.name == name][-1]
+            exec(compile(ast.Module(body=[node], type_ignores=[]), '<generated-grafana>', 'exec'), namespace)
+        original_connect = sqlite3.connect
+        for name, functions in (('package', vars(module)), ('generated', namespace)):
+            with self.subTest(runtime=name), tempfile.TemporaryDirectory() as tmp:
+                connections = []
+                def tracked_connect(*args, **kwargs):
+                    db = original_connect(*args, **kwargs)
+                    connections.append(db)
+                    return db
+                with patch.object(module.sqlite3, 'connect', side_effect=tracked_connect):
+                    path = str(Path(tmp) / 'agent.sqlite')
+                    functions['record_sync_health'](path, status='ok', detail={}, now=1)
+                    self.assertEqual(functions['load_sync_health'](path)['status'], 'ok')
+                    self.assertEqual(functions['local_firing_fingerprints'](path), set())
+                    result = functions['reconcile_grafana_alerts'](database=path, fetch_runtime=lambda: {'alerts':[]}, now=2, write_batches=False)
+                    self.assertEqual(result['status'], 'synced')
+                self.assertTrue(connections)
+                for db in connections:
+                    with self.assertRaises(sqlite3.ProgrammingError):
+                        db.execute('SELECT 1')
+
+    def test_failed_busy_timeout_setup_closes_connection(self):
+        import sqlite3
+        from unittest.mock import Mock, patch
+        from resolver import grafana_alert_reconciliation as module
+
+        db = Mock()
+        db.execute.side_effect = sqlite3.OperationalError('busy timeout failed')
+        with patch.object(module.sqlite3, 'connect', return_value=db):
+            with self.assertRaisesRegex(sqlite3.OperationalError, 'busy timeout failed'):
+                module._grafana_sync_connect('unused')
+        db.close.assert_called_once_with()
+
+    def test_failed_health_write_rolls_back_and_closes_connections(self):
+        import sqlite3
+        from unittest.mock import patch
+        from resolver import grafana_alert_reconciliation as module
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / 'agent.sqlite')
+            module.record_sync_health(path, status='previous', detail={}, now=1)
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("CREATE TRIGGER reject_health BEFORE INSERT ON grafana_sync_health BEGIN SELECT RAISE(ABORT, 'rejected'); END")
+            original_connect = sqlite3.connect
+            connections = []
+            def tracked_connect(*args, **kwargs):
+                db = original_connect(*args, **kwargs)
+                connections.append(db)
+                return db
+            with patch.object(module.sqlite3, 'connect', side_effect=tracked_connect):
+                with self.assertRaisesRegex(sqlite3.IntegrityError, 'rejected'):
+                    module.record_sync_health(path, status='new', detail={}, now=2)
+            for db in connections:
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    db.execute('SELECT 1')
+            self.assertEqual(module.load_sync_health(path)['status'], 'previous')
 
 
 class FlattenLocalCallCopiesDocumentedTests(unittest.TestCase):

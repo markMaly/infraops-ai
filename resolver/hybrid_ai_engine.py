@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -424,6 +425,15 @@ def _hybrid_ai_connect(database: str) -> sqlite3.Connection:
     return db
 
 
+def _finite_nonnegative_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value)) and value >= 0
+    except OverflowError:
+        return False
+
+
 def reserve_cloud_budget(
     database: str,
     *,
@@ -438,9 +448,20 @@ def reserve_cloud_budget(
 
     Returns the reservation row id, or None when the budget is exhausted.
     """
-    if estimate_usd < 0:
+    if not _finite_nonnegative_number(estimate_usd):
         raise ValueError("invalid_estimate_usd")
-    now = time.time() if now is None else now
+    if not _finite_nonnegative_number(daily_limit):
+        raise ValueError("invalid_daily_limit")
+    if not _finite_nonnegative_number(monthly_limit):
+        raise ValueError("invalid_monthly_limit")
+    if now is None:
+        now = time.time()
+    elif not _finite_nonnegative_number(now):
+        raise ValueError("invalid_timestamp")
+    estimate_usd = float(estimate_usd)
+    daily_limit = float(daily_limit)
+    monthly_limit = float(monthly_limit)
+    now = float(now)
     day_start = now - (now % 86400)
     month_start = now - 30 * 86400
     db = _hybrid_ai_connect(database)
@@ -461,27 +482,24 @@ def reserve_cloud_budget(
             ).fetchone()[0]
             or 0.0
         )
-        try:
-            row = db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_cost'"
-            ).fetchone()
-            if row:
-                daily += float(
-                    db.execute(
-                        "SELECT COALESCE(SUM(usd),0) FROM ai_cost WHERE ts>=?",
-                        (day_start,),
-                    ).fetchone()[0]
-                    or 0.0
-                )
-                monthly += float(
-                    db.execute(
-                        "SELECT COALESCE(SUM(usd),0) FROM ai_cost WHERE ts>=?",
-                        (month_start,),
-                    ).fetchone()[0]
-                    or 0.0
-                )
-        except sqlite3.Error:
-            pass
+        row = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_cost'"
+        ).fetchone()
+        if row:
+            daily += float(
+                db.execute(
+                    "SELECT COALESCE(SUM(usd),0) FROM ai_cost WHERE ts>=?",
+                    (day_start,),
+                ).fetchone()[0]
+                or 0.0
+            )
+            monthly += float(
+                db.execute(
+                    "SELECT COALESCE(SUM(usd),0) FROM ai_cost WHERE ts>=?",
+                    (month_start,),
+                ).fetchone()[0]
+                or 0.0
+            )
         if daily + estimate_usd > daily_limit + 1e-12 or monthly + estimate_usd > monthly_limit + 1e-12:
             db.rollback()
             return None
@@ -511,8 +529,14 @@ def settle_cloud_reservation(
     billable: bool = True,
 ) -> float:
     """Convert a budget reservation into measured usage (or mark failed)."""
+    if type(prompt_tokens) is not int or not 0 <= prompt_tokens <= 2_000_000:
+        raise ValueError("invalid_prompt_tokens")
+    if type(completion_tokens) is not int or not 0 <= completion_tokens <= 2_000_000:
+        raise ValueError("invalid_completion_tokens")
     if status not in ("ok", "failed", "cancelled"):
         raise ValueError("invalid_usage_status")
+    if type(billable) is not bool:
+        raise ValueError("invalid_billable_flag")
     rate = _TOKEN_USD["cloud"] if billable else 0.0
     cost = round((prompt_tokens + completion_tokens) * rate, 8)
     db = _hybrid_ai_connect(database)
@@ -521,17 +545,32 @@ def settle_cloud_reservation(
         # Keep the reserved USD if settlement cost is lower — reservation already
         # gated the spend; never reduce ledger after concurrent callers checked it.
         row = db.execute(
-            "SELECT estimated_usd FROM hybrid_ai_token_usage WHERE id=?",
+            "SELECT estimated_usd, prompt_tokens, completion_tokens, status "
+            "FROM hybrid_ai_token_usage WHERE id=?",
             (reservation_id,),
         ).fetchone()
         if row is None:
             db.rollback()
             raise ValueError("unknown_reservation")
-        reserved = float(row[0] or 0.0)
-        final_cost = max(reserved, cost) if billable else 0.0
+        reserved, prior_prompt, prior_completion, prior_status = row
+        if str(prior_status) != "reserved":
+            if (
+                str(prior_status) == status
+                and int(prior_prompt) == prompt_tokens
+                and int(prior_completion) == completion_tokens
+            ):
+                db.commit()
+                return float(reserved or 0.0)
+            db.rollback()
+            raise ValueError("reservation_settlement_conflict")
+        reserved_cost = float(reserved or 0.0)
+        if not math.isfinite(reserved_cost) or reserved_cost < 0:
+            db.rollback()
+            raise ValueError("invalid_reservation_amount")
+        final_cost = max(reserved_cost, cost) if billable else 0.0
         db.execute(
             "UPDATE hybrid_ai_token_usage SET prompt_tokens=?, completion_tokens=?, "
-            "estimated_usd=?, estimated=?, status=? WHERE id=?",
+            "estimated_usd=?, estimated=?, status=? WHERE id=? AND status='reserved'",
             (prompt_tokens, completion_tokens, final_cost, 1, status, reservation_id),
         )
         db.commit()
@@ -1073,7 +1112,19 @@ def hybrid_ai_engine_snapshot(
     except ValueError as exc:
         selection_payload = {"error": str(exc)}
     budget = None
+    model_management = None
+    capability_routes = {}
     if database:
+        try:
+            from .model_registry import MODEL_CAPABILITIES, model_management_snapshot, select_model_for_capability
+            model_management = model_management_snapshot(database)
+            capability_routes = {
+                capability: select_model_for_capability(database, capability)
+                for capability in sorted(MODEL_CAPABILITIES)
+            }
+        except Exception:
+            model_management = {"feature": "JI-12.1", "fallback": "deterministic", "authority": "none"}
+            capability_routes = {}
         budget_obj = budget_dashboard(database)
         budget = {
             "daily_usd": budget_obj.daily_usd,
@@ -1091,6 +1142,8 @@ def hybrid_ai_engine_snapshot(
         "selection": selection_payload,
         "health": provider_health_snapshot(health_probes),
         "budget": budget,
+        "model_management": model_management,
+        "capability_routes": capability_routes,
         "config_errors": errors,
         "providers": sorted(ALL_PROVIDER_KINDS),
         "safety": {

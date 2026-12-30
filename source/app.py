@@ -504,7 +504,17 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 try: LOCAL_TZ=ZoneInfo('Europe/Bratislava')
 except ZoneInfoNotFoundError: LOCAL_TZ=datetime.timezone.utc
 BUDGET_DEFAULT={'monthly':10.0,'daily':1.0,'incident':0.25,'calls':500,'attempts':5,'interval':5,'steps':30,'reasoning_mode':1,'eur_per_usd':0.0,'prior_month_usd':0.0,'prior_today_usd':0.0}
-RATES={'gpt-4.1-mini':(.4,.1,1.6),'gpt-4.1-mini-2025-04-14':(.4,.1,1.6),'gpt-5.4-mini':(.75,.075,4.5)}
+TARIFF_SOURCE_URL='https://developers.openai.com/api/docs/pricing/'
+TARIFF_CATALOG={
+    ('openai','openai-standard-v1','gpt-4.1-mini'):(0.4,0.1,1.6,TARIFF_SOURCE_URL),
+    ('openai','openai-standard-v1','gpt-4.1-mini-2025-04-14'):(0.4,0.1,1.6,TARIFF_SOURCE_URL),
+    ('openai','openai-standard-v1','gpt-5.4-mini'):(0.75,0.075,4.5,TARIFF_SOURCE_URL),
+}
+ACTIVE_PROVIDER_TARIFFS={
+    ('openai','gpt-4.1-mini'):'openai-standard-v1',
+    ('openai','gpt-4.1-mini-2025-04-14'):'openai-standard-v1',
+    ('openai','gpt-5.4-mini'):'openai-standard-v1',
+}
 with sqlite3.connect(DB) as db:
     db.execute('create table if not exists ai_budget (id integer primary key check(id=1), settings text not null)')
     db.execute('create table if not exists ai_cost_meta (id integer primary key check(id=1), started real not null)')
@@ -549,49 +559,209 @@ def periods():
 def cost_sum(db,where='',args=()):
     return db.execute('select coalesce(sum(usd),0) from ai_cost '+where,args).fetchone()[0]
 
-def reserve_cost(payload,session,incident):
+def reserve_cost(payload,session,incident,*,provider='openai',operation_id=None):
+    from contextlib import closing
+    import re
+    if provider!='openai': raise RuntimeError('Provider has no verified local tariff; paid calls blocked')
+    if operation_id is not None and (not isinstance(operation_id,str) or not re.fullmatch(r'resolver:[a-f0-9]{64}',operation_id)): raise ValueError('invalid_cost_operation_id')
+    if operation_id is not None and (not isinstance(session,str) or not session or incident is not True): raise ValueError('invalid_cost_operation_context')
+    if not isinstance(payload,dict) or not isinstance(payload.get('model'),str): raise ValueError('invalid_cost_payload')
+    maximum=payload.get('max_output_tokens')
+    if type(maximum) is not int or maximum<=0: raise ValueError('invalid_cost_output_limit')
     model=payload['model']
-    if model not in RATES: raise RuntimeError('Model has no verified local tariff; paid calls blocked')
-    a,b,c=RATES[model]; raw=json.dumps(payload,ensure_ascii=True).encode()
+    version=ACTIVE_PROVIDER_TARIFFS.get((provider,model))
+    record=TARIFF_CATALOG.get((provider,version,model))
+    if record is None: raise RuntimeError('Model has no verified provider tariff; paid calls blocked')
+    if not isinstance(record,(tuple,list)) or len(record)!=4: raise ValueError('invalid_cost_tariff')
+    a,b,c,source=record
+    if any(type(rate) not in (int,float) or not math.isfinite(rate) or rate<0 for rate in (a,b,c)) or source!=TARIFF_SOURCE_URL: raise ValueError('invalid_cost_tariff')
+    raw=json.dumps(payload,ensure_ascii=True,allow_nan=False).encode()
+    tariff=json.dumps(['provider-tariff-v1',provider,version,model,a,b,c,source],allow_nan=False,separators=(',',':'))
     # Conservative local estimate, not a provider-guaranteed token upper bound.
-    estimate=((len(raw)+4096)*a+payload['max_output_tokens']*c)/1000000
-    now,day,month=periods(); ident=uuid.uuid4().hex; ts=time.time()
-    with sqlite3.connect(DB,timeout=20) as db:
+    try: estimate=((len(raw)+4096)*a+maximum*c)/1000000
+    except OverflowError: raise ValueError('invalid_cost_estimate') from None
+    if not math.isfinite(estimate) or estimate<=0: raise ValueError('invalid_cost_estimate')
+    ident=uuid.uuid4().hex
+    with closing(sqlite3.connect(DB,timeout=20)) as db,db:
         db.execute('begin immediate')
+        columns_present={row[1] for row in db.execute('pragma table_info(ai_cost)')}
+        if 'tariff_snapshot' not in columns_present:
+            db.execute('alter table ai_cost add column tariff_snapshot text')
+        if operation_id is not None:
+            if 'operation_id' not in columns_present:
+                db.execute('alter table ai_cost add column operation_id text')
+            if 'dispatch_state' not in columns_present:
+                db.execute('alter table ai_cost add column dispatch_state text')
+            db.execute('create unique index if not exists ai_cost_operation_id on ai_cost(operation_id)')
+            if db.execute('select 1 from ai_cost where operation_id=?',(operation_id,)).fetchone():
+                raise RuntimeError('AI operation already reserved; reconciliation required')
+            if db.execute('select 1 from ai_cost where session=? and operation_id is null limit 1',(session,)).fetchone():
+                raise RuntimeError('Legacy AI operation history is ambiguous; reconciliation required')
+        now,day,month=periods(); ts=time.time()
         settings=budget_settings(db)
         n=db.execute('select count(*) from usage where ts>?',(ts-86400,)).fetchone()[0]
         if n>=settings['calls']: raise RuntimeError('Daily API request budget reached')
         linked=incident or db.execute('select 1 from incidents where session=? limit 1',(session,)).fetchone() is not None
-        checks=[('daily','where ts>=?',(day,),settings['prior_today_usd']),('monthly','where ts>=?',(month,),settings['prior_month_usd'])]
+        exposure="where ts>=? or state='reserved'"
+        checks=[('daily',exposure,(day,),settings['prior_today_usd']),('monthly',exposure,(month,),settings['prior_month_usd'])]
         if linked: checks.append(('incident',"where session=? and kind='incident'",(session,),0))
         for k,w,args,baseline in checks:
             if cost_sum(db,w,args)+baseline+estimate>settings[k]+1e-12: raise RuntimeError('AI budget blocked: '+k)
-        db.execute('insert into ai_cost values (?,?,?,?,?,?,?,?,?,?)',(ident,ts,session,'incident' if linked else 'chat',model,0,0,0,estimate,'reserved'))
+        columns='id,ts,session,kind,model,input,cached,output,usd,state'
+        values=(ident,ts,session,'incident' if linked else 'chat',model,0,0,0,estimate,'reserved')
+        if operation_id is not None:
+            db.execute('insert into ai_cost ('+columns+',operation_id,dispatch_state,tariff_snapshot) values (?,?,?,?,?,?,?,?,?,?,?,?,?)',(*values,operation_id,'reserved',tariff))
+        else:
+            db.execute('insert into ai_cost ('+columns+',tariff_snapshot) values (?,?,?,?,?,?,?,?,?,?,?)',(*values,tariff))
         db.execute('insert into usage values (?)',(ts,))
     return ident
 
+def transition_cost_dispatch(ident,target):
+    from contextlib import closing
+    if target not in ('started','not_dispatched','completed_unknown'):
+        raise ValueError('invalid_cost_dispatch_transition')
+    with closing(sqlite3.connect(DB,timeout=20)) as db,db:
+        db.execute('begin immediate')
+        condition=''
+        if target=='started':
+            columns={column[1] for column in db.execute('pragma table_info(ai_cost)')}
+            if 'tariff_snapshot' not in columns: raise RuntimeError('AI dispatch tariff snapshot unavailable')
+            row=db.execute('select model,tariff_snapshot from ai_cost where id=? and state=\'reserved\'',(ident,)).fetchone()
+            if not row: raise RuntimeError('AI dispatch reservation is not available')
+            try:
+                snapshot=json.loads(row[1])
+                if (not isinstance(snapshot,list) or len(snapshot)!=8 or snapshot[:2]!=['provider-tariff-v1','openai']
+                        or snapshot[3]!=row[0] or not isinstance(snapshot[2],str)):
+                    raise ValueError('invalid tariff snapshot')
+                if (any(type(rate) not in (int,float) or not math.isfinite(rate) or rate<0 for rate in snapshot[4:7])
+                        or not isinstance(snapshot[7],str)):
+                    raise ValueError('invalid tariff snapshot')
+                record=TARIFF_CATALOG.get(('openai',snapshot[2],row[0]))
+                if (not isinstance(record,(tuple,list)) or len(record)!=4
+                        or any(type(rate) not in (int,float) or not math.isfinite(rate) or rate<0 for rate in record[:3])
+                        or record[3]!=TARIFF_SOURCE_URL or snapshot[4:]!=list(record)):
+                    raise ValueError('invalid tariff catalog record')
+            except (TypeError,ValueError,OverflowError):
+                raise RuntimeError('AI dispatch tariff snapshot unavailable') from None
+            condition=' and tariff_snapshot is not null'
+        previous='started' if target=='completed_unknown' else 'reserved'
+        changed=db.execute("update ai_cost set dispatch_state=? where id=? and operation_id is not null and state='reserved' and dispatch_state=?"+condition,(target,ident,previous)).rowcount
+        if changed!=1:
+            raise RuntimeError('AI dispatch reservation is not available')
+    return target
+
+def reconcile_undispatched_cost(ident,reason):
+    from contextlib import closing
+    import re
+    if not isinstance(ident,str) or not re.fullmatch(r'[a-f0-9]{32}',ident): raise ValueError('invalid_cost_reservation_id')
+    if not isinstance(reason,str) or not reason.strip() or len(reason)>500 or not reason.isprintable(): raise ValueError('invalid_reconciliation_reason')
+    with closing(sqlite3.connect(DB,timeout=20)) as db,db:
+        db.execute('begin immediate')
+        columns={row[1] for row in db.execute('pragma table_info(ai_cost)')}
+        if not {'operation_id','dispatch_state'} <= columns: raise ValueError('cost_dispatch_evidence_unavailable')
+        row=db.execute('select state,dispatch_state,operation_id,usd,model from ai_cost where id=?',(ident,)).fetchone()
+        if not row: raise ValueError('cost_reservation_not_found')
+        state,dispatch,operation_id,reserved_usd,model=row
+        db.execute('create table if not exists ai_cost_reconciliation_history (reservation text primary key, operation_id text not null, observed real not null, principal text not null, decision text not null, prior_dispatch_state text not null, reason text not null, reserved_usd real, model text)')
+        history_columns={item[1] for item in db.execute('pragma table_info(ai_cost_reconciliation_history)')}
+        if 'reserved_usd' not in history_columns: db.execute('alter table ai_cost_reconciliation_history add column reserved_usd real')
+        if 'model' not in history_columns: db.execute('alter table ai_cost_reconciliation_history add column model text')
+        if state=='released':
+            previous=db.execute('select reason,decision from ai_cost_reconciliation_history where reservation=?',(ident,)).fetchone()
+            if previous==(reason,'release_proven_not_dispatched'): return {'id':ident,'state':'released','replayed':True}
+            raise ValueError('cost_reconciliation_conflict')
+        if state!='reserved' or dispatch not in ('reserved','not_dispatched') or not operation_id:
+            raise ValueError('cost_non_dispatch_not_proven')
+        if type(reserved_usd) not in (int,float) or not math.isfinite(reserved_usd) or reserved_usd<0 or not isinstance(model,str) or not model:
+            raise ValueError('invalid_cost_reservation_evidence')
+        changed=db.execute("update ai_cost set state='released',dispatch_state='not_dispatched',usd=0 where id=? and state='reserved' and dispatch_state=? and operation_id=?",(ident,dispatch,operation_id)).rowcount
+        if changed!=1: raise RuntimeError('cost_reconciliation_race')
+        db.execute('insert into ai_cost_reconciliation_history (reservation,operation_id,observed,principal,decision,prior_dispatch_state,reason,reserved_usd,model) values (?,?,?,?,?,?,?,?,?)',(ident,operation_id,time.time(),'integration_admin','release_proven_not_dispatched',dispatch,reason,reserved_usd,model))
+    return {'id':ident,'state':'released','replayed':False}
+
+def cost_reconciliation_history():
+    from contextlib import closing
+    with closing(sqlite3.connect(DB,timeout=20)) as db,db:
+        db.execute('begin')
+        if not db.execute("select 1 from sqlite_master where type='table' and name='ai_cost_reconciliation_history'").fetchone():
+            return {'count':0,'truncated':False,'items':[]}
+        columns={row[1] for row in db.execute('pragma table_info(ai_cost_reconciliation_history)')}
+        amount='reserved_usd' if 'reserved_usd' in columns else 'NULL'
+        model='model' if 'model' in columns else 'NULL'
+        count=db.execute('select count(*) from ai_cost_reconciliation_history').fetchone()[0]
+        rows=db.execute('select reservation,operation_id,observed,principal,decision,prior_dispatch_state,reason,'+amount+','+model+' from ai_cost_reconciliation_history order by observed desc,reservation desc limit 50').fetchall()
+    keys=('reservation','operation_id','observed','principal','decision','prior_dispatch_state','reason','reserved_usd','model')
+    return {'count':count,'truncated':count>len(rows),'items':[dict(zip(keys,row)) for row in rows]}
+
 def settle_cost(ident,response):
-    with sqlite3.connect(DB) as db: model=db.execute('select model from ai_cost where id=?',(ident,)).fetchone()[0]
-    u=response.get('usage') or {}; a,b,c=RATES[model]
-    try:
-        i=u['input_tokens']; o=u['output_tokens']; k=(u.get('input_tokens_details') or {}).get('cached_tokens',0)
-        if any(type(x)!=int or x<0 for x in (i,o,k)) or k>i: raise ValueError()
-    except (ValueError,KeyError,TypeError): return # Keep reservation if usage unknown.
-    usd=((i-k)*a+k*b+o*c)/1000000
-    with sqlite3.connect(DB) as db: db.execute("update ai_cost set input=?,cached=?,output=?,usd=?,state='measured' where id=?",(i,k,o,usd,ident))
+    from contextlib import closing
+    import json, math
+    if not isinstance(response,dict): raise ValueError('invalid_cost_response')
+    if 'service_tier' in response and response['service_tier']!='default': raise ValueError('cost_service_tier_unverified')
+    with closing(sqlite3.connect(DB,timeout=20)) as db,db:
+        db.execute('begin immediate')
+        columns={column[1] for column in db.execute('pragma table_info(ai_cost)')}
+        operation='operation_id' if 'operation_id' in columns else 'NULL'
+        dispatch='dispatch_state' if 'dispatch_state' in columns else 'NULL'
+        tariff='tariff_snapshot' if 'tariff_snapshot' in columns else 'NULL'
+        row=db.execute('select model,input,cached,output,state,'+operation+','+dispatch+','+tariff+' from ai_cost where id=?',(ident,)).fetchone()
+        if not row: raise ValueError('cost_reservation_not_found')
+        model,previous_input,previous_cached,previous_output,state,operation_id,dispatch_state,tariff_snapshot=row
+        if state not in ('reserved','measured'): raise ValueError('invalid_cost_reservation_state')
+        if operation_id is not None and dispatch_state not in ('started','completed_unknown'): raise ValueError('cost_dispatch_not_started')
+        if 'usage' not in response:
+            if state=='measured': raise ValueError('cost_settlement_already_measured')
+            return 'reconciliation_required'
+        u=response['usage']
+        if not isinstance(u,dict): raise ValueError('invalid_cost_usage')
+        details=u.get('input_tokens_details',{})
+        if not isinstance(details,dict): raise ValueError('invalid_cost_usage')
+        i=u.get('input_tokens'); o=u.get('output_tokens'); k=details.get('cached_tokens',0)
+        if any(type(x)!=int or x<0 for x in (i,o,k)) or k>i: raise ValueError('invalid_cost_usage')
+        if state=='measured':
+            if (i,k,o)!=(previous_input,previous_cached,previous_output): raise ValueError('cost_settlement_conflict')
+            return 'measured'
+        if state!='reserved': raise ValueError('invalid_cost_reservation_state')
+        try:
+            snapshot=json.loads(tariff_snapshot)
+            if (not isinstance(snapshot,list) or len(snapshot)!=8 or snapshot[:2]!=['provider-tariff-v1','openai']
+                    or snapshot[3]!=model or not isinstance(snapshot[2],str)):
+                raise ValueError('invalid tariff snapshot')
+            if (any(type(rate) not in (int,float) or not math.isfinite(rate) or rate<0 for rate in snapshot[4:7])
+                    or not isinstance(snapshot[7],str)):
+                raise ValueError('invalid tariff snapshot')
+            record=TARIFF_CATALOG.get(('openai',snapshot[2],model))
+            if (not isinstance(record,(tuple,list)) or len(record)!=4
+                    or any(type(rate) not in (int,float) or not math.isfinite(rate) or rate<0 for rate in record[:3])
+                    or record[3]!=TARIFF_SOURCE_URL or snapshot[4:]!=list(record)):
+                raise ValueError('invalid tariff catalog record')
+            a,b,c,_source=record
+        except (ValueError,TypeError,OverflowError):
+            raise ValueError('cost_tariff_snapshot_unavailable') from None
+        usd=((i-k)*a+k*b+o*c)/1000000
+        if not math.isfinite(usd): raise ValueError('invalid_cost_amount')
+        db.execute("update ai_cost set input=?,cached=?,output=?,usd=?,state='measured' where id=? and state='reserved'",(i,k,o,usd,ident))
+        return 'measured'
 
 def cost_overview():
-    s=budget_settings(); now,day,month=periods(); tz=LOCAL_TZ
+    from contextlib import closing
+    now,day,month=periods(); tz=LOCAL_TZ
     days=calendar.monthrange(now.year,now.month)[1]
     month_elapsed=max(0,(now.timestamp()-month)/86400)
-    with sqlite3.connect(DB) as db:
-        ledger_month=cost_sum(db,'where ts>=?',(month,)); ledger_day=cost_sum(db,'where ts>=?',(day,)); measured=cost_sum(db,"where ts>=? and state='measured'",(month,)); total=cost_sum(db)
+    with closing(sqlite3.connect(DB)) as db,db:
+        db.execute('begin')
+        s=budget_settings(db)
+        ledger_month=cost_sum(db,"where ts>=? or state='reserved'",(month,)); ledger_day=cost_sum(db,"where ts>=? or state='reserved'",(day,)); measured=cost_sum(db,"where ts>=? and state='measured'",(month,)); total=cost_sum(db)
+        carried_month=cost_sum(db,"where ts<? and state='reserved'",(month,)); carried_day=cost_sum(db,"where ts<? and state='reserved'",(day,))
         started=db.execute('select started from ai_cost_meta where id=1').fetchone()[0]
         week=cost_sum(db,'where ts>=?',(now.timestamp()-7*86400,))
         tokens=db.execute('select coalesce(sum(input),0),coalesce(sum(cached),0),coalesce(sum(output),0),count(*) from ai_cost where ts>=?',(month,)).fetchone()
         groups=db.execute('select kind,sum(usd),count(*) from ai_cost where ts>=? group by kind',(month,)).fetchall()
         calls=db.execute('select count(*) from usage where ts>?',(time.time()-86400,)).fetchone()[0]
         recent=db.execute('select session,kind,sum(usd),count(*) from ai_cost where ts>=? group by session,kind order by sum(usd) desc limit 20',(month,)).fetchall()
+        unresolved_count=db.execute("select count(*) from ai_cost where state='reserved'").fetchone()[0]
+        dispatch_column='dispatch_state' if 'dispatch_state' in {row[1] for row in db.execute('pragma table_info(ai_cost)')} else 'NULL'
+        unresolved_rows=db.execute("select id,ts,model,kind,usd,"+dispatch_column+" from ai_cost where state='reserved' order by ts,id limit 50").fetchall()
         raw=db.execute('select ts,usd,state from ai_cost where ts>=? order by ts',(month,)).fetchall()
     m=ledger_month+s['prior_month_usd']; d=ledger_day+s['prior_today_usd']
     observed=max(1,(now.timestamp()-max(started,month))/86400)
@@ -599,7 +769,11 @@ def cost_overview():
     daily_rows={}
     for ts,usd,state in raw:
         key=datetime.datetime.fromtimestamp(ts,tz).strftime('%Y-%m-%d'); v=daily_rows.setdefault(key,[0.0,0.0]);v[0 if state=='measured' else 1]+=usd
-    return dict(settings=s,timezone=str(LOCAL_TZ),model=MODEL,tariff=RATES.get(MODEL),daily=d,weekly=week,monthly=m,measured=measured,reserved=max(0,ledger_month-measured),total=total,remaining=max(0,s['monthly']-m),forecast=m+rate*max(0,days-month_elapsed),calls=calls,tokens=tokens,groups=groups,recent=recent,days=daily_rows,started=started,history_note='Evidencia od V2.17; bez DPH a iných aplikácií. Rezervácie neznámej spotreby sa účtujú konzervatívne do limitu. Staršiu spotrebu zadaj ručne z OpenAI Usage.')
+    unresolved={'count':unresolved_count,'truncated':unresolved_count>len(unresolved_rows),'items':[dict(zip(('id','created','model','kind','usd','dispatch_state'),row)) for row in unresolved_rows]}
+    tariff_version=ACTIVE_PROVIDER_TARIFFS.get(('openai',MODEL))
+    tariff_record=TARIFF_CATALOG.get(('openai',tariff_version,MODEL))
+    tariff=tariff_record[:3] if tariff_record else None
+    return dict(settings=s,timezone=str(LOCAL_TZ),model=MODEL,tariff=tariff,daily=d,weekly=week,monthly=m,measured=measured,reserved=max(0,ledger_month-measured),carried_reservations={'daily':carried_day,'monthly':carried_month},unresolved_reservations=unresolved,total=total,remaining=max(0,s['monthly']-m),forecast=m+rate*max(0,days-month_elapsed),calls=calls,tokens=tokens,groups=groups,recent=recent,days=daily_rows,started=started,history_note='Evidencia od V2.17; bez DPH a iných aplikácií. Nevyriešené rezervácie sa započítavajú do limitu aj po zmene obdobia. Staršiu spotrebu zadaj ručne z OpenAI Usage.')
 
 def heal_record(ident,status,detail,attempts,delay):
     now=time.time(); detail=str(detail)[:500]
@@ -1466,7 +1640,7 @@ def api(items, incident=False, final_only=False, session="legacy", selected_mode
     if payload['model']=='gpt-5.4-mini':
         payload.update(reasoning={'effort':'low' if not final_only else 'medium'},include=['reasoning.encrypted_content'],max_output_tokens=6000)
     payload['service_tier']='default'
-    cost_id=reserve_cost(payload,session,incident)
+    cost_id=reserve_cost(payload,session,incident,provider='openai')
     req=urllib.request.Request('https://api.openai.com/v1/responses',data=json.dumps(payload).encode(),headers={'Authorization':'Bearer '+KEY,'Content-Type':'application/json'})
     try:
         with urllib.request.urlopen(req,timeout=90) as r: response=json.load(r)
@@ -1596,6 +1770,15 @@ class Handler(BaseHTTPRequestHandler):
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<=20000: raise ValueError('Invalid request length')
             body=json.loads(self.rfile.read(n))
+            if self.path=='/budget' and isinstance(body,dict) and body.get('action') in ('release_proven_not_dispatched','reconciliation_history'):
+                import hmac
+                admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')
+                if len(admin)<32 or not hmac.compare_digest(self.headers.get('Authorization','').encode(),('Bearer '+admin).encode()): return self.respond(403,'{}')
+                if body['action']=='reconciliation_history':
+                    if set(body)!={'action'}: raise ValueError('invalid_reconciliation_request')
+                    return self.respond(200,json.dumps(cost_reconciliation_history()))
+                if set(body)!={'action','id','reason'}: raise ValueError('invalid_reconciliation_request')
+                return self.respond(200,json.dumps(reconcile_undispatched_cost(body['id'],body['reason'])))
             if self.path=='/budget': return self.respond(200,json.dumps(save_budget(body)))
             if self.path=='/knowledge': return self.respond(200,json.dumps(km_ui_change(body)))
             if self.path=='/device-decision':

@@ -1,0 +1,7 @@
+{
+  "prometheus_up": true,
+  "grafana_up": true,
+  "loki_up": true,
+  "freshness_ok": true,
+  "collectors": ["node", "cadvisor"]
+}

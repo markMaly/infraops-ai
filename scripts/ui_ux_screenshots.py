@@ -145,7 +145,7 @@ FIXTURES = {
     },
     "/wan-health": {"probes": [{"name": "starlink", "ok": True}]},
     "/ai-quality": {"score": 0.9},
-    "/model-registry": {"models": []},
+    "/model-registry": {"feature": "JI-12.1", "models": [], "providers": [], "lifecycle": [], "authority": "none", "production_go": False},
     "/personal-automation": {"rules": []},
     "/platform-reliability": {"ok": True},
 }

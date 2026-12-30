@@ -22,6 +22,86 @@ class Phase39ReleaseArtifactsTests(unittest.TestCase):
         self.assertEqual(len(payload["package_sha256"]), 64)
         self.assertEqual(verify_against_disk(payload, repo=ROOT), [])
 
+    def test_alternate_repo_is_used_for_manifest_checksums_and_cli(self):
+        import contextlib
+        import io
+        import shutil
+        from scripts import release_artifacts
+        from upgrades.migration_framework import discover_migrations
+
+        original_manifest = (ROOT / 'deploy' / 'manifest.json').read_bytes()
+        original_checksums = (ROOT / 'deploy' / 'release-checksums.json').read_bytes()
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp)
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(release_artifacts.main(['--repo', str(repo), '--verify']), 1)
+            self.assertIn('release_checksums_missing', output.getvalue())
+            paths = list(release_artifacts.PACKAGE_PATHS) + [str(m.path.relative_to(ROOT)) for m in discover_migrations(ROOT)]
+            for path in paths:
+                target = repo / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / path, target)
+            manifest_path = repo / 'deploy' / 'manifest.json'
+            manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+            target = next(row for row in manifest['upgrades'] if row['version'] == '2.37')
+            target['version'] = 'fixture-version'
+            manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+            payload = release_artifacts.build_release_checksums(repo=repo, commit='a'*40)
+            self.assertEqual(payload['upgrades']['upgrades/upgrade-infraops-v237.py']['version'], 'fixture-version')
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(release_artifacts.main(['--repo', str(repo), '--commit', 'a'*40, '--write', '--update-manifest']), 0)
+                self.assertEqual(release_artifacts.main(['--repo', str(repo), '--verify']), 0)
+            written = json.loads((repo / 'deploy' / 'release-checksums.json').read_text(encoding='utf-8'))
+            self.assertEqual(written['commit'], 'a'*40)
+            self.assertEqual(json.loads(manifest_path.read_text(encoding='utf-8'))['artifact_checksums']['commit'], 'a'*40)
+            self.assertEqual(release_artifacts.verify_against_disk(written, repo=repo), [])
+        self.assertEqual((ROOT / 'deploy' / 'manifest.json').read_bytes(), original_manifest)
+        self.assertEqual((ROOT / 'deploy' / 'release-checksums.json').read_bytes(), original_checksums)
+
+    def test_checksum_verifier_rejects_missing_and_forged_inventory(self):
+        from copy import deepcopy
+        from scripts.release_artifacts import build_release_checksums, verify_against_disk
+
+        valid = build_release_checksums(repo=ROOT, commit="a" * 40)
+        cases = []
+        cases.append(({}, "invalid_release_checksums"))
+        for field in ("package_files", "upgrades"):
+            candidate = deepcopy(valid)
+            candidate[field] = {}
+            cases.append((candidate, "package_inventory_mismatch" if field == "package_files" else "upgrade_inventory_mismatch"))
+        candidate = deepcopy(valid)
+        del candidate["package_files"]["deploy/manifest.json"]
+        cases.append((candidate, "package_inventory_mismatch"))
+        candidate = deepcopy(valid)
+        candidate["upgrades"]["../outside"] = {"sha256":"a"*64,"bytes":0,"version":"1"}
+        cases.append((candidate, "upgrade_inventory_mismatch"))
+        candidate = deepcopy(valid)
+        candidate["package_sha256"] = "0" * 64
+        cases.append((candidate, "package_digest_mismatch"))
+        candidate = deepcopy(valid)
+        candidate["package_files"]["deploy/manifest.json"]["sha256"] = "invalid"
+        cases.append((candidate, "invalid_package_metadata:deploy/manifest.json"))
+        candidate = deepcopy(valid)
+        candidate["package_files"]["deploy/manifest.json"]["bytes"] += 1
+        cases.append((candidate, "package_digest_mismatch:deploy/manifest.json"))
+        candidate = deepcopy(valid)
+        candidate["upgrades"]["upgrades/upgrade-infraops-v238.py"]["version"] = "2.39"
+        cases.append((candidate, "upgrade_version_mismatch:upgrades/upgrade-infraops-v238.py"))
+        candidate = deepcopy(valid)
+        candidate["migrations"]["scripts"] = {}
+        cases.append((candidate, "migration_inventory_mismatch"))
+        candidate = deepcopy(valid)
+        candidate["migrations"]["scripts"]["upgrade-infraops-v238.py"]["sha256"] = "0" * 64
+        cases.append((candidate, "migration_digest_mismatch:upgrade-infraops-v238.py"))
+        candidate = deepcopy(valid)
+        candidate["commit"] = "not-a-commit"
+        cases.append((candidate, "invalid_release_commit"))
+        for candidate, error in cases:
+            with self.subTest(error=error):
+                self.assertIn(error, verify_against_disk(candidate, repo=ROOT))
+        with tempfile.TemporaryDirectory() as temp:
+            self.assertEqual(verify_against_disk(valid, repo=Path(temp)), ["invalid_deploy_manifest"])
+
     def test_deployed_checksums_and_manifest_share_content_tip(self):
         """Shared runtime integrity: incomplete binds (checksums without manifest) fail CI.
 

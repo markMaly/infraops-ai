@@ -107,7 +107,11 @@ class Build003ReleaseEvidenceTests(unittest.TestCase):
         )
         self.assertEqual(bind.get("build_003"), "NOT IMPLEMENTED")
         self.assertEqual(bind.get("tip_sha"), None)
-        self.assertTrue((bind.get("external_evidence") or {}).get("forbid_tip_sha_chore_commits"))
+        ext = bind.get("external_evidence") or {}
+        self.assertTrue(ext.get("forbid_tip_sha_chore_commits"))
+        self.assertTrue(ext.get("unkeyed_sha256_insufficient"))
+        self.assertEqual(ext.get("trusted_schema"), "trusted_release_provenance_v1")
+        self.assertIn("trusted-release-provenance", ext.get("artifact_names") or [])
 
 
 if __name__ == "__main__":

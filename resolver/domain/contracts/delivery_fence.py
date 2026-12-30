@@ -3,7 +3,7 @@
 Handlers receive an ``ExecutionContext`` (aliased as ``DeliveryContext``) on
 ``event["__delivery__"]`` / ``event["__execution__"]``. Cancellation is
 cooperative *and* transactional: business effects must go through
-``run_effect`` / ``ensure_active`` so a lost lease cannot commit stale work.
+``run_protected`` so a lost lease cannot commit stale work.
 
 Identity fields are set at construction and not reassigned. Cancel state lives
 on a shared ``CancelToken`` so the context remains safely shareable across the
@@ -74,10 +74,15 @@ class ExecutionContext:
     correlation_id: str | None = None
     causation_id: str | None = None
     policy_context: Mapping[str, Any] | None = None
+    policy_generation: int = 0
     deadline_box: DeadlineBox = field(default_factory=DeadlineBox)
     cancel_token: CancelToken = field(default_factory=CancelToken)
     # Injected by the bus — verifies durable claim ownership + live lease.
     _claim_alive: Callable[[], bool] | None = field(default=None, repr=False)
+    # Injected by the bus — verifies current execution policy and stop generation.
+    _policy_alive: Callable[[], bool] | None = field(default=None, repr=False)
+    # Injected by the bus — verifies durable outbox lease (dispatch path).
+    _outbox_alive: Callable[[], bool] | None = field(default=None, repr=False)
     # Injected by the bus — fenced Unit of Work (EDA-010/021).
     _run_protected: Callable[[UowEffect], Any] | None = field(default=None, repr=False)
     group: str = "default"
@@ -105,7 +110,27 @@ class ExecutionContext:
         self.deadline_box.extend(until)
 
     def cancelled(self) -> bool:
-        return self.cancel_token.is_set()
+        """True when the renew loop cancelled or the durable lease is gone.
+
+        Handlers observe cooperative cancel through this probe. Relying only on
+        the renew-thread token misses expiry when the outbox/consumer lease is
+        already dead in SQLite (EDA-010/011).
+        """
+        if self.cancel_token.is_set():
+            return True
+        if self._policy_alive is not None and not self._policy_alive():
+            self.signal_cancel("policy_changed_or_stop_active")
+            return True
+        # Probe durable expiry only. A completed UoW claim is not a cancel
+        # (EDA-010 post-handler check). ``_claim_alive`` / ``_outbox_alive``
+        # here mean "lease expired or fence lost while still delivering".
+        if self._claim_alive is not None and not self._claim_alive():
+            self.signal_cancel("claim_not_alive")
+            return True
+        if self._outbox_alive is not None and not self._outbox_alive():
+            self.signal_cancel("outbox_lease_expired")
+            return True
+        return False
 
     def signal_cancel(self, reason: str = "lease_renewal_failed") -> None:
         self.cancel_token.set(reason)
@@ -122,28 +147,13 @@ class ExecutionContext:
         truth for lease ownership. A stale static deadline must not cancel a
         handler whose claim lease was renewed.
         """
-        if self.cancel_token.is_set():
+        if self.cancelled():
             raise LeaseCancelledError(self.cancel_reason())
-        if self._claim_alive is not None and not self._claim_alive():
-            self.signal_cancel("claim_not_alive")
-            raise LeaseCancelledError("claim_not_alive")
         # Soft deadline: only after claim probe — if claim is alive but wall
         # deadline drifted, extend rather than false-cancel mid-renew.
         if self.deadline and time.time() > float(self.deadline):
             # Renew thread may be mid-flight; claim_alive already passed.
             self.extend_deadline(time.time() + 0.05)
-
-    def run_effect(self, fn: Callable[[], T]) -> T:
-        """Legacy ensure→effect→ensure — NOT transactional.
-
-        Protected local DB effects MUST use ``run_protected`` (EDA-010). This
-        path remains only for non-durable side effects; discarding a handler
-        return is not a rollback of work already committed inside ``fn``.
-        """
-        self.ensure_active()
-        result = fn()
-        self.ensure_active()
-        return result
 
     def run_protected(self, effect: UowEffect) -> Any:
         """Fenced Unit of Work: ownership + business + receipt in one txn.
@@ -170,6 +180,7 @@ class ExecutionContext:
             "idempotency_key": self.idempotency_key,
             "correlation_id": self.correlation_id,
             "causation_id": self.causation_id,
+            "policy_generation": int(self.policy_generation),
             "deadline": self.deadline,
             "cancelled": self.cancelled(),
             "policy_context_source": (
@@ -197,9 +208,12 @@ def make_execution_context(
     correlation_id: str | None = None,
     causation_id: str | None = None,
     policy_context: Mapping[str, Any] | None = None,
+    policy_generation: int = 0,
     deadline: float | None = None,
     lease_seconds: float = 30.0,
     claim_alive: Callable[[], bool] | None = None,
+    policy_alive: Callable[[], bool] | None = None,
+    outbox_alive: Callable[[], bool] | None = None,
     cancel_token: CancelToken | None = None,
     run_protected: Callable[[UowEffect], Any] | None = None,
     group: str = "default",
@@ -222,9 +236,12 @@ def make_execution_context(
         correlation_id=correlation_id,
         causation_id=causation_id,
         policy_context=dict(policy_context) if isinstance(policy_context, Mapping) else None,
+        policy_generation=int(policy_generation),
         deadline_box=DeadlineBox(at=initial_deadline),
         cancel_token=cancel_token or CancelToken(),
         _claim_alive=claim_alive,
+        _policy_alive=policy_alive,
+        _outbox_alive=outbox_alive,
         _run_protected=run_protected,
         group=str(group or "default"),
         sequence=int(sequence or 0),

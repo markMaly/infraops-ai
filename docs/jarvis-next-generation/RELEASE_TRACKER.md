@@ -35,7 +35,7 @@ This is the **single in-repository release tracker** consolidating FR-01…FR-15
 | NUC / physical ready? | **No** — unless user explicitly asks |
 | Local regression (BUG-FR-001…027 + 028…) | suites present; FR-011 restored with PIC UX-FIX-11…19 |
 | Verified green tip (historical) | `689edc4` — **not** current HEAD |
-| Playwright in required CI | **Yes** — `ui-playwright-e2e` mandatory; PIC contracts `tests/test_pic_ux_fix_11_20_contracts.py` |
+| Playwright in required CI | **Yes** — `ui-playwright-e2e` mandatory; PIC contracts `tests/test_pic_shell_contracts.py` |
 | Content tip recorded in release-checksums | Must equal shared content pin (AUD-RC-19 rebinds on drift) |
 | Finite software residuals left? | **RC program open** — RC-05 operator visual; webhook verified-recovery; RC-08/09 soak/NUC |
 

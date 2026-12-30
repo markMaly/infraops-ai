@@ -29,10 +29,17 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+if __package__:
+    from .release_agent_artifact import generate_release_agent_v2381 as _generate_candidate_for_bind
+else:
+    from release_agent_artifact import generate_release_agent_v2381 as _generate_candidate_for_bind
+
 ROOT = Path(__file__).resolve().parents[1]
 DOCKER = "/usr/bin/docker"
 BIND_PATH = ROOT / "docs" / "aud-r2-02-production-image-digest.json"
 V2381_BIND_PATH = ROOT / "docs" / "v2381" / "aud-r4-08-v2381-candidate-bind.json"
+# Optional tip-local override (feature PRs). Authoritative release bind stays V2381_BIND_PATH.
+V2381_BIND_ENV = "INFRAOPS_V2381_CANDIDATE_BIND_PATH"
 EXACT_EVIDENCE_DIR = ROOT / "docs" / "evidence" / "exact-f98a2ed9"
 # Exact promote fallback (AUD-R3-04 / AUD-R4-02; software pin 377bf65 gallery honesty + UI flatten).
 # Authoritative source is BIND_PATH when present; this constant must match that bind.
@@ -131,9 +138,15 @@ def _redact_log(raw: object, *, limit: int = 8000) -> str:
 
 def _git_checkout_sha() -> str:
     try:
-        return _run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], check=False).stdout.strip()
-    except Exception as exc:  # noqa: BLE001 — diagnostics must not raise
+        result = _run(["git", "-C", str(ROOT), "rev-parse", "--verify", "HEAD^{commit}"], check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
         return f"unavailable:{type(exc).__name__}"
+    if result.returncode != 0:
+        return f"unavailable:git_exit_{result.returncode}"
+    sha = result.stdout.strip()
+    if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", sha):
+        return "unavailable:invalid_git_object_id"
+    return sha
 
 
 def ci_stage_bucket(stage: str | None) -> str:
@@ -526,15 +539,242 @@ def _load_bind() -> dict:
     return json.loads(BIND_PATH.read_text(encoding="utf-8"))
 
 
-def _load_v2381_bind() -> dict:
-    if not V2381_BIND_PATH.is_file():
-        raise SystemExit(f"missing_v2381_candidate_bind:{V2381_BIND_PATH}")
-    data = json.loads(V2381_BIND_PATH.read_text(encoding="utf-8"))
+def _release_identity_error(inputs: dict, release: dict) -> str | None:
+    fields = ("app_py_sha256", "executor_sha256", "release_content_sha256")
+    for field in fields:
+        value = inputs.get(field)
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+            return f"invalid_bind_digest:{field}"
+    agent = release.get("agent")
+    executor = release.get("executor")
+    if not isinstance(agent, bytes) or not isinstance(executor, bytes) or not agent or not executor:
+        return "generated_artifact_bytes_missing"
+    computed = {
+        "agent_sha256": hashlib.sha256(agent).hexdigest(),
+        "executor_sha256": hashlib.sha256(executor).hexdigest(),
+        "release_content_sha256": hashlib.sha256(agent + b"\0" + executor).hexdigest(),
+    }
+    for field, digest in computed.items():
+        if release.get(field) != digest:
+            return f"generated_artifact_digest_mismatch:{field}"
+    if computed["agent_sha256"] != inputs["app_py_sha256"]:
+        return "agent_sha_drift"
+    if computed["executor_sha256"] != inputs["executor_sha256"]:
+        return "executor_sha_drift"
+    if computed["release_content_sha256"] != inputs["release_content_sha256"]:
+        return "release_content_sha_drift"
+    return None
+
+
+def _git_worktree_clean() -> bool:
+    try:
+        result = _run(
+            ["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no"],
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0 and not result.stdout.strip()
+
+
+def _git_checkout_tree_sha() -> str:
+    try:
+        result = _run(
+            ["git", "-C", str(ROOT), "rev-parse", "--verify", "HEAD^{tree}"],
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"unavailable:{type(exc).__name__}"
+    if result.returncode != 0:
+        return f"unavailable:git_exit_{result.returncode}"
+    tree = result.stdout.strip()
+    if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", tree):
+        return "unavailable:invalid_git_tree_id"
+    return tree
+
+
+def _candidate_build_inputs(release: dict) -> dict[str, str]:
+    """Fingerprint the exact source and inputs used by isolated candidate builds."""
+    root_string = str(ROOT)
+    if root_string not in sys.path:
+        sys.path.insert(0, root_string)
+    from scripts.runtime_dependencies import MANAGED_DOCKERFILE
+
+    checkout_sha = _git_checkout_sha()
+    source_tree_sha = _git_checkout_tree_sha()
+    if checkout_sha.startswith("unavailable:") or source_tree_sha.startswith("unavailable:"):
+        raise SystemExit("candidate_source_identity_unavailable")
+    provenance = release.get("provenance") or {}
+    upgrade_name = str(provenance.get("upgrade_script") or "")
+    if upgrade_name not in ("upgrades/upgrade-infraops-v238.py", "upgrades/upgrade-infraops-v2381.py"):
+        raise SystemExit("candidate_upgrade_script_identity_unavailable")
+    upgrade_path = ROOT / upgrade_name
+    v238_path = ROOT / "upgrades" / "upgrade-infraops-v238.py"
+    requirements = ROOT / "requirements-integrations.lock.txt"
+    builder = ROOT / "scripts" / "aud_r2_02_production_image_scan.py"
+    generator = ROOT / "scripts" / "release_agent_artifact.py"
+    dockerfile = MANAGED_DOCKERFILE.encode("utf-8")
+    requirements_bytes = requirements.read_bytes()
+    agent = release.get("agent")
+    executor = release.get("executor")
+    if not isinstance(agent, bytes) or not isinstance(executor, bytes):
+        raise SystemExit("candidate_generated_artifact_bytes_unavailable")
+    context = b"".join(
+        name.encode("ascii") + bytes([0]) + content + bytes([0])
+        for name, content in sorted(
+            (("Dockerfile", dockerfile), ("requirements.txt", requirements_bytes), ("app.py", agent))
+        )
+    )
+    return {
+        "source_sha": checkout_sha,
+        "source_tree_sha256": source_tree_sha,
+        "app_py_sha256": hashlib.sha256(agent).hexdigest(),
+        "executor_sha256": hashlib.sha256(executor).hexdigest(),
+        "release_content_sha256": hashlib.sha256(agent + bytes([0]) + executor).hexdigest(),
+        "dockerfile_sha256": hashlib.sha256(dockerfile).hexdigest(),
+        "requirements_sha256": hashlib.sha256(requirements_bytes).hexdigest(),
+        "upgrade_script_sha256": hashlib.sha256(upgrade_path.read_bytes()).hexdigest(),
+        "v238_upgrade_script_sha256": hashlib.sha256(v238_path.read_bytes()).hexdigest(),
+        "release_generator_sha256": hashlib.sha256(generator.read_bytes()).hexdigest(),
+        "image_builder_sha256": hashlib.sha256(builder.read_bytes()).hexdigest(),
+        "docker_build_context_sha256": hashlib.sha256(context).hexdigest(),
+    }
+
+
+def _candidate_build_input_error(inputs: dict, current: dict[str, str]) -> str | None:
+    for field, expected in current.items():
+        if inputs.get(field) != expected:
+            return f"candidate_build_input_drift:{field}"
+    return None
+
+
+def _discover_tip_local_v2381_bind(
+    *, match_generated: bool = True, allow_stale_template: bool = False
+) -> Path | None:
+    """Pick a matching tip-local bind, or the designated template for regeneration."""
+    candidates: list[tuple[Path, dict]] = []
+    for path in sorted(ROOT.glob("docs/v2381/*-tip-local/aud-r4-08-v2381-candidate-bind.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise SystemExit(f"invalid_tip_local_bind:{path}:{type(exc).__name__}") from exc
+        if not isinstance(data, dict):
+            raise SystemExit(f"invalid_tip_local_bind:{path}:expected_object")
+        if data.get("tip_local_only") is True:
+            candidates.append((path, data))
+    if not candidates:
+        return None
+    if not match_generated:
+        return candidates[0][0]
+    generated = _generate_candidate_for_bind()
+    want = str(generated.get("agent_sha256") or "")
+    if not re.fullmatch(r"[0-9a-f]{64}", want):
+        raise SystemExit("generated_tip_local_agent_sha256_unavailable")
+    for path, data in candidates:
+        app = str((data.get("build_inputs") or {}).get("app_py_sha256") or "")
+        if app == want:
+            return path
+    if allow_stale_template:
+        template = ROOT / "docs" / "v2381" / "current-candidate-tip-local" / "aud-r4-08-v2381-candidate-bind.json"
+        if any(path.resolve() == template.resolve() for path, _data in candidates):
+            return template
+    raise SystemExit(f"no_tip_local_bind_matches_generated_agent_sha256:{want}")
+
+
+def _resolve_v2381_bind_path(*, match_generated: bool = True) -> Path:
+    """Prefer tip-local override path when set; otherwise authoritative release bind.
+
+    Feature PRs must not rewrite main release-bind digests that BUILD-003 PARTIAL
+    still cites. Override via INFRAOPS_V2381_CANDIDATE_BIND_PATH or a tip-local file.
+    """
+    override = (os.environ.get(V2381_BIND_ENV) or "").strip()
+    if override:
+        path = Path(override)
+        if not path.is_absolute():
+            path = ROOT / path
+        return path
+    tip_local = _discover_tip_local_v2381_bind(
+        match_generated=match_generated, allow_stale_template=match_generated
+    )
+    if tip_local is not None:
+        return tip_local
+    return V2381_BIND_PATH
+
+
+def _load_v2381_bind(*, match_generated: bool = True) -> dict:
+    override = bool((os.environ.get(V2381_BIND_ENV) or "").strip())
+    path = _resolve_v2381_bind_path(match_generated=match_generated)
+    if not path.is_file():
+        raise SystemExit(f"missing_v2381_candidate_bind:{path}")
+    raw_bind = path.read_bytes()
+    data = json.loads(raw_bind.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise SystemExit("v2381_bind_expected_object")
+    original_inputs = dict(data.get("build_inputs") or {})
     if data.get("overwrites_f98a2ed9") is True:
         raise SystemExit("v2381_bind_claims_exact_overwrite")
     frozen = str(data.get("exact_image_frozen") or "")
     if frozen != EXPECTED_IMAGE_ID:
         raise SystemExit(f"v2381_bind_exact_frozen_mismatch:{frozen}")
+    # Tip-local binds must declare themselves and never claim to be BUILD-003 authority.
+    if path.resolve() != V2381_BIND_PATH.resolve():
+        if data.get("tip_local_only") is not True:
+            raise SystemExit("v2381_override_bind_missing_tip_local_only")
+        if not str(data.get("authoritative_release_bind") or "").strip():
+            raise SystemExit("v2381_override_bind_missing_authoritative_release_bind")
+        if match_generated:
+            generated = _generate_candidate_for_bind()
+            expected = str(generated.get("agent_sha256") or "")
+            actual = str((data.get("build_inputs") or {}).get("app_py_sha256") or "")
+            if not re.fullmatch(r"[0-9a-f]{64}", expected):
+                raise SystemExit("generated_tip_local_agent_sha256_unavailable")
+            if override and actual != expected:
+                raise SystemExit(f"tip_local_bind_agent_sha256_mismatch:generated={expected} bind={actual}")
+            if not override:
+                digest_fields = {
+                    "app_py_sha256": ("agent", "agent_sha256"),
+                    "executor_sha256": ("executor", "executor_sha256"),
+                    "release_content_sha256": (None, "release_content_sha256"),
+                }
+                inputs = data.get("build_inputs")
+                if not isinstance(inputs, dict):
+                    raise SystemExit("tip_local_bind_build_inputs_unavailable")
+                for field, (content_key, digest_key) in digest_fields.items():
+                    digest = str(generated.get(digest_key) or "")
+                    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+                        raise SystemExit(f"generated_tip_local_{digest_key}_unavailable")
+                    if content_key is not None:
+                        content = generated.get(content_key)
+                        if not isinstance(content, bytes) or hashlib.sha256(content).hexdigest() != digest:
+                            raise SystemExit(f"generated_tip_local_{digest_key}_mismatch")
+                    inputs[field] = digest
+                agent = generated["agent"]
+                executor = generated["executor"]
+                current_inputs = _candidate_build_inputs(generated)
+                inputs.update(current_inputs)
+                if hashlib.sha256(agent + b"\0" + executor).hexdigest() != inputs["release_content_sha256"]:
+                    raise SystemExit("generated_tip_local_release_content_sha256_mismatch")
+    data = dict(data)
+    binding_mode = (
+        "authoritative_immutable"
+        if path.resolve() == V2381_BIND_PATH.resolve()
+        else "explicit_immutable_candidate"
+        if override
+        else "dynamic_isolated_candidate"
+    )
+    data["_binding"] = {
+        "mode": binding_mode,
+        "candidate_acceptance_only": binding_mode != "authoritative_immutable",
+        "trusted_release_authority": False,
+        "template_sha256": hashlib.sha256(raw_bind).hexdigest(),
+        "template_build_inputs": original_inputs,
+        "effective_build_inputs": dict(data.get("build_inputs") or {}),
+        "effective_build_inputs_sha256": hashlib.sha256(
+            json.dumps(data.get("build_inputs") or {}, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest(),
+        "dynamically_generated": binding_mode == "dynamic_isolated_candidate",
+    }
+    data["_bind_path"] = str(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path)
     return data
 
 
@@ -1178,13 +1418,28 @@ def run_exact_freeze_validation(*, evidence_dir: Path) -> dict:
         if identity.get("bind_json_rewritten") is True:
             return _fail("verify_exact_identity_pack", "identity_claims_bind_rewrite")
         manifest = EXACT_EVIDENCE_DIR / "oci-manifest.json"
-        if manifest.is_file():
-            man_sha = "sha256:" + hashlib.sha256(manifest.read_bytes()).hexdigest()
-            if man_sha != EXPECTED_IMAGE_ID:
-                return _fail(
-                    "verify_exact_identity_pack",
-                    f"oci_manifest_sha_mismatch:{man_sha}",
-                )
+        if not manifest.is_file():
+            return _fail("verify_exact_identity_pack", "oci_manifest_missing")
+        manifest_bytes = manifest.read_bytes()
+        man_sha = "sha256:" + hashlib.sha256(manifest_bytes).hexdigest()
+        if man_sha != EXPECTED_IMAGE_ID:
+            return _fail("verify_exact_identity_pack", f"oci_manifest_sha_mismatch:{man_sha}")
+        manifest_doc = json.loads(manifest_bytes)
+        descriptor = manifest_doc.get("config") if isinstance(manifest_doc, dict) else None
+        if not isinstance(descriptor, dict):
+            return _fail("verify_exact_identity_pack", "oci_config_descriptor_missing")
+        config_digest = descriptor.get("digest")
+        config_size = descriptor.get("size")
+        if (not isinstance(config_digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", config_digest)
+                or type(config_size) is not int or config_size <= 0
+                or ids.get("oci_config_descriptor") != config_digest):
+            return _fail("verify_exact_identity_pack", "oci_config_descriptor_mismatch")
+        config = EXACT_EVIDENCE_DIR / "oci-config.json"
+        if not config.is_file():
+            return _fail("verify_exact_identity_pack", "oci_config_missing")
+        config_bytes = config.read_bytes()
+        if len(config_bytes) != config_size or "sha256:" + hashlib.sha256(config_bytes).hexdigest() != config_digest:
+            return _fail("verify_exact_identity_pack", "oci_config_digest_mismatch")
         stages.ok()
 
         stages.begin("verify_exact_not_overwritten")
@@ -1193,7 +1448,7 @@ def run_exact_freeze_validation(*, evidence_dir: Path) -> dict:
         )
         if "f98a2ed9" not in remount_doc or "rebind Exact" not in remount_doc:
             return _fail("verify_exact_not_overwritten", "remount_doc_missing_exact_freeze_guard")
-        v2381_bind = _load_v2381_bind()
+        v2381_bind = _load_v2381_bind(match_generated=False)
         if v2381_bind.get("overwrites_f98a2ed9") is not False:
             return _fail("verify_exact_not_overwritten", "v2381_bind_overwrite_flag")
         if str((v2381_bind.get("image") or {}).get("id") or "") == EXPECTED_IMAGE_ID:
@@ -1205,8 +1460,11 @@ def run_exact_freeze_validation(*, evidence_dir: Path) -> dict:
         if not sbom_path.is_file():
             return _fail("verify_exact_sbom_pin", "exact_sbom_missing")
         sbom_sha = hashlib.sha256(sbom_path.read_bytes()).hexdigest()
-        expected_sbom = str(ids.get("sbom_sha256") or "")
-        if expected_sbom and sbom_sha != expected_sbom:
+        expected_sbom = (bind.get("sbom") or {}).get("sha256")
+        if (not isinstance(expected_sbom, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sbom)
+                or ids.get("sbom_sha256") != expected_sbom):
+            return _fail("verify_exact_sbom_pin", "exact_sbom_pin_missing_or_mismatched")
+        if sbom_sha != expected_sbom:
             return _fail(
                 "verify_exact_sbom_pin",
                 f"exact_sbom_sha_drift:actual={sbom_sha} expected={expected_sbom}",
@@ -1351,19 +1609,25 @@ def run_acceptance(
             inputs = bind.get("build_inputs") or {}
             bind_agent = str(inputs.get("app_py_sha256") or "")
             bind_executor = str(inputs.get("executor_sha256") or "")
+        binding = bind.get("_binding") or {}
         build_fingerprints = {
             "lane": lane,
+            "bind_path": bind.get("_bind_path"),
             "bind_image_id": expected_id,
             "dockerfile_sha256": inputs.get("dockerfile_sha256"),
             "requirements_sha256": inputs.get("requirements_sha256"),
             "release_content_sha256": inputs.get("release_content_sha256"),
-            "upgrade_script_sha256": (inputs.get("provenance") or {}).get("upgrade_script_sha256"),
+            "upgrade_script_sha256": inputs.get("upgrade_script_sha256") or (inputs.get("provenance") or {}).get("upgrade_script_sha256"),
             "bind_tip_sha": bind.get("tip_sha") or bind.get("source_sha"),
             "checkout_sha": tip,
+            "source_tree_sha256": inputs.get("source_tree_sha256"),
+            "candidate_binding": binding,
             "exact_image_frozen": EXPECTED_IMAGE_ID,
             "overwrites_f98a2ed9": False,
         }
         stages.ok(note=expected_id)
+        if binding and not _git_worktree_clean():
+            return _fail("load_digest_bind", "candidate_source_worktree_not_clean")
 
         stages.begin("generate_release_agent")
         sys.path.insert(0, str(ROOT / "scripts"))
@@ -1387,15 +1651,25 @@ def run_acceptance(
             release2 = generate_release_agent_v2381()
         else:
             release2 = generate_release_agent_v238()
-        if release2["agent_sha256"] != actual_agent or release2["executor_sha256"] != actual_executor:
+        reproducible_fields = ("agent", "executor", "agent_sha256", "executor_sha256", "release_content_sha256")
+        if any(release.get(field) != release2.get(field) for field in reproducible_fields):
             return _fail(
                 "verify_generation_deterministic",
-                "release_generation_nondeterministic:"
-                f"a1={actual_agent} a2={release2['agent_sha256']}",
+                "release_generation_nondeterministic",
             )
         stages.ok()
 
         stages.begin("verify_agent_executor_shas")
+        if binding:
+            current_inputs = _candidate_build_inputs(release)
+            input_error = _candidate_build_input_error(inputs, current_inputs)
+            if input_error:
+                return _fail("verify_agent_executor_shas", input_error)
+            binding["effective_build_inputs"] = dict(inputs)
+            binding["effective_build_inputs_sha256"] = hashlib.sha256(
+                json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+            build_fingerprints["candidate_binding"] = binding
         if bind_agent and actual_agent != bind_agent:
             return _fail(
                 "verify_agent_executor_shas",
@@ -1406,6 +1680,9 @@ def run_acceptance(
                 "verify_agent_executor_shas",
                 f"executor_sha_drift:generated={actual_executor} bind={bind_executor}",
             )
+        identity_error = _release_identity_error(inputs, release)
+        if identity_error:
+            return _fail("verify_agent_executor_shas", identity_error)
         stages.ok()
 
         work = Path(tempfile.mkdtemp(prefix="aud-r4-08-"))
@@ -1415,6 +1692,19 @@ def run_acceptance(
             image_id, tag = _build_managed_image(work / "build", tip_short, release["agent"])
             build_fingerprints["rebuilt_image_id"] = image_id
             build_fingerprints["image_tag"] = tag
+            if binding:
+                build_context = work / "build" / "context"
+                try:
+                    actual_context = b"".join(
+                        name.encode("ascii") + bytes([0]) + (build_context / name).read_bytes() + bytes([0])
+                        for name in ("Dockerfile", "app.py", "requirements.txt")
+                    )
+                except OSError as exc:
+                    return _fail("build_managed_image", f"candidate_build_context_unavailable:{type(exc).__name__}")
+                context_digest = hashlib.sha256(actual_context).hexdigest()
+                build_fingerprints["actual_docker_build_context_sha256"] = context_digest
+                if context_digest != inputs.get("docker_build_context_sha256"):
+                    return _fail("build_managed_image", "candidate_docker_build_context_drift")
             stages.ok(note=image_id)
 
             stages.begin("verify_image_id")
@@ -1661,6 +1951,9 @@ def run_acceptance(
                 "overwrites_f98a2ed9": False,
                 "exact_image_frozen": EXPECTED_IMAGE_ID,
                 "production_go": False,
+                "candidate_acceptance_only": True,
+                "trusted_release_authorization": False,
+                "candidate_binding": binding,
                 "build_fingerprints": build_fingerprints,
                 "stages": stages.as_dict(),
                 "executed_count": stages.counts()["executed"],

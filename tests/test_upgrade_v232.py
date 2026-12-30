@@ -1,6 +1,7 @@
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -57,6 +58,40 @@ class StagingTests(unittest.TestCase):
 		with self.assertRaises(ValueError):
 			UPGRADE.patch_agent(agent.replace('"version":"2.31"', '"version":"2.29"'))
 
+	def test_embedded_provider_bundle_executes_without_package_imports(self):
+		dependencies = UPGRADE.RUNTIME_DEPENDENCIES[:3]
+		with mock.patch.object(UPGRADE, 'RUNTIME_DEPENDENCIES', dependencies):
+			source = UPGRADE.embedded_runtime()
+		runtime = (ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8').expandtabs(4)
+		self.assertTrue(source.endswith(runtime))
+		bundle = source[:-len(runtime)]
+		self.assertNotIn('from ..', bundle)
+		namespace = {'__name__': __name__}
+		exec(compile(bundle, '<embedded-provider-bundle>', 'exec'), namespace)
+		opener = mock.MagicMock()
+		opener.supports_no_redirects = True
+		response = opener.open.return_value.__enter__.return_value
+		response.status = 200
+		response.read.return_value = b'{"status":"completed","output_text":"ok","model":"model"}'
+		transport = namespace['HttpProviderTransport'](opener=opener)
+		result = transport.openai(namespace['ProviderTransportConfig']('model', api_key='key'), 'prompt')
+		self.assertEqual((result.text, result.model), ('ok', 'model'))
+		self.assertIsInstance(result, namespace['ProviderResponse'])
+
+	def test_embedded_dependencies_reject_unsupported_relative_imports(self):
+		with tempfile.TemporaryDirectory() as folder:
+			root = Path(folder)
+			resolver = root / 'resolver'
+			resolver.mkdir()
+			dependency = resolver / 'dependency.py'
+			(resolver / 'runtime.py').write_text('pass\n', encoding='utf-8')
+			with mock.patch.object(UPGRADE, 'ROOT', root), mock.patch.object(UPGRADE, 'RUNTIME_DEPENDENCIES', (('dependency.py',),)):
+				for source in ('from .module import (\n    value,\n)\n', 'def f():\n    from .module import value\n'):
+					with self.subTest(source=source):
+						dependency.write_text(source, encoding='utf-8')
+						with self.assertRaisesRegex(ValueError, 'Unsupported embedded import'):
+							UPGRADE.embedded_runtime()
+
 
 class ResolverTests(unittest.TestCase):
 	def setUp(self):
@@ -76,6 +111,10 @@ class ResolverTests(unittest.TestCase):
 					'INBOX': self.inbox, 'uuid': uuid, 'hashlib': hashlib,
 					'device_rpc': self.rpc, 'chat': self.ai, 'alloy_prom_sample': self.sample,
 					'incidents_list': lambda: []}
+		from resolver.architecture.ai_providers import resolve_provider_config
+		from resolver.architecture.provider_transports import HttpProviderTransport, ProviderTransportConfig, ProviderTransportError
+		self.env.update(resolve_provider_config=resolve_provider_config, HttpProviderTransport=HttpProviderTransport,
+					ProviderTransportConfig=ProviderTransportConfig, ProviderTransportError=ProviderTransportError)
 		exec(compile((ROOT / 'resolver' / 'runtime.py').read_text(encoding='utf-8'), str(ROOT / 'resolver' / 'runtime.py'), 'exec'), self.env)
 		# Fail-closed reservation requires orchestration doubles in fixtures that
 		# exec runtime.py without the flattened agent module bundle.
@@ -219,6 +258,15 @@ class ResolverTests(unittest.TestCase):
 		self.assertEqual(self.case()['phase'], 'resolving')
 		self.assertEqual(self.ai.call_args.kwargs['resolver_stage'], 'resolution')
 		self.assertTrue(all(call.kwargs['incident'] for call in self.ai.call_args_list))
+
+	def test_tick_passes_bootstrap_ports_to_inference(self):
+		from resolver.bootstrap.phase2_wiring import wire_phase2_runtime_ports
+
+		ports = wire_phase2_runtime_ports()
+		self.event()
+		self.env['resolver_tick'](runtime_ports=ports)
+		self.assertEqual(self.case()['phase'], 'planning')
+		self.assertIs(self.env['resolver_ai'].call_args.kwargs['runtime_ports'], ports)
 
 	def test_dedup_and_fingerprint_resolved_alias(self):
 		self.event(received=time.time() - 3)
@@ -438,7 +486,10 @@ class ResolverTests(unittest.TestCase):
 		self.env['KEY']='test-only'
 		self.env['reserve_cost']=mock.Mock(side_effect=RuntimeError('AI budget blocked'))
 		self.env['settle_cost']=mock.Mock()
-		with mock.patch.dict(os.environ,{'INFRAOPS_LOCAL_AI_URL':'','INFRAOPS_LOCAL_AI_MODEL':''}), mock.patch('urllib.request.OpenerDirector.open') as request:
+		self.env['transition_cost_dispatch']=mock.Mock()
+		self.env['eligible_replacement_for_inference']=mock.Mock(side_effect=lambda _db, _capability, _backend, **kwargs: kwargs['configured'])
+		self.env['eligible_model_for_inference']=mock.Mock(side_effect=lambda _db, model, _capability, _backend, **kwargs: model)
+		with mock.patch.dict(os.environ,{'INFRAOPS_LOCAL_AI_URL':'','INFRAOPS_LOCAL_AI_MODEL':'','INFRAOPS_AI_CLOUD_PROVIDER':'openai','INFRAOPS_AI_CLOUD_SECRET_FILE':'','OPENAI_API_KEY':'test-only'}), mock.patch('urllib.request.OpenerDirector.open') as request:
 			# Call the actual router, not the regression fixture's model stub.
 			namespace=dict(self.env)
 			source=(ROOT/'resolver/runtime.py').read_text()
@@ -486,7 +537,7 @@ class ResolverTests(unittest.TestCase):
 		self.assertFalse(any(c.args[0]['_ui']=='incident_runbook' for c in self.rpc.call_args_list))
 		self.assertFalse(any(c.args[0]['_ui']=='full_auto_docker_start' for c in self.rpc.call_args_list))
 
-	def test_training_export_is_private_and_never_overwrites(self):
+	def training_export_fixture(self):
 		self.event()
 		self.phase('escalated')
 		path=self.base/'training.jsonl'
@@ -498,6 +549,10 @@ class ResolverTests(unittest.TestCase):
 		self.env['training_private_row']=training_private_row
 		self.env['training_export_manifest']=training_export_manifest
 		self.env['resolver_export_file'](path)
+		return path
+
+	def test_training_export_is_pseudonymized_and_never_overwrites(self):
+		path=self.training_export_fixture()
 		lines=path.read_bytes().splitlines(keepends=True)
 		row=json.loads(lines[0])
 		manifest=json.loads(lines[-1])
@@ -509,9 +564,13 @@ class ResolverTests(unittest.TestCase):
 		self.assertNotIn('fingerprint_hash',row)
 		self.assertEqual(row['outcome'],'escalated')
 		self.assertNotIn('fp-1',path.read_text())
-		self.assertEqual(path.stat().st_mode & 0o777,0o600)
 		with self.assertRaises(FileExistsError):
 			self.env['resolver_export_file'](path)
+
+	@unittest.skipUnless(os.name == 'posix', 'POSIX mode bits do not verify Windows ACLs')
+	def test_training_export_has_owner_only_posix_mode(self):
+		path=self.training_export_fixture()
+		self.assertEqual(path.stat().st_mode & 0o777,0o600)
 
 	def test_bad_event_batch_is_atomic(self):
 		path = self.inbox / 'bad.json'

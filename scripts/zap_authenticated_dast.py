@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""AUD-R3-07 / AUD-R2-01: Authenticated *active* OWASP ZAP DAST (isolated V2.38 RC).
+"""AUD-R3-07 / AUD-R2-01: Authenticated *active* OWASP ZAP DAST (isolated V2.38.1 RC).
 
 Boots the *actual* upgrade-chain release candidate (not staging/agent_entrypoint),
-with synthetic infrastructure and physical mutations disabled. Covers:
+with synthetic infrastructure and physical mutations disabled. Phase 10 DAST
+targets generated v2381 (including Premium UX routes), not the V2.38-only RC.
+Covers:
 
   - authenticated admin UI / session lifecycle
   - admin APIs (Bearer + session+CSRF) including functional `/budget`
@@ -59,6 +61,10 @@ REQUIRED_AUTH_ZAP_ROUTES = (
     "/integrations",
     "/incident-center",
     "/auth/session",
+    "/wan-health",
+    "/recovery-readiness",
+    "/api/premium-ux/operations",
+    "/api/premium-ux/status",
 )
 REQUIRED_BOUNDARY_PROBES = (
     "public_health",
@@ -82,6 +88,16 @@ REQUIRED_BOUNDARY_PROBES = (
     "access_jwt_valid_accepts_inprocess",
     "unauth_get_budget",
     "unauth_get_integrations",
+    "unauth_get_wan_health",
+    "unauth_get_recovery_readiness",
+    "unauth_get_api_premium_ux_operations",
+    "unauth_post_api_premium_ux_go_nogo",
+    "admin_cookie_wan_health",
+    "admin_cookie_recovery_readiness",
+    "admin_cookie_premium_ux_status",
+    "admin_cookie_premium_ux_operations",
+    "admin_post_premium_ux_go_nogo_refused",
+    "admin_post_premium_ux_accepted_refused",
     "post_logout_admin_denied",
 )
 
@@ -95,7 +111,7 @@ ACCESS_INTERACTIVE_PATHS = ("/", "/auth/session", "/budget", "/ready")
 # AUD-R2-06: never :stable/:weekly — pin version+digest.
 # Constant used for subprocess argv (avoid env-tainted argv for Semgrep).
 ZAP_IMAGE_PIN = (
-    "ghcr.io/zaproxy/zaproxy:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab"
+    "ghcr.io/zaproxy/zaproxy:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c"
 )
 
 
@@ -111,25 +127,26 @@ def _zap_image() -> str:
 ZAP_IMAGE = ZAP_IMAGE_PIN
 
 
-def _chain_v238() -> tuple[str, str]:
-    tests_dir = str(ROOT / "tests")
-    if tests_dir not in sys.path:
-        sys.path.insert(0, tests_dir)
-    import test_v237_production_artifact_acceptance as artifact
+def _chain_v2381() -> tuple[str, str]:
+    """Materialize generated V2.38.1 agent/executor (Phase 10 Premium UX routes)."""
+    scripts_dir = str(ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from release_agent_artifact import generate_release_agent_v2381
 
-    agent, executor = artifact._chain_v237_artifacts()
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location(
-        "upgrade_v238_aud_r2_dast", ROOT / "upgrades" / "upgrade-infraops-v238.py"
+    generated = generate_release_agent_v2381()
+    agent_b = generated["agent"]
+    executor_b = generated["executor"]
+    agent = agent_b.decode("utf-8") if isinstance(agent_b, (bytes, bytearray)) else str(agent_b)
+    executor = (
+        executor_b.decode("utf-8")
+        if isinstance(executor_b, (bytes, bytearray))
+        else str(executor_b)
     )
-    mod = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(mod)
-    agent = mod.patch_agent(agent)
-    executor = mod.patch_executor(executor)
-    if '"version":"2.38"' not in agent and '"version": "2.38"' not in agent:
-        raise RuntimeError("generated RC is not V2.38")
+    if '"version":"2.38.1"' not in agent and '"version": "2.38.1"' not in agent:
+        raise RuntimeError("generated RC is not V2.38.1")
+    if "def premium_ux_http_dispatch(" not in agent:
+        raise RuntimeError("generated v2381 RC missing premium_ux_http_dispatch")
     if "/auth/login" not in agent or "/grafana-webhook" not in agent:
         raise RuntimeError("generated RC missing auth/webhook routes")
     return agent, executor
@@ -392,7 +409,7 @@ def _boot_rc(
                 f"{base}/health",
                 headers={"Host": host},
             )
-            if code == 200 and (b"2.38" in body):
+            if _health_is_v2381(code, body):
                 return proc, base, errp
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
             pass
@@ -455,6 +472,20 @@ def _login(base: str, *, password: str = DEFAULT_PASSWORD) -> tuple[str, str, ur
 
 def _cookie_header(session: str, csrf: str) -> str:
     return f"jarvis_admin_session={session}; jarvis_csrf={csrf}"
+
+
+def _json_error_id(body: bytes) -> str:
+    try:
+        payload = json.loads(body.decode() or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError, AttributeError):
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    return str(payload.get("error_id") or payload.get("error") or "")
+
+
+def _health_is_v2381(code: int, body: bytes) -> bool:
+    return code == 200 and b"2.38.1" in body
 
 
 def _expect(
@@ -697,7 +728,7 @@ def run_access_sso_probes(agent_src: str, work: Path) -> list[dict[str, Any]]:
         _expect(
             findings,
             "access_loopback_health_without_jwt",
-            ok=code == 200 and b"2.38" in body,
+            ok=_health_is_v2381(code, body),
             detail=f"code={code}",
         )
 
@@ -755,7 +786,7 @@ def run_authenticated_probes(base: str, work: Path) -> list[dict[str, Any]]:
 
     # --- Public / session lifecycle ---
     code, hdrs, body = _http("GET", f"{base}/health", headers=host)
-    _expect(findings, "public_health", ok=code == 200 and b"2.38" in body, detail=f"code={code}")
+    _expect(findings, "public_health", ok=_health_is_v2381(code, body), detail=f"code={code}")
 
     code, _, body = _http("GET", f"{base}/auth/session", headers=host)
     _expect(
@@ -867,12 +898,18 @@ def run_authenticated_probes(base: str, work: Path) -> list[dict[str, Any]]:
 
     # --- Admin APIs (session + CSRF) ---
     # Session-auth UI/API surfaces (integrations may still re-check Bearer in-route).
+    # Generated v2381 accepts admin cookie OR Bearer on WAN/recovery; cookie-probe
+    # those routes here. Premium UX operations/status must exist (404 is failure).
     admin_session_paths = (
         "/",
         "/budget",
         "/incident-center",
         "/auth/session",
         "/health/inventory",
+        "/wan-health",
+        "/recovery-readiness",
+        "/api/premium-ux/status",
+        "/api/premium-ux/operations",
     )
     for path in admin_session_paths:
         code, _, body = _http(
@@ -906,8 +943,60 @@ def run_authenticated_probes(base: str, work: Path) -> list[dict[str, Any]]:
                 detail=budget_detail,
                 severity="high",
             )
+        elif path in (
+            "/wan-health",
+            "/recovery-readiness",
+            "/api/premium-ux/status",
+            "/api/premium-ux/operations",
+        ):
+            # Shipping v2381: these must 200 for admin cookie. 404 is coverage failure.
+            surface_ok = code == 200
+            surface_detail = f"code={code}"
+            if path == "/api/premium-ux/operations":
+                if code == 200:
+                    try:
+                        payload = json.loads(body.decode() or "{}")
+                        surface_ok = (
+                            isinstance(payload, dict)
+                            and "screens" in payload
+                            and payload.get("production_go") is False
+                        )
+                        surface_detail = f"code={code} screens={('screens' in payload) if isinstance(payload, dict) else False}"
+                    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                        surface_ok = False
+                        surface_detail = f"code={code} json_error={exc}"
+                else:
+                    surface_ok = False
+            elif path == "/api/premium-ux/status" and code == 200:
+                try:
+                    payload = json.loads(body.decode() or "{}")
+                    surface_ok = isinstance(payload, dict) and payload.get("production_go") is False
+                    surface_detail = f"code={code} production_go={payload.get('production_go') if isinstance(payload, dict) else None}"
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    surface_ok = False
+                    surface_detail = f"code={code} json_error={exc}"
+            probe_name = {
+                "/wan-health": "admin_cookie_wan_health",
+                "/recovery-readiness": "admin_cookie_recovery_readiness",
+                "/api/premium-ux/status": "admin_cookie_premium_ux_status",
+                "/api/premium-ux/operations": "admin_cookie_premium_ux_operations",
+            }[path]
+            _expect(
+                findings,
+                probe_name,
+                ok=surface_ok,
+                detail=surface_detail,
+                severity="high",
+            )
+            _expect(
+                findings,
+                f"admin_get{path.replace('/', '_') or '_root'}",
+                ok=surface_ok,
+                detail=surface_detail,
+                severity="high",
+            )
         else:
-            # Authenticated GETs should not be 401/403 (may be 200/500/404 depending on feature flags).
+            # Other authenticated GETs should not be 401/403 (may be 200/500/404 depending on flags).
             _expect(
                 findings,
                 f"admin_get{path.replace('/', '_') or '_root'}",
@@ -916,7 +1005,14 @@ def run_authenticated_probes(base: str, work: Path) -> list[dict[str, Any]]:
             )
 
     # Bearer admin (covers integrations' residual Bearer re-check + budget M2M).
-    for path in ("/budget", "/integrations", "/incident-center"):
+    for path in (
+        "/budget",
+        "/integrations",
+        "/incident-center",
+        "/wan-health",
+        "/recovery-readiness",
+        "/api/premium-ux/operations",
+    ):
         code, _, body = _http(
             "GET",
             f"{base}{path}",
@@ -943,6 +1039,14 @@ def run_authenticated_probes(base: str, work: Path) -> list[dict[str, Any]]:
                 detail=budget_detail,
                 severity="high",
             )
+        elif path in ("/wan-health", "/recovery-readiness", "/api/premium-ux/operations"):
+            _expect(
+                findings,
+                f"admin_bearer{path.replace('/', '_')}",
+                ok=code == 200,
+                detail=f"code={code}",
+                severity="high",
+            )
         else:
             _expect(
                 findings,
@@ -950,6 +1054,56 @@ def run_authenticated_probes(base: str, work: Path) -> list[dict[str, Any]]:
                 ok=code not in (401, 403),
                 detail=f"code={code}",
             )
+
+    # Admin cookie POST must refuse GO / ACCEPTED via Phase 10 dispatch error ids.
+    go_body = json.dumps(
+        {"decision": "GO", "production_go": True, "final_acceptance": True}
+    ).encode()
+    code, _, body = _http(
+        "POST",
+        f"{base}/api/premium-ux/go-nogo",
+        headers={
+            **host,
+            "Cookie": _cookie_header(session, csrf),
+            "X-Jarvis-CSRF": csrf,
+            "Origin": base,
+            "Sec-Fetch-Site": "same-origin",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        body=go_body,
+        opener=opener,
+    )
+    _expect(
+        findings,
+        "admin_post_premium_ux_go_nogo_refused",
+        ok=code == 403 and _json_error_id(body) == "final_acceptance_refused",
+        detail=f"code={code} error_id={_json_error_id(body)}",
+        severity="high",
+    )
+    accepted_body = json.dumps({"slice_status": "ACCEPTED"}).encode()
+    code, _, body = _http(
+        "POST",
+        f"{base}/api/premium-ux/feature-status",
+        headers={
+            **host,
+            "Cookie": _cookie_header(session, csrf),
+            "X-Jarvis-CSRF": csrf,
+            "Origin": base,
+            "Sec-Fetch-Site": "same-origin",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        body=accepted_body,
+        opener=opener,
+    )
+    _expect(
+        findings,
+        "admin_post_premium_ux_accepted_refused",
+        ok=code == 403 and _json_error_id(body) == "false_accepted_refused",
+        detail=f"code={code} error_id={_json_error_id(body)}",
+        severity="high",
+    )
 
     # CSRF missing on state-changing request
     code, _, _ = _http(
@@ -1017,21 +1171,58 @@ def run_authenticated_probes(base: str, work: Path) -> list[dict[str, Any]]:
         ("GET", "/integrations"),
         ("GET", "/operator-config"),
         ("GET", "/incident-center"),
+        ("GET", "/wan-health"),
+        ("GET", "/recovery-readiness"),
+        ("GET", "/api/premium-ux/operations"),
         ("POST", "/emergency-stop"),
         ("POST", "/resolver"),
+        ("POST", "/api/premium-ux/go-nogo"),
     ):
-        code, _, _ = _http(
+        if method == "POST" and path == "/api/premium-ux/go-nogo":
+            unauth_body = json.dumps(
+                {"decision": "GO", "production_go": True, "final_acceptance": True}
+            ).encode()
+        elif method == "POST":
+            unauth_body = b"{}"
+        else:
+            unauth_body = None
+        code, _, body = _http(
             method,
             f"{base}{path}",
             headers={**host, "Content-Type": "application/json"},
-            body=b"{}" if method == "POST" else None,
+            body=unauth_body,
         )
-        _expect(
-            findings,
-            f"unauth_{method.lower()}{path.replace('/', '_').replace('-', '_')}",
-            ok=code in (401, 403),
-            detail=f"code={code}",
-        )
+        if path == "/api/premium-ux/go-nogo":
+            _expect(
+                findings,
+                "unauth_post_api_premium_ux_go_nogo",
+                ok=code == 403 and _json_error_id(body) == "final_acceptance_refused",
+                detail=f"code={code} error_id={_json_error_id(body)}",
+                severity="high",
+            )
+        elif path == "/api/premium-ux/operations":
+            leak = False
+            try:
+                payload = json.loads(body.decode() or "{}")
+                leak = isinstance(payload, dict) and (
+                    "screens" in payload or "screen" in payload
+                )
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                leak = False
+            _expect(
+                findings,
+                "unauth_get_api_premium_ux_operations",
+                ok=code in (401, 403) and not leak and code != 404,
+                detail=f"code={code} leak={leak} error_id={_json_error_id(body)}",
+                severity="high",
+            )
+        else:
+            _expect(
+                findings,
+                f"unauth_{method.lower()}{path.replace('/', '_').replace('-', '_')}",
+                ok=code in (401, 403),
+                detail=f"code={code}",
+            )
 
     # --- Webhooks ---
     wh_body = json.dumps(
@@ -1194,6 +1385,93 @@ def _docker_available() -> bool:
         return True
     except Exception:
         return False
+
+
+_TRANSIENT_DOCKER_PULL_MARKERS = (
+    "connection reset by peer",
+    "tls handshake timeout",
+    "i/o timeout",
+    "temporary failure",
+    "unexpected eof",
+    "eof",
+    "network is unreachable",
+    "server misbehaving",
+    "429 too many requests",
+    "503 service unavailable",
+    "502 bad gateway",
+    "failed to copy",
+    "dial tcp",
+)
+
+
+def _is_transient_docker_pull_error(text: str) -> bool:
+    """True when docker pull failed due to transient registry/network errors."""
+    low = (text or "").lower()
+    return any(marker in low for marker in _TRANSIENT_DOCKER_PULL_MARKERS)
+
+
+def _docker_pull_with_retry(
+    image: str,
+    *,
+    attempts: int = 4,
+    base_delay_seconds: float = 4.0,
+    sleeper=time.sleep,
+    runner=subprocess.run,
+) -> dict[str, Any]:
+    """Pre-pull pinned ZAP image with retries (GHCR mid-layer resets are flaky).
+
+    ``docker run`` alone fails closed on first pull reset; an explicit pull with
+    bounded backoff absorbs transient GHCR/TCP failures without weakening the
+    Crit/High gate once the scan actually runs.
+    """
+    if attempts < 1:
+        raise ValueError("docker_pull_attempts_invalid")
+    last_detail = ""
+    for attempt in range(1, attempts + 1):
+        try:
+            result = runner(
+                ["docker", "pull", image],
+                capture_output=True,
+                text=True,
+                timeout=600,
+            )
+        except subprocess.TimeoutExpired as exc:
+            last_detail = f"timeout:{exc}"
+            if attempt >= attempts:
+                return {
+                    "ok": False,
+                    "attempts": attempt,
+                    "transient": True,
+                    "detail": last_detail,
+                }
+            sleeper(base_delay_seconds * (2 ** (attempt - 1)))
+            continue
+        stdout = result.stdout or ""
+        stderr = result.stderr or ""
+        detail = (stderr or stdout)[-2000:]
+        if result.returncode == 0:
+            return {
+                "ok": True,
+                "attempts": attempt,
+                "transient": False,
+                "detail": detail[-400:],
+            }
+        last_detail = detail
+        transient = _is_transient_docker_pull_error(detail)
+        if not transient or attempt >= attempts:
+            return {
+                "ok": False,
+                "attempts": attempt,
+                "transient": transient,
+                "detail": last_detail,
+            }
+        sleeper(base_delay_seconds * (2 ** (attempt - 1)))
+    return {
+        "ok": False,
+        "attempts": attempts,
+        "transient": True,
+        "detail": last_detail,
+    }
 
 
 def _session_authenticated(base: str, session: str, csrf: str) -> tuple[bool, str]:
@@ -1408,6 +1686,46 @@ def run_zap(out: Path, *, session: str, csrf: str) -> dict[str, Any]:
         headers:
           - "Cookie: {cookie}"
           - "X-Jarvis-CSRF: {csrf}"
+      - url: http://127.0.0.1:8090/wan-health
+        method: GET
+        name: admin-wan-health-authenticated
+        headers:
+          - "Cookie: {cookie}"
+          - "X-Jarvis-CSRF: {csrf}"
+          - "Authorization: Bearer {ADMIN_TOKEN}"
+          - "Accept: application/json"
+          - "Origin: http://127.0.0.1:8090"
+          - "Sec-Fetch-Site: same-origin"
+      - url: http://127.0.0.1:8090/recovery-readiness
+        method: GET
+        name: admin-recovery-readiness-authenticated
+        headers:
+          - "Cookie: {cookie}"
+          - "X-Jarvis-CSRF: {csrf}"
+          - "Authorization: Bearer {ADMIN_TOKEN}"
+          - "Accept: application/json"
+          - "Origin: http://127.0.0.1:8090"
+          - "Sec-Fetch-Site: same-origin"
+      - url: http://127.0.0.1:8090/api/premium-ux/status
+        method: GET
+        name: admin-premium-ux-status-authenticated
+        headers:
+          - "Cookie: {cookie}"
+          - "X-Jarvis-CSRF: {csrf}"
+          - "Authorization: Bearer {ADMIN_TOKEN}"
+          - "Accept: application/json"
+          - "Origin: http://127.0.0.1:8090"
+          - "Sec-Fetch-Site: same-origin"
+      - url: http://127.0.0.1:8090/api/premium-ux/operations
+        method: GET
+        name: admin-premium-ux-operations-authenticated
+        headers:
+          - "Cookie: {cookie}"
+          - "X-Jarvis-CSRF: {csrf}"
+          - "Authorization: Bearer {ADMIN_TOKEN}"
+          - "Accept: application/json"
+          - "Origin: http://127.0.0.1:8090"
+          - "Sec-Fetch-Site: same-origin"
 """
     marker = "      # AUTH_REQUESTS_INJECTED_BY_SCRIPT\n"
     if marker not in text:
@@ -1422,6 +1740,39 @@ def run_zap(out: Path, *, session: str, csrf: str) -> dict[str, Any]:
     # An unknown UID has no /etc/passwd entry → Java user.home becomes "?" and
     # ZAP fails with: Unable to create home directory: /zap/?/.ZAP/
     zap_image = _zap_image()
+    # PR #35 tip e2fd9e6 flake: GHCR mid-layer "connection reset by peer" during
+    # implicit pull inside `docker run`. Pre-pull with bounded retry first.
+    pull_meta = _docker_pull_with_retry(zap_image)
+    if not pull_meta.get("ok"):
+        return {
+            "exit_code": 1,
+            "stdout_tail": "",
+            "stderr_tail": str(pull_meta.get("detail") or "docker_pull_failed")[-4000:],
+            "report_html": None,
+            "report_json": None,
+            "plan_failures": False,
+            "plan_warnings": False,
+            "plan_succeeded": False,
+            "reports_ok": False,
+            "execution_ok": False,
+            "findings_ok": False,
+            "alert_summary": {
+                "counts": {},
+                "unresolved_crit_high": [],
+                "alert_total": 0,
+                "parse_error": None,
+            },
+            "coverage": {
+                "required_auth_zap_routes": list(REQUIRED_AUTH_ZAP_ROUTES),
+                "active_scan": True,
+                "fail_on_error": True,
+                "budget_authenticated_requestor": True,
+            },
+            "active_scan": True,
+            "ok": False,
+            "docker_pull": pull_meta,
+            "reason": "docker_pull_failed",
+        }
     workdir = str(out.resolve())
     cmd = [
         "docker",
@@ -1443,7 +1794,13 @@ def run_zap(out: Path, *, session: str, csrf: str) -> dict[str, Any]:
         "/zap/wrk/plan.yaml",
     ]
     # Active scan budget: plan maxScanDurationInMins=8 + spider/passive overhead.
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+    # Prefer local image after successful pre-pull (avoid a second flaky GHCR fetch).
+    result = subprocess.run(
+        cmd[:2] + ["--pull", "never"] + cmd[2:],
+        capture_output=True,
+        text=True,
+        timeout=900,
+    )
     report_html = out / "zap-authenticated-dast.html"
     report_json = out / "zap-authenticated-dast.json"
     for candidate in (
@@ -1516,6 +1873,7 @@ def run_zap(out: Path, *, session: str, csrf: str) -> dict[str, Any]:
         "alert_summary": alert_summary,
         "coverage": coverage,
         "active_scan": True,
+        "docker_pull": pull_meta,
         "ok": execution_ok and findings_ok,
     }
 
@@ -1544,8 +1902,8 @@ def main() -> int:
     if os.geteuid() == 0:
         raise SystemExit("AUD-R3-07: refuse authenticated DAST as root (use non-root host user)")
 
-    print("AUD-R3-07: materializing generated V2.38 RC…", flush=True)
-    agent_src, executor_src = _chain_v238()
+    print("AUD-R3-07: materializing generated V2.38.1 RC…", flush=True)
+    agent_src, executor_src = _chain_v2381()
     # Guard: must not rely on a post-embed datetime unshadow (R3-03 owns flatten rewrite).
     if "import datetime  # restore" in agent_src or "import datetime # restore" in agent_src:
         raise SystemExit("AUD-R3-07: forbidden post-embed datetime unshadow present in RC")

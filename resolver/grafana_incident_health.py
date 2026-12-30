@@ -189,7 +189,7 @@ def grafana_integration_health(
         else None
     )
     last_success = last_successful_processing_at
-    if last_success is None and type(sync_observed) in (int, float):
+    if last_success is None and sync_status == "synced" and type(sync_observed) in (int, float):
         last_success = float(sync_observed)
     last_success_age = (now - float(last_success)) if type(last_success) in (int, float) else None
 

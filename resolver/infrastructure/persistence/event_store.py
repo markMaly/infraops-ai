@@ -20,6 +20,7 @@ from resolver.domain.contracts.events import (
     clamp_event_authority,
     infrastructure_event,
 )
+from resolver.domain.contracts.disaster_recovery import DR_EVENT_TYPES
 from resolver.domain.contracts.projection_effects import (
     authorized_effect_for_projection,
     execution_project_effect,
@@ -31,6 +32,21 @@ _PROJECTIONS = ("infrastructure", "incident", "policy", "execution")
 _LIST_SINCE_MAX = 1000
 
 
+def _event_identity_matches(
+    existing: Mapping[str, Any],
+    candidate: Mapping[str, Any],
+    *,
+    idempotency_retry: bool = False,
+) -> bool:
+    ignored = {"sequence"}
+    if idempotency_retry:
+        ignored.update({"event_id", "observed_at"})
+    return (
+        {key: value for key, value in existing.items() if key not in ignored}
+        == {key: value for key, value in candidate.items() if key not in ignored}
+    )
+
+
 class SqliteEventStore:
     def __init__(self, database: str | Path):
         self.path = Path(database)
@@ -39,68 +55,116 @@ class SqliteEventStore:
     def ensure_schema(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path)) as db:
-            db.execute(
-                """
-                CREATE TABLE IF NOT EXISTS infra_events (
-                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-                    event_id TEXT NOT NULL UNIQUE,
-                    idempotency_key TEXT UNIQUE,
-                    type TEXT NOT NULL,
-                    source TEXT NOT NULL,
-                    subject TEXT NOT NULL,
-                    observed_at REAL NOT NULL,
-                    causation_id TEXT,
-                    correlation_id TEXT,
-                    schema_version TEXT NOT NULL,
-                    body TEXT NOT NULL
-                )
-                """
-            )
-            db.execute(
-                """
-                CREATE TABLE IF NOT EXISTS infra_projections (
-                    name TEXT PRIMARY KEY,
-                    rebuilt_at REAL NOT NULL,
-                    last_sequence INTEGER NOT NULL,
-                    projection_version INTEGER NOT NULL DEFAULT 0,
-                    snapshot TEXT NOT NULL
-                )
-                """
-            )
-            db.execute(
-                """
-                CREATE TABLE IF NOT EXISTS infra_projection_items (
-                    name TEXT NOT NULL,
-                    event_id TEXT NOT NULL,
-                    sequence INTEGER NOT NULL DEFAULT 0,
-                    body TEXT NOT NULL,
-                    PRIMARY KEY (name, event_id)
-                )
-                """
-            )
-            db.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_infra_projection_items_seq
-                    ON infra_projection_items(name, sequence)
-                """
-            )
-            cols = {
-                row[1]
-                for row in db.execute("PRAGMA table_info(infra_projections)").fetchall()
-            }
-            if "projection_version" not in cols:
+            db.execute("BEGIN IMMEDIATE")
+            try:
                 db.execute(
-                    "ALTER TABLE infra_projections "
-                    "ADD COLUMN projection_version INTEGER NOT NULL DEFAULT 0"
+                    """
+                    CREATE TABLE IF NOT EXISTS infra_events (
+                        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                        event_id TEXT NOT NULL UNIQUE,
+                        idempotency_key TEXT UNIQUE,
+                        type TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        subject TEXT NOT NULL,
+                        observed_at REAL,
+                        causation_id TEXT,
+                        correlation_id TEXT,
+                        schema_version TEXT NOT NULL,
+                        body TEXT NOT NULL
+                    )
+                    """
                 )
-            db.commit()
+                db.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS infra_projections (
+                        name TEXT PRIMARY KEY,
+                        rebuilt_at REAL NOT NULL,
+                        last_sequence INTEGER NOT NULL,
+                        projection_version INTEGER NOT NULL DEFAULT 0,
+                        snapshot TEXT NOT NULL
+                    )
+                    """
+                )
+                db.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS infra_projection_items (
+                        name TEXT NOT NULL,
+                        event_id TEXT NOT NULL,
+                        sequence INTEGER NOT NULL DEFAULT 0,
+                        body TEXT NOT NULL,
+                        PRIMARY KEY (name, event_id)
+                    )
+                    """
+                )
+                db.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_infra_projection_items_seq
+                        ON infra_projection_items(name, sequence)
+                    """
+                )
+                cols = {
+                    row[1]
+                    for row in db.execute(
+                        "PRAGMA table_info(infra_projections)"
+                    ).fetchall()
+                }
+                if "projection_version" not in cols:
+                    db.execute(
+                        "ALTER TABLE infra_projections "
+                        "ADD COLUMN projection_version INTEGER NOT NULL DEFAULT 0"
+                    )
+                event_cols = {
+                    row[1]: row[3]
+                    for row in db.execute("PRAGMA table_info(infra_events)").fetchall()
+                }
+                # Allow missing observation time to persist as NULL (never fabricate now).
+                if event_cols.get("observed_at") == 1:
+                    db.execute("DROP TABLE IF EXISTS infra_events_observed_nullable")
+                    db.execute(
+                        """
+                        CREATE TABLE infra_events_observed_nullable (
+                            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                            event_id TEXT NOT NULL UNIQUE,
+                            idempotency_key TEXT UNIQUE,
+                            type TEXT NOT NULL,
+                            source TEXT NOT NULL,
+                            subject TEXT NOT NULL,
+                            observed_at REAL,
+                            causation_id TEXT,
+                            correlation_id TEXT,
+                            schema_version TEXT NOT NULL,
+                            body TEXT NOT NULL
+                        )
+                        """
+                    )
+                    db.execute(
+                        """
+                        INSERT INTO infra_events_observed_nullable(
+                            sequence, event_id, idempotency_key, type, source, subject,
+                            observed_at, causation_id, correlation_id, schema_version, body
+                        )
+                        SELECT sequence, event_id, idempotency_key, type, source, subject,
+                               observed_at, causation_id, correlation_id, schema_version, body
+                        FROM infra_events
+                        """
+                    )
+                    db.execute("DROP TABLE infra_events")
+                    db.execute(
+                        "ALTER TABLE infra_events_observed_nullable RENAME TO infra_events"
+                    )
+                db.execute("COMMIT")
+            except Exception:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
 
     @staticmethod
     def normalize_event(event: Mapping[str, Any]) -> dict[str, Any]:
-        """Normalize + clamp authority; assign event_id when missing."""
+        """Normalize the canonical event fields and clamp authority."""
         row = dict(event)
         clamp_event_authority(row)
-        if not row.get("event_id"):
+        event_id = str(row.get("event_id") or "").strip()
+        if not event_id:
             built = infrastructure_event(
                 type=str(row.get("type") or "unknown"),
                 source=str(row.get("source") or "unknown"),
@@ -113,32 +177,80 @@ class SqliteEventStore:
                 idempotency_key=row.get("idempotency_key"),
                 provenance=row.get("provenance") if isinstance(row.get("provenance"), Mapping) else None,
                 payload=row.get("payload") if isinstance(row.get("payload"), Mapping) else None,
+                schema_version=str(row.get("schema_version") or EVENT_SCHEMA_VERSION),
             )
             row = dict(built)
+        else:
+            row["event_id"] = event_id
+            row["type"] = str(row.get("type") or "unknown").strip() or "unknown"
+            row["source"] = str(row.get("source") or "unknown").strip() or "unknown"
+            row["subject"] = str(row.get("subject") or "unknown").strip() or "unknown"
+            row["observed_at"] = (
+                None if row.get("observed_at") is None else float(row["observed_at"])
+            )
+            row["evidence_class"] = row.get("evidence_class") or "unknown"
+            row["authority"] = row.get("authority") or "none"
+            row["schema_version"] = str(row.get("schema_version") or EVENT_SCHEMA_VERSION)
         return row
 
     def append_on_connection(self, db: sqlite3.Connection, event: Mapping[str, Any]) -> dict[str, Any]:
-        """Append on an open connection already inside BEGIN IMMEDIATE.
+        """Append within BEGIN IMMEDIATE without committing the caller's transaction.
 
-        Used by the event bus for atomic append+outbox. Does not COMMIT/ROLLBACK.
+        event_id identifies one immutable event. Reusing an idempotency_key means
+        retrying that logical event: event_id and observed_at from the first write
+        win, while changed semantic content is rejected. A distinct observation
+        requires a distinct key (and normally a distinct event_id).
         """
         row = self.normalize_event(event)
+        existing_id = db.execute(
+            "SELECT sequence, event_id, body FROM infra_events WHERE event_id=?",
+            (str(row["event_id"]),),
+        ).fetchone()
         idem = row.get("idempotency_key")
-        if idem:
-            existing = db.execute(
+        existing_key = (
+            db.execute(
                 "SELECT sequence, event_id, body FROM infra_events WHERE idempotency_key=?",
                 (str(idem),),
             ).fetchone()
-            if existing is not None:
-                body = json.loads(existing[2]) if existing[2] else {}
-                clamp_event_authority(body)
-                return {
-                    "status": "duplicate",
-                    "sequence": existing[0],
-                    "event_id": existing[1],
-                    "appended": False,
-                    "row": body if isinstance(body, dict) else {"event_id": existing[1], "sequence": existing[0]},
-                }
+            if idem
+            else None
+        )
+        if existing_key is not None:
+            body = json.loads(existing_key[2]) if existing_key[2] else {}
+            if not isinstance(body, dict):
+                raise RuntimeError("event_store_idempotency_record_invalid")
+            clamp_event_authority(body)
+            if not _event_identity_matches(body, row, idempotency_retry=True):
+                raise ValueError("event_idempotency_key_conflict")
+            if existing_id is not None:
+                id_body = json.loads(existing_id[2]) if existing_id[2] else {}
+                if (
+                    existing_id[0] != existing_key[0]
+                    or not isinstance(id_body, dict)
+                    or not _event_identity_matches(id_body, row)
+                ):
+                    raise ValueError("event_id_identity_conflict")
+            return {
+                "status": "duplicate",
+                "sequence": existing_key[0],
+                "event_id": existing_key[1],
+                "appended": False,
+                "row": body,
+            }
+        if existing_id is not None:
+            body = json.loads(existing_id[2]) if existing_id[2] else {}
+            if not isinstance(body, dict):
+                raise RuntimeError("event_store_identity_record_invalid")
+            clamp_event_authority(body)
+            if not _event_identity_matches(body, row):
+                raise ValueError("event_id_identity_conflict")
+            return {
+                "status": "duplicate",
+                "sequence": existing_id[0],
+                "event_id": existing_id[1],
+                "appended": False,
+                "row": body,
+            }
         cur = db.execute(
             """
             INSERT INTO infra_events(
@@ -152,7 +264,11 @@ class SqliteEventStore:
                 str(row.get("type") or "unknown"),
                 str(row.get("source") or "unknown"),
                 str(row.get("subject") or "unknown"),
-                float(row.get("observed_at") or time.time()),
+                (
+                    None
+                    if row.get("observed_at") is None
+                    else float(row.get("observed_at"))
+                ),
                 row.get("causation_id"),
                 row.get("correlation_id"),
                 str(row.get("schema_version") or EVENT_SCHEMA_VERSION),
@@ -174,7 +290,7 @@ class SqliteEventStore:
         }
 
     def append(self, event: Mapping[str, Any]) -> dict[str, Any]:
-        """Append event transactionally. Idempotent on idempotency_key."""
+        """Append transactionally; preserve canonical identity on retries."""
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
@@ -603,7 +719,7 @@ class SqliteEventStore:
     def _event_matches_projection(name: str, event: Mapping[str, Any]) -> bool:
         etype = str(event.get("type") or "")
         if name == "infrastructure":
-            return etype.startswith("discovery.")
+            return etype.startswith("discovery.") or etype in DR_EVENT_TYPES
         if name == "incident":
             return etype.startswith("incident.")
         if name == "policy":
@@ -618,7 +734,9 @@ def _project(name: str, events: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     for event in events:
         etype = str(event.get("type") or "")
-        if name == "infrastructure" and etype.startswith("discovery."):
+        if name == "infrastructure" and (
+            etype.startswith("discovery.") or etype in DR_EVENT_TYPES
+        ):
             items.append(dict(event))
         elif name == "incident" and etype.startswith("incident."):
             items.append(dict(event))

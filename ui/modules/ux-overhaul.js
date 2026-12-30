@@ -203,7 +203,9 @@ const SETTINGS_SECTIONS=[
  {id:'automatic',title:'Automatic resolving'},
  {id:'safety',title:'Safety'},
  {id:'backup',title:'Backup and rollback'},
- {id:'deployment',title:'Deployment'}
+ {id:'deployment',title:'Deployment'},
+ {id:'premium_ux',title:'Premium UX acceptance'},
+ {id:'premium_ux_ops',title:'Premium UX operations'}
 ];
 /* F10 Infrastructure Command Center — mobile-first section map */
 // Only groups that rebuildNavigation renders. Secondary pages stay on More / aliases (R8).
@@ -218,7 +220,7 @@ const PIC_MORE_LINKS=[
  ['network','Sieť'],['infrastructure','Služby / inventár'],['topology','Topology'],
  ['smarthome','Smart Home'],['monitoring','Monitoring'],['automations','Automatiky / Emergency Stop'],
  ['integrations','Integrácie'],['deployment','Deployment'],['settings','Nastavenia'],
- ['approvals','Schválenia'],['budget','Rozpočet AI']
+ ['approvals','Schválenia'],['budget','Rozpočet AI'],['premiumux','Premium UX honesty'],['premiumuxops','Premium UX operations']
 ];
 // Static contract strings for tests/palette (not phantom routes): Overview, Incidents, AI Assistant, Infrastructure
 
@@ -1245,7 +1247,120 @@ resolverIncidents=async function resolverIncidents(root){
  q.addEventListener('input',()=>draw());site.addEventListener('change',()=>draw());vis.addEventListener('change',()=>draw());
  await draw();
 }
-async function jarvisControlPage(root){
+async function adaptiveModelRegistrySettings(parent){
+  const pane=card('JI-12.1 Adaptive AI models','Authenticated registry controls; every change remains digest, lifecycle, acceptance and provider gated.');
+  const body=el('div');
+  const message=el('p','Loading model registry…','muted');
+  body.append(message);
+  pane.append(body);
+  parent.append(pane);
+  const post=async action=>{
+   message.textContent='Applying authenticated registry change…';
+   message.className='muted';
+   try{
+    const result=await request('/model-registry',action);
+    message.textContent=`Success: ${result?.status||result?.action||'registry updated'}. Refreshing evidence…`;
+    message.className='success';
+    await draw();
+   }catch(error){
+    message.textContent=`Registry change failed: ${error?.message||'unavailable'}`;
+    message.className='error';
+   }
+  };
+  const draw=async()=>{
+   try{
+    const data=await request('/model-registry');
+    body.replaceChildren(message);
+    message.textContent='Registry evidence loaded.';
+    message.className='success';
+    const globalModels=Array.isArray(data?.models)?data.models:[];
+    const deploymentModels=Array.isArray(data?.deployment_models)?data.deployment_models:[];
+    const models=[...globalModels,...deploymentModels];
+    const providers=Array.isArray(data?.providers)?data.providers:[];
+    const active=models.filter(model=>['active','validated'].includes(model.state));
+    body.append(statusBadge(data?.feature||'JI-12.1','running'));
+    body.append(el('p',`${models.length} model identity record(s), including ${deploymentModels.length} provider/deployment-scoped · ${providers.length} discovered provider(s) · ${active.length} active/validated model(s)`,'muted'));
+    const activeNames=active.map(model=>model.model).join(', ')||'None';
+    body.append(el('p',`Current active/validated models: ${activeNames}`,'muted'));
+    const refresh=button('Reload registry evidence',draw,'chip');
+    body.append(refresh);
+    if(providers.length){
+     const providerList=el('ul');
+     providers.forEach(provider=>providerList.append(el('li',`${provider.provider} · ${provider.kind} · ${provider.backend} · ${provider.state}`)));
+     body.append(el('h3','Provider discovery evidence'),providerList);
+    }else body.append(el('p','No provider discovery evidence is available.','warning'));
+    const localProviders=providers.filter(provider=>provider.backend==='local'&&provider.state==='active'&&provider.deployment_id);
+    if(localProviders.length){
+     const form=el('form');
+     const modelName=el('input');modelName.required=true;modelName.maxLength=128;modelName.pattern='[A-Za-z0-9._:/-]{1,128}';modelName.setAttribute('aria-label','Model name');
+     const artifactDigest=el('input');artifactDigest.required=true;artifactDigest.minLength=64;artifactDigest.maxLength=64;artifactDigest.pattern='[a-f0-9]{64}';artifactDigest.setAttribute('aria-label','Verified artifact SHA-256');
+     const providerChoice=el('select');providerChoice.setAttribute('aria-label','Observed local provider deployment');
+     localProviders.forEach((provider,index)=>{const option=el('option',`${provider.provider} · ${provider.kind} · ${provider.endpoint} · ${provider.deployment_id}`);option.value=String(index);providerChoice.append(option);});
+     const capabilityChoice=el('select');capabilityChoice.multiple=true;capabilityChoice.setAttribute('aria-label','Model capabilities');
+     ['diagnosis','planning','verification','structured_output','tool_use'].forEach(value=>{const option=el('option',value);option.value=value;option.selected=value==='diagnosis';capabilityChoice.append(option);});
+     const field=(name,control)=>{const label=el('label',name);label.append(control);return label;};
+     const submit=button('Register deployment model',()=>{},'primary');submit.type='submit';
+     form.append(field('Model name',modelName),field('Artifact SHA-256',artifactDigest),field('Active observed local deployment',providerChoice),field('Capabilities (select multiple)',capabilityChoice),submit);
+     form.addEventListener('submit',async event=>{
+      event.preventDefault();submit.disabled=true;
+      try{
+       const provider=localProviders[Number(providerChoice.value)];
+       await post({action:'register',model:modelName.value.trim(),artifact_sha256:artifactDigest.value.trim(),capabilities:Array.from(capabilityChoice.selectedOptions,option=>option.value),provider_id:provider.provider,provider_kind:provider.kind,endpoint:provider.endpoint,deployment_id:provider.deployment_id});
+      }finally{submit.disabled=false;}
+     });
+     body.append(el('h3','Register deployment-scoped candidate'),form,el('p','Discovery identifies a provider but does not verify its model or artifact. Registration creates a candidate only; benchmark and live identity checks are required before inference.','muted'));
+    }else body.append(el('p','No active local deployment identity is available for scoped model registration.','warning'));
+    if(!models.length){
+     body.append(el('p','No models are registered. Register an artifact-bound model candidate for an active observed local deployment.','warning'));
+    }
+    const list=el('ul');
+    models.slice(0,20).forEach(model=>{
+     const scoped=Boolean(model.provider_id);
+     const identity=scoped?{provider_id:model.provider_id,provider_kind:model.provider_kind,endpoint:model.endpoint,deployment_id:model.deployment_id}:{};
+     const scopeLabel=scoped?`${model.provider_id} · ${model.deployment_id} · ${model.endpoint}`:'legacy/global catalog';
+     const row=el('li');
+     row.append(el('span',`${model.model} · ${scopeLabel} · ${model.state} · digest ${String(model.artifact_sha256||'').slice(0,12)}`));
+     const actions=el('span','', 'row');
+     if(!['retired','quarantined'].includes(model.state))actions.append(button('Set active state',()=>{if(window.confirm(`Set ${model.model} active for ${scopeLabel}? Inference eligibility is checked separately.`))post({action:'lifecycle',model:model.model,state:'active',reason:'operator_enabled',...identity});},'chip'));
+     if(!['retired','quarantined'].includes(model.state))actions.append(button('Disable',()=>{if(window.confirm(`Quarantine ${model.model} for ${scopeLabel}? Inference will fail closed for this deployment.`))post({action:'lifecycle',model:model.model,state:'quarantined',reason:'operator_disabled',...identity});},'chip'));
+     if(model.state==='active'||model.state==='validated'){
+      actions.append(button('Revalidate deployment',async()=>{
+       try{
+        const config=await request('/resolver');
+        const current=config?.settings?.local_model||'';
+        if(current!==model.model)throw new Error('Model is not the configured active model');
+        if(!window.confirm(`Revalidate ${model.model} against the live Ollama deployment? A fresh benchmark and policy checks are still required.`))return;
+        await post({action:'revalidate',model:model.model,expected_current:current,identity_reviewed:true,...identity});
+       }catch(error){message.textContent=`Model revalidation failed: ${error?.message||'unavailable'}`;message.className='error';}
+      },'chip'));
+      actions.append(button('Retire',()=>{if(window.confirm(`Retire ${model.model} for ${scopeLabel}? Retired models cannot be reactivated.`))post({action:'lifecycle',model:model.model,state:'retired',reason:'operator_retired',...identity});},'chip'));
+     }
+     row.append(actions);list.append(row);
+    });
+    body.append(el('h3','Lifecycle and retirement warnings'),list);
+    const capability=el('select');
+    capability.setAttribute('aria-label','Required model capability');
+    ['diagnosis','planning','verification','structured_output','tool_use'].forEach(value=>{const option=el('option',value);option.value=value;capability.append(option);});
+    const selection=el('p','','muted');
+    const check=button('Check eligible model',async()=>{
+     check.disabled=true;
+     selection.textContent='Checking registry eligibility…';
+     try{
+      const result=await request('/model-registry',{action:'select',capability:capability.value});
+      selection.textContent=result?.model?`Eligible model: ${result.model}.${result.live_artifact_verified?' Live artifact identity verified for the configured deployment.':''} This check does not change the active selection.`:'No eligible model found; this check does not change the active selection.';
+     }catch(error){
+      selection.textContent=`Eligibility check failed: ${error?.message||'unavailable'}`;
+     }finally{check.disabled=false;}
+    },'primary');
+    body.append(capability,check,selection);
+    body.append(el('p','Promotion and rollback are available in the existing model registry controls. Benchmark execution, budget changes and provider configuration are not available in this panel.','muted'));
+   }catch(error){
+    body.replaceChildren(el('p','Model registry unavailable — no model state inferred.','warning'),button('Retry',draw,'chip'));
+   }
+  };
+  await draw();
+ }
+ async function jarvisControlPage(root){
  // UX-FIX-06: conversational JARVIS first; control/lifecycle secondary under details.
  pageHeader(root,'JARVIS','Konverzácia s evidenciou · nič sa nevykoná bez politiky.');
  const pageQuery=currentNavQuery();
@@ -1277,7 +1392,7 @@ async function jarvisControlPage(root){
  wrap.append(controls);
  await resolverSettings(controlPane);
  await aiQualitySettings(controlPane);
- modelRegistrySettings(controlPane);
+ adaptiveModelRegistrySettings(controlPane);
  const hybridCard=card('Hybrid AI','Odporúčania nikdy neautorizujú mutácie.');
  hybridCard.append(skeletonBlock(1));
  controlPane.append(hybridCard);
@@ -1471,6 +1586,178 @@ integrationsPage=async function integrationsPage(root){
   body.replaceChildren(errorState('Integration settings unavailable: '+(e.message||e)));
  }
 };
+async function premiumUxHonestyPage(root){
+ /* Phase 10 READY — honesty panels + feature-status; never invent ACCEPTED / Final Acceptance. */
+ pageHeader(root,'Premium UX acceptance','READY honesty harness. Software green ≠ production GO. Final Acceptance is never declared here.');
+ const goCard=card('Production GO / NO-GO','Default NO-GO. Operator authorization required — this UI never flips GO.');
+ goCard.append(statusBadge('NO-GO','warning'),statusBadge('production_go=false','unknown'),statusBadge('final_acceptance=false','unknown'));
+ goCard.append(el('p','CI / Extended / candidate smoke do not authorize merge, deploy, NUC, Exact, or physical writes.','muted premium-ux-honesty'));
+ goCard.append(button('Open operational screens',()=>navigate('premiumuxops'),'primary'));
+ root.append(goCard);
+ const panelCard=card('Honesty panels','Unavailable / unknown are first-class. Healthy-empty inventory is refused.');
+ const featureCard=card('Feature status','Slice vocabulary refuses false ACCEPTED claims without operator GO + IMPLEMENTED_AND_VERIFIED. Hermetic-only ACCEPTED is allowed and is not production GO.');
+ const checkCard=card('Acceptance checklist (as code)','P10-A1…P10-A8 — fail closed; skip-as-pass forbidden.');
+ root.append(panelCard,featureCard,checkCard);
+ const refuseAccepted=(row)=>{
+  if(!row||typeof row!=='object')return row;
+  /* Keep hermetic_only ACCEPTED; strip false production ACCEPTED. */
+  if(row.slice_status==='ACCEPTED'&&!row.operator_go&&!row.hermetic_only){
+   return {...row,slice_status:'DEPENDENCY_BLOCKED',honesty_status:'BLOCKED',detail:(row.detail||'')+' · false_accepted_refused_in_ui'};
+  }
+  return row;
+ };
+ try{
+  let pack=null;
+  try{pack=await request('/api/premium-ux/status');}catch(_e){pack=await request('/premium-ux/status');}
+  if(pack?.go_nogo?.decision==='GO'||pack?.production_go===true||pack?.final_acceptance===true){
+   goCard.append(el('p','Backend attempted GO/Final Acceptance — UI refuses and keeps NO-GO.','error premium-ux-honesty'));
+  }else{
+   goCard.append(el('p','Decision: '+(pack?.go_nogo?.decision||'NO_GO')+' · reasons: '+((pack?.go_nogo?.reasons||[]).join(', ')||'operator_go_not_granted'),'muted'));
+  }
+  let panels=[];
+  try{panels=(await request('/api/premium-ux/honesty-panels')).honesty_panels||[];}catch(_e){
+   try{panels=(await request('/premium-ux/honesty-panels')).honesty_panels||[];}catch(__e){panels=[];}
+  }
+  if(!panels.length){
+   panelCard.append(statusBadge('unavailable','warning'),emptyState('Honesty panels unavailable — not healthy-empty.'));
+  }else{
+   for(const p of panels){
+    const tone=p.state==='live'?'healthy':(p.state==='unavailable'||p.state==='unknown'?'warning':'unknown');
+    panelCard.append(el('p',(p.title||p.panel_id)+' · '+p.state+(p.ran?' · ran':' · ran:false')+' — '+(p.summary||''),tone==='healthy'?'':'muted'));
+  }
+  }
+  let features=[];
+  try{features=(await request('/api/premium-ux/feature-status')).feature_status||[];}catch(_e){
+   try{features=(await request('/premium-ux/feature-status')).feature_status||[];}catch(__e){features=[];}
+  }
+  features=features.map(refuseAccepted);
+  if(!features.length){
+   featureCard.append(statusBadge('unavailable','warning'),emptyState('Feature-status surface unavailable.'));
+  }else{
+   for(const f of features){
+    featureCard.append(el('p',(f.feature_id||'?')+' · '+f.slice_status+' / '+f.honesty_status+(f.operator_go?'':' · operator_go=false'),'muted'));
+   }
+  }
+  let checks=[];
+  try{checks=(await request('/api/premium-ux/acceptance')).acceptance_checklist||[];}catch(_e){
+   try{checks=(await request('/premium-ux/acceptance')).acceptance_checklist||[];}catch(__e){checks=[];}
+  }
+  if(!checks.length){
+   checkCard.append(statusBadge('unavailable','warning'),emptyState('Acceptance checklist unavailable — criteria not marked pass.'));
+  }else{
+   for(const c of checks){
+    checkCard.append(el('p',c.id+' · '+(c.passed?'PASS':'FAIL')+' — '+(c.title||'')+' · '+(c.detail||''),c.passed?'':'muted'));
+   }
+  }
+ }catch(e){
+  panelCard.append(statusBadge('unavailable','warning'),emptyState('Premium UX API unavailable: '+(e.message||e)+' — nothing invented as ACCEPTED.'));
+ }
+ root.append(el('p','Emergency Stop clear from UI remains forbidden without authority. Physical writes stay false.','muted premium-ux-honesty'));
+}
+async function premiumUxOperationsPage(root){
+ /* Workstream I — operational screens on runtime feature services (admin session). */
+ pageHeader(root,'Premium UX operations','Twin · incidents · predictions · remediation sim · network · backup · security. Sensitive reads require administrator session. Unavailable ≠ healthy-empty.');
+ const gate=card('Secure access','Unauthenticated GET of operational compose is refused. Session cookie / admin token required.');
+ gate.append(statusBadge('authZ required','warning'),statusBadge('physical_writes=false','unknown'),statusBadge('production_go=false','unknown'));
+ gate.append(button('Honesty / acceptance',()=>navigate('premiumux'),'ds-btn'));
+ root.append(gate);
+ const grid=el('div',undefined,'widget-grid premium-ux-ops');
+ root.append(grid);
+ const screenMeta=[
+  ['digital_twin','Digital Twin','/digital-twin-brief','infrastructure'],
+  ['incidents','Incidents','/incident-center','incidents'],
+  ['predictions','Predictions','/capacity-predictions','monitoring'],
+  ['remediation_simulation','Remediation simulation','/infrastructure-simulation','simulation'],
+  ['network_health','Network health','/wan-health','network'],
+  ['backup_status','Backup status','/recovery-readiness','deployment'],
+  ['security_posture','Security posture','/hybrid-ai','jarvis']
+ ];
+ const cards={};
+ for(const [id,title,path,nav] of screenMeta){
+  const c=card(title,'Source '+path+' · state unknown until evidence loads');
+  c.dataset.screenId=id;
+  c.append(statusBadge('loading','unknown'));
+  c.append(button('Open workspace',()=>navigate(nav),'ds-btn sm'));
+  cards[id]=c;grid.append(c);
+ }
+ function paint(screen){
+  const c=cards[screen.screen_id];if(!c)return;
+  c.replaceChildren();
+  c.append(el('h3',screen.title||screen.screen_id));
+  const st=screen.state||'unavailable';
+  const tone=st==='live'?'healthy':(st==='unavailable'||st==='unknown'?'warning':'unknown');
+  c.append(statusBadge(st,tone));
+  if(screen.error_id)c.append(statusBadge('error_id '+screen.error_id,'warning'));
+  c.append(el('p',screen.summary||'No summary','muted premium-ux-honesty'));
+  c.append(el('p','source '+((screen.source_path)||'—')+' · sensitive='+String(screen.sensitive!==false),'muted'));
+  const meta=screenMeta.find(x=>x[0]===screen.screen_id);
+  if(meta)c.append(button('Open workspace',()=>navigate(meta[3]),'primary'));
+ }
+ const authDenied=(msg)=>/401|403|administrator_authorization_required|administrator authorization required|administrator session required|unauthorized|forbidden/i.test(String(msg||''));
+ const lockUnauthorized=()=>{
+  gate.append(statusBadge('unauthorized','warning'),emptyState('Operational compose refused — administrator session required (error_id: administrator_authorization_required). No sensitive rows shown.'));
+  for(const c of Object.values(cards)){
+   c.replaceChildren();
+   c.append(statusBadge('auth_required','warning'),emptyState('Screen locked until authorized.'));
+  }
+ };
+ try{
+  let ops=null;
+  try{ops=await request('/api/premium-ux/operations');}
+  catch(e){
+   const msg=String(e.message||e);
+   if(authDenied(msg)){
+    lockUnauthorized();
+    return;
+   }
+   try{ops=await request('/premium-ux/operations');}
+   catch(e2){
+    if(authDenied(e2.message||e2)||authDenied(msg)){
+     lockUnauthorized();
+     return;
+    }
+    throw e;
+   }
+  }
+  if(ops?.screens?.length){
+   for(const s of ops.screens)paint(s);
+   gate.append(el('p','Compose live='+(ops.live_count??'—')+' · unavailable='+(ops.unavailable_count??'—')+' · unknown='+(ops.unknown_count??'—'),'muted'));
+  }else{
+   gate.append(statusBadge('unavailable','warning'),emptyState('Operations pack returned no screens — not invented as healthy.'));
+  }
+ }catch(e){
+  if(authDenied(e.message||e)){
+   lockUnauthorized();
+   return;
+  }
+  gate.append(statusBadge('unavailable','warning'),emptyState('Operations API unavailable: '+(e.message||e)));
+  return;
+ }
+ /* Hydrate JI endpoints only after authorized compose succeeds — never after auth deny. */
+ async function hydrate(path,screenId,mapFn){
+  const c=cards[screenId];if(!c)return;
+  try{
+   const payload=await request(path);
+   const mapped=mapFn(payload);
+   if(mapped)paint(mapped);
+  }catch(e){
+   const err=String(e.message||e);
+   if(!c.querySelector('.empty-state')&&!/auth/i.test(err)){
+    /* Keep compose paint; annotate JI miss without inventing live. */
+    c.append(el('p','Direct '+path+' unavailable: '+err,'muted'));
+   }
+  }
+ }
+ await Promise.all([
+  hydrate('/digital-twin-brief','digital_twin',p=>({screen_id:'digital_twin',title:'Digital Twin',state:(p?.claims||[]).some(c=>c.kind==='confirmed')?'live':'unknown',summary:p?.ok===false?(p.error||'twin unavailable'):((p?.claims||[]).length?((p.claims||[]).length+' claim(s)'):'Twin brief reachable; no confirmed claims'),source_path:'/digital-twin-brief',error_id:p?.error||p?.error_id||null,sensitive:true})),
+  hydrate('/incident-center','incidents',p=>({screen_id:'incidents',title:'Incidents',state:p?.ok===false?'unavailable':((p?.active_incidents||[]).length?'live':'unknown'),summary:p?.ok===false?(p.error||'incidents unavailable'):('Active '+(p?.active_incidents?.length??'—')+' · trusted='+String(p?.counts_trusted??'unknown')),source_path:'/incident-center',error_id:p?.error||null,sensitive:true})),
+  hydrate('/capacity-predictions','predictions',p=>{const rows=Array.isArray(p)?p:(p?.forecasts||[]);return{screen_id:'predictions',title:'Predictions',state:p?.enabled===false?'unknown':(rows.length?'live':'unknown'),summary:p?.enabled===false?'Predictions disabled — none invented':(rows.length?rows.length+' forecast(s)':'No enrolled forecasts'),source_path:'/capacity-predictions',error_id:p?.reason||p?.error_id||null,sensitive:true};}),
+  hydrate('/wan-health','network_health',p=>{const rows=Array.isArray(p)?p:(p?.items||p?.probes||[]);return{screen_id:'network_health',title:'Network health',state:rows.length?'live':'unknown',summary:rows.length?rows.length+' WAN probe row(s)':'No enrolled WAN observations',source_path:'/wan-health',sensitive:true};}),
+  hydrate('/recovery-readiness','backup_status',p=>{const rows=Array.isArray(p)?p:(p?.items||[]);return{screen_id:'backup_status',title:'Backup status',state:rows.length?'live':'unknown',summary:rows.length?rows.length+' recovery check(s) · restore not verified':'No enrolled recovery checks',source_path:'/recovery-readiness',sensitive:true};}),
+  hydrate('/hybrid-ai','security_posture',p=>({screen_id:'security_posture',title:'Security posture',state:(p?.health?.status==='ok'||p?.health?.status==='healthy')?'live':(p?'unknown':'unavailable'),summary:p?.selection?.mode?('Hybrid mode '+p.selection.mode+' · health '+(p?.health?.status||'unobserved')):'Hybrid AI snapshot advisory only',source_path:'/hybrid-ai',sensitive:true})),
+  hydrate('/infrastructure-simulation','remediation_simulation',p=>({screen_id:'remediation_simulation',title:'Remediation simulation',state:p&&p.ok!==false?'unknown':'unavailable',summary:'Simulation is never physical acceptance · automatic_write='+String(p?.automatic_write===true),source_path:'/infrastructure-simulation',error_id:p?.error||p?.error_id||null,sensitive:true}))
+ ]);
+}
 async function deploymentPage(root){
  head(root,'Deployment Center','One authorized signed install path. Preflight stays inside deploy — no separate manual preflight.');
  const stages=['Validation','Backup','Installation','Migration','Startup','Health verification','Completed or rollback'];
@@ -1501,6 +1788,7 @@ async function deploymentPage(root){
  notes.append(el('p','Release notes and backup history live with the signed install on the host (`deploy/install.sh` → `scripts/deploy.py`). This console does not bypass signed release authorization.','muted'));
  notes.append(button('Production readiness registry',()=>navigate('readiness')));
  notes.append(button('Platform health',()=>navigate('plathealth')));
+ notes.append(button('Premium UX honesty',()=>navigate('premiumux')));
  root.append(notes);
  const action=card('Authorized deployment');
  const sha=el('input');sha.placeholder='Paste exact release SHA to acknowledge';sha.autocomplete='off';
@@ -1565,6 +1853,8 @@ resolverSettingsPage=async function resolverSettingsPage(root){
   if(id==='integrations'||id==='jira'){integrationsPage(pane);return;}
   if(id==='backup'){pane.append(card('Backup and rollback','Use signed host install/rollback scripts. This console never bypasses release authorization.'),button('Open deployment',()=>navigate('deployment'),'primary'));return;}
   if(id==='deployment'){deploymentPage(pane);return;}
+  if(id==='premium_ux'){premiumUxHonestyPage(pane);return;}
+  if(id==='premium_ux_ops'){premiumUxOperationsPage(pane);return;}
   if(id==='network'){pane.append(el('p','Network and device panels','muted'));const row=el('div',undefined,'chip-row');for(const [t,p,q] of [['Infrastructure','infrastructure',{}],['Internet','internet',{}],['DNS','dns',{}],['Topology','infrastructure',{view:'topology'}]])row.append(button(t,()=>navigate(p,q),'chip'));pane.append(row);return;}
   if(id==='notifications'){pane.append(card('Notifications','Alert routing remains server-enrolled. Use Integrations for Jira/notification credentials.'),button('Integrations',()=>navigate('integrations'),'primary'));return;}
   if(id==='security'||id==='administrator'||id==='authentication'){const c=card('Administrator account');
@@ -1640,6 +1930,39 @@ async function monitoringCommandPage(root){
   capCard.append(statusBadge('unavailable','warning'),emptyState('Capacity forecasts unavailable — endpoint did not respond.'));
  }
  root.append(capCard);
+ const backupCard=card('Backup / recovery status','Existing backup metadata only. Restore verification is not claimed.');
+ root.append(backupCard);
+ try{
+  const rows=await request('/recovery-readiness');
+  const list=Array.isArray(rows)?rows:(rows?.items||[]);
+  if(!list.length){
+   backupCard.append(statusBadge('unknown','unknown'),emptyState('No enrolled recovery checks — restore not verified.'));
+  }else{
+   for(const row of list.slice(0,6)){
+    const a=row.assessment||{};
+    const section=el('div',undefined,'stack');
+    section.append(el('strong',row.device||row.id||'Device'),statusBadge(a.status||row.status||'unknown','warning'));
+    section.append(el('p','Restore verification: not established','muted'));
+    backupCard.append(section);
+   }
+  }
+ }catch(e){
+  backupCard.append(statusBadge('unavailable','warning'),emptyState('Recovery readiness unavailable: '+(e.message||e)));
+ }
+ const secCard=card('Security / Hybrid AI posture','Advisory snapshot — local/cloud routing evidence only.');
+ root.append(secCard);
+ try{
+  const hybrid=await request('/hybrid-ai');
+  if(!hybrid){
+   secCard.append(statusBadge('unavailable','warning'),emptyState('Hybrid AI posture unavailable.'));
+  }else{
+   const mode=hybrid?.selection?.mode||hybrid?.mode||'unknown';
+   secCard.append(statusBadge('mode '+mode,'unknown'),el('p','Physical writes stay false. Prompt-injection / redaction defenses remain server-side.','muted'));
+  }
+ }catch(e){
+  secCard.append(statusBadge('unavailable','warning'),emptyState('Security posture unavailable: '+(e.message||e)));
+ }
+ secCard.append(button('Premium UX operations',()=>navigate('premiumuxops'),'ds-btn'));
 }
 async function smarthomeCommandPage(root){
  pageHeader(root,'Smart Home','Capability discovery is observe-only. Unsupported writes are never attempted.');
@@ -1669,16 +1992,49 @@ async function smarthomeCommandPage(root){
  root.append(optional);
 }
 async function networkCommandPage(root){
- pageHeader(root,'Network','WAN, DNS, Wi-Fi and MikroTik evidence surfaces.');
+ pageHeader(root,'Network','WAN, DNS, Wi-Fi and MikroTik evidence surfaces — live probes when enrolled.');
  const grid=el('div',undefined,'widget-grid');
  for(const [title,desc,page] of [
   ['Internet / WAN','Starlink & Teltonika evidence','internet'],
   ['DNS','Technitium redundancy','dns'],
   ['Packet Path','Path reconstruction','packetpath'],
   ['DNS Resolution','Resolution explorer','dnsresolve'],
-  ['Infrastructure','Routers, switches, APs','infrastructure']
+  ['Infrastructure','Routers, switches, APs','infrastructure'],
+  ['Premium UX operations','Auth-gated compose of network + twin + DR','premiumuxops']
  ]){const c=card(title,desc);c.append(button('Open',()=>navigate(page),'primary'));grid.append(c);}
  root.append(grid);
+ const wanCard=card('WAN health (live)','Independent enrolled probe series. No automatic failover or route changes.');
+ root.append(wanCard);
+ try{
+   const rows=await request('/wan-health');
+  const list=Array.isArray(rows)?rows:(rows?.items||rows?.probes||[]);
+  if(!list.length){
+   wanCard.append(statusBadge('unknown','unknown'),emptyState('No enrolled WAN observations — not healthy-empty.'));
+  }else{
+   wanCard.append(statusBadge(list.length+' probes','healthy'));
+   for(const r of list.slice(0,8)){
+    const section=el('div',undefined,'stack');
+    section.append(el('strong',r.id||r.name||'WAN probe'),statusBadge(r.status||'unknown',r.status==='ok'||r.status==='healthy'?'healthy':'warning'));
+    section.append(el('p','Reachable '+(r.reachable_probes??'unknown')+' / 3 · DNS '+(r.dns_success??'unknown'),'muted'));
+    wanCard.append(section);
+   }
+  }
+ }catch(e){
+  wanCard.append(statusBadge('unavailable','warning'),emptyState('WAN health unavailable: '+(e.message||e)));
+ }
+ const policyCard=card('WAN policy brief','Advisory only — never overwrites Multi-WAN v10.');
+ root.append(policyCard);
+ try{
+  const brief=await request('/wan-policy-brief');
+  policyCard.append(statusBadge(brief?.overwrites_multiwan_v10===true?'overwrite claimed':'no overwrite','warning'));
+  if(brief?.claims?.length){
+   for(const c of brief.claims.slice(0,6))policyCard.append(el('p',(c.kind||'claim')+': '+(c.text||''),'muted'));
+  }else{
+   policyCard.append(emptyState('No WAN policy claims yet.'));
+  }
+ }catch(e){
+  policyCard.append(statusBadge('unavailable','warning'),emptyState('WAN policy brief unavailable: '+(e.message||e)));
+ }
 }
 Object.assign(PAGES,{
  home:'Domov',overview:'Overview',infrastructure:'Infra',topology:'Topology',
@@ -1691,7 +2047,8 @@ Object.assign(PAGES,{
  dnsresolve:'DNS Resolution Explorer',simulation:'Infrastructure Simulation Lab',replay:'Historical Incident Replay',
  opmemory:'Operational Memory',offline:'Offline Emergency Mode',watchdog:'Control Plane Watchdog',
  recpackage:'Emergency Recovery Package',automation:'Automations',profiles:'Infrastructure Profiles',
- maintprep:'Maintenance Preparation',plathealth:'Platform Health',readiness:'Production Readiness'
+ maintprep:'Maintenance Preparation',plathealth:'Platform Health',readiness:'Production Readiness',
+ premiumux:'Premium UX honesty',premiumuxops:'Premium UX operations'
 });
 Object.assign(renderers,{
  home:homePage,overview:homePage,dashboard:homePage,
@@ -1705,6 +2062,8 @@ Object.assign(renderers,{
  network:networkCommandPage,
  integrations:integrationsPage,
  deployment:deploymentPage,
+ premiumux:premiumUxHonestyPage,
+ premiumuxops:premiumUxOperationsPage,
  settings:resolverSettingsPage,
  more:morePage
 });

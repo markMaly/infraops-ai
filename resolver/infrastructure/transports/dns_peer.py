@@ -9,6 +9,7 @@ mutates Technitium or production DNS. PRODUCTION_* registries stay untouched.
 """
 from __future__ import annotations
 
+import errno
 import socket
 import threading
 from typing import Callable
@@ -21,6 +22,11 @@ import dns.rcode
 import dns.rdata
 import dns.rdatatype
 import dns.rrset
+
+# UDP binds ephemeral first, then TCP must claim the same port. Another
+# process (or a prior leaked responder) can race the TCP bind → EADDRINUSE.
+# Retry the UDP+TCP pair so hermetic audits (AUD-007) stay deterministic.
+_DNS_BIND_ATTEMPTS = 32
 
 
 class IsolatedDnsResponder:
@@ -117,24 +123,61 @@ class IsolatedDnsResponder:
                 continue
 
     def start(self) -> "IsolatedDnsResponder":
-        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        udp.bind((self.host, 0))
-        self.port = udp.getsockname()[1]
-        self._udp = udp
+        last_err: OSError | None = None
+        for _attempt in range(_DNS_BIND_ATTEMPTS):
+            udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                # Prefer dual ephemeral bind when the OS allows sharing the
+                # chosen port; fall back to UDP-first then TCP on same port.
+                udp.bind((self.host, 0))
+                port = int(udp.getsockname()[1])
+                try:
+                    tcp.bind((self.host, port))
+                except OSError as exc:
+                    if exc.errno not in (errno.EADDRINUSE, getattr(errno, "EADDRNOTAVAIL", -1)):
+                        raise
+                    last_err = exc
+                    try:
+                        udp.close()
+                    except OSError:
+                        pass
+                    try:
+                        tcp.close()
+                    except OSError:
+                        pass
+                    continue
+                tcp.listen(8)
+            except OSError:
+                try:
+                    udp.close()
+                except OSError:
+                    pass
+                try:
+                    tcp.close()
+                except OSError:
+                    pass
+                raise
 
-        tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        tcp.bind((self.host, self.port))
-        tcp.listen(8)
-        self._tcp = tcp
-        self._serving = True
+            self.port = port
+            self._udp = udp
+            self._tcp = tcp
+            self._serving = True
+            self._stop.clear()
 
-        for target in (self._serve_udp, self._serve_tcp):
-            thread = threading.Thread(target=target, daemon=True)
-            thread.start()
-            self._threads.append(thread)
-        return self
+            for target in (self._serve_udp, self._serve_tcp):
+                thread = threading.Thread(target=target, daemon=True)
+                thread.start()
+                self._threads.append(thread)
+            return self
+
+        raise OSError(
+            errno.EADDRINUSE,
+            f"isolated_dns_bind_exhausted after {_DNS_BIND_ATTEMPTS} attempts"
+            + (f": {last_err}" if last_err else ""),
+        )
 
     def stop(self) -> None:
         self._stop.set()

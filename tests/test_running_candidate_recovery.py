@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -37,6 +38,7 @@ class RecoveryBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "namespace_artifact_not_on_cmdline"):
             readiness.verify_running_process_identity(process_specs=[spec], identity_reader=reader)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux deployment symlink security")
     def test_env_merge_rejects_symlink(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "target"
@@ -47,6 +49,7 @@ class RecoveryBoundaryTests(unittest.TestCase):
                 deps._merge_env(link, {"INFRAOPS_OPERATING_MODE": "shadow"}, deploy.atomic_write)
             self.assertEqual(path.read_text(), "unchanged")
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux boot ID and deployment filesystem")
     def test_apply_lock_writes_boot_owned_marker(self):
         with tempfile.TemporaryDirectory() as temp:
             config = {"state_path": str(Path(temp) / "state.json")}
@@ -61,6 +64,7 @@ class RecoveryBoundaryTests(unittest.TestCase):
                 self.assertTrue(deploy.apply_lock_owner_alive(lock.path))
             self.assertFalse(lock.path.exists())
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux boot ID and deployment filesystem")
     def test_reconcile_never_deletes_active_apply_lock(self):
         with tempfile.TemporaryDirectory() as temp:
             config = {

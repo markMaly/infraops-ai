@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import importlib.util
 import re
 from pathlib import Path
 
@@ -271,18 +272,37 @@ def _inject_infraops_main_startup(source: str) -> str:
     return source[:idx] + "".join(startup)
 
 
+def _apply_phase10_premium_ux(source: str) -> str:
+    """Fold Phase 10 Premium UX routes into the 2.38.1 generated agent.
+
+    Deploy/generate chain ends at v2381; without this fold the UI hashes exist
+    but /api/premium-ux* 404s. Idempotent. production_go stays false.
+    """
+    upgrade_path = ROOT / "upgrades" / "upgrade-infraops-v239-phase10.py"
+    spec = importlib.util.spec_from_file_location(
+        "upgrade_v239_phase10_from_v2381", upgrade_path
+    )
+    if spec is None or spec.loader is None:
+        raise ValueError("phase10_upgrade_load_failed")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.patch_source(source)
+
+
 def patch_agent(source: str) -> str:
     if '"version":"2.38.1"' in source or "'version': '2.38.1'" in source:
         # Idempotent re-entry.
         source = _fix_import_time_http(source)
         source = _qualify_connect_collisions(source)
         source = _inject_infraops_main_startup(source)
+        source = _apply_phase10_premium_ux(source)
         compile(source, "app.py", "exec")
         return source
     source = _fix_import_time_http(source)
     source = _qualify_connect_collisions(source)
     source = _bump_version(source)
     source = _inject_infraops_main_startup(source)
+    source = _apply_phase10_premium_ux(source)
     compile(source, "app.py", "exec")
     return source
 

@@ -63,7 +63,10 @@ from resolver.domain.contracts.events import (
     infrastructure_event,
 )
 from resolver.domain.policies.enforcement import evaluate_and_enforce
-from resolver.infrastructure.persistence.event_store import SqliteEventStore
+from resolver.infrastructure.persistence.event_store import (
+    SqliteEventStore,
+    _event_identity_matches,
+)
 
 # Re-export for tests / callers (EDA-010 redesign surface).
 __all__ = (
@@ -257,6 +260,11 @@ class SqliteEventBus:
         self.policy_context = policy_context or BusPolicyContext.fail_closed_default()
         # ARCH-005: test-only fault injection on protected port (never production default).
         self.allow_test_faults = bool(allow_test_faults)
+        self.bus_path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.bus_path)) as policy_probe:
+            self._policy_table_existed_before_schema = policy_probe.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='bus_runtime_policy'"
+            ).fetchone() is not None
         # SEC-002: trusted compensation verifier (None → deny compensated resolve).
         self.compensation_verifier: CompensationVerifier | None = None
         # ARCH-006: process cache of consumed request ids (durable table is source of truth).
@@ -305,6 +313,12 @@ class SqliteEventBus:
         self.policy_context = updated
         self._trace("policy_context_set", source=context.source, policy_generation=new_gen)
 
+    @staticmethod
+    def _parse_durable_policy_generation(value: Any) -> int:
+        if not isinstance(value, str) or not value.isascii() or not value.isdigit():
+            raise RuntimeError("policy_generation_invalid")
+        return int(value)
+
     def _load_or_init_durable_policy_generation(self, seed: int) -> int:
         """ARCH-006: durable policy generation shared by all workers on this DB."""
         with closing(self._connect()) as db:
@@ -314,6 +328,8 @@ class SqliteEventBus:
                     "SELECT value FROM bus_runtime_policy WHERE key='policy_generation'"
                 ).fetchone()
                 if row is None:
+                    if self._policy_table_existed_before_schema:
+                        raise RuntimeError("policy_generation_missing")
                     gen = max(0, int(seed or 0))
                     db.execute(
                         """
@@ -323,21 +339,23 @@ class SqliteEventBus:
                         (str(gen), time.time()),
                     )
                 else:
-                    gen = int(row[0] or 0)
+                    gen = self._parse_durable_policy_generation(row[0])
                 db.execute("COMMIT")
             except Exception:
                 db.execute("ROLLBACK")
                 raise
         return int(gen)
 
-    def _read_durable_policy_generation(self, db: sqlite3.Connection | None = None) -> int:
+    def _read_durable_policy_generation(
+        self, db: sqlite3.Connection | None = None
+    ) -> int | None:
         own = db is None
         conn = db if db is not None else self._connect()
         try:
             row = conn.execute(
                 "SELECT value FROM bus_runtime_policy WHERE key='policy_generation'"
             ).fetchone()
-            return int(row[0] or 0) if row is not None else int(self._policy_generation)
+            return self._parse_durable_policy_generation(row[0]) if row is not None else None
         finally:
             if own:
                 conn.close()
@@ -349,7 +367,9 @@ class SqliteEventBus:
                 row = db.execute(
                     "SELECT value FROM bus_runtime_policy WHERE key='policy_generation'"
                 ).fetchone()
-                current = int(row[0] or 0) if row is not None else int(self._policy_generation)
+                if row is None:
+                    raise RuntimeError("policy_generation_missing")
+                current = self._parse_durable_policy_generation(row[0])
                 new_gen = current + 1
                 db.execute(
                     """
@@ -382,6 +402,7 @@ class SqliteEventBus:
         with closing(sqlite3.connect(self.bus_path)) as db:
             db.executescript(
                 """
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS bus_outbox (
                     outbox_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     event_id TEXT NOT NULL,
@@ -499,6 +520,36 @@ class SqliteEventBus:
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.bus_path, timeout=30.0)
 
+    def _execution_policy_alive(self, expected_generation: int) -> bool:
+        policy = self.policy_context
+        if not isinstance(policy, BusPolicyContext):
+            return False
+        if policy.unknown_safety_fields() or policy.emergency_stop or policy.unified_stop_active:
+            return False
+        if policy.action_authorized is not True or policy.fencing_ok is not True:
+            return False
+        if int(self._policy_generation) != int(expected_generation):
+            return False
+        return self._read_durable_policy_generation() == int(expected_generation)
+
+    def _validate_policy_generation_on_conn(
+        self, db: sqlite3.Connection, ctx: ExecutionContext
+    ) -> None:
+        policy = self.policy_context
+        if not isinstance(policy, BusPolicyContext):
+            raise LeaseCancelledError("execution_policy_unavailable")
+        if policy.unknown_safety_fields():
+            raise LeaseCancelledError("execution_policy_unknown")
+        if policy.emergency_stop or policy.unified_stop_active:
+            raise LeaseCancelledError("emergency_stop_active")
+        if policy.action_authorized is not True or policy.fencing_ok is not True:
+            raise LeaseCancelledError("execution_policy_revoked")
+        expected = int(ctx.policy_generation)
+        if int(self._policy_generation) != expected:
+            raise LeaseCancelledError("policy_generation_changed")
+        if self._read_durable_policy_generation(db) != expected:
+            raise LeaseCancelledError("policy_generation_missing_or_changed")
+
     def _validate_ownership_on_conn(
         self,
         db: sqlite3.Connection,
@@ -609,6 +660,7 @@ class SqliteEventBus:
         allow_noop: bool = False,
         require_durable_ack: bool = False,
         mutates: bool = False,
+        enforce_execution_policy: bool = True,
         authoritative_event: Mapping[str, Any] | None = None,
         allowed_projections: frozenset[str] | None = None,
     ) -> dict[str, Any]:
@@ -749,6 +801,8 @@ class SqliteEventBus:
             db.execute("BEGIN IMMEDIATE")
             try:
                 self._validate_ownership_on_conn(db, ctx)
+                if enforce_execution_policy:
+                    self._validate_policy_generation_on_conn(db, ctx)
                 if ctx.cancelled():
                     raise LeaseCancelledError(ctx.cancel_reason())
                 ledger = UowEvidenceLedger(
@@ -783,6 +837,8 @@ class SqliteEventBus:
                 ledger.mark_finalized(applied)
                 # Re-validate after effect — stale ownership must ROLLBACK writes.
                 self._validate_ownership_on_conn(db, ctx)
+                if enforce_execution_policy:
+                    self._validate_policy_generation_on_conn(db, ctx)
                 if ctx.cancelled():
                     raise LeaseCancelledError(ctx.cancel_reason())
                 public_applied = strip_seal_for_public(applied)
@@ -833,6 +889,7 @@ class SqliteEventBus:
         event: Mapping[str, Any],
         *,
         _fail_after_append: bool = False,
+        _admit: Callable[[sqlite3.Connection], None] | None = None,
     ) -> dict[str, Any]:
         """Persist + enqueue atomically when store and bus share one SQLite file.
 
@@ -858,12 +915,18 @@ class SqliteEventBus:
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
+                if _admit is not None:
+                    if not self.persist_on_publish:
+                        raise RuntimeError("atomic_event_publish_required")
+                    _admit(db)
                 if self.persist_on_publish:
                     store_result = self.store.append_on_connection(db, row)
                     row = dict(store_result.get("row") or row)
                     sequence = int(store_result["sequence"])
                     appended = bool(store_result.get("appended"))
                     row["sequence"] = sequence
+                    if _admit is not None and not appended:
+                        raise RuntimeError("incident_event_conflict")
                 if _fail_after_append:
                     raise RuntimeError("injected_crash_after_append")
 
@@ -871,12 +934,17 @@ class SqliteEventBus:
                 aggregate_id = str(row.get("subject") or row.get("aggregate_id") or "unknown")
                 dup = db.execute(
                     """
-                    SELECT outbox_id FROM bus_outbox
-                    WHERE event_id=? AND status IN ('pending','processing','retry')
+                    SELECT outbox_id, body FROM bus_outbox
+                    WHERE event_id=? ORDER BY outbox_id ASC LIMIT 1
                     """,
                     (str(row["event_id"]),),
                 ).fetchone()
                 if dup:
+                    prior = json.loads(dup[1])
+                    if not isinstance(prior, dict) or not _event_identity_matches(prior, row):
+                        raise ValueError("event_id_identity_conflict")
+                    if _admit is not None:
+                        raise RuntimeError("incident_outbox_conflict")
                     db.execute("COMMIT")
                     return {
                         "ok": True,
@@ -1682,6 +1750,78 @@ class SqliteEventBus:
                 raise
         return row is not None
 
+    def consumer_delivery_lease_live(
+        self,
+        *,
+        consumer_id: str,
+        event_id: str,
+        fencing_token: int,
+    ) -> bool:
+        """False when the durable consumer claim is missing or no longer live.
+
+        Completed/released claims return True so post-UoW ``cancelled()`` does
+        not treat successful finalize as cooperative cancel (EDA-010).
+        A missing processing claim is fail-closed (EDA-010/011).
+        """
+        # Read-only snapshot: never BEGIN IMMEDIATE here — cancelled() runs on
+        # the handler path and must not contend with renew/UoW write locks.
+        with closing(self._connect()) as db:
+            now = time.time()
+            row = db.execute(
+                """
+                SELECT worker_id, fencing_token, lease_expires_at, status
+                FROM bus_consumer_claims
+                WHERE consumer_id=? AND event_id=?
+                """,
+                (consumer_id, event_id),
+            ).fetchone()
+        if not row:
+            return False
+        worker_id, current_token, lease_exp, status = row
+        if status in {"completed", "released"}:
+            return True
+        if status != "processing":
+            return False
+        if worker_id != self.worker_id or int(current_token or 0) != int(fencing_token):
+            return False
+        if lease_exp is None or float(lease_exp) <= now:
+            return False
+        return True
+
+    def outbox_delivery_lease_live(
+        self,
+        *,
+        outbox_id: int,
+        fencing_token: int,
+    ) -> bool:
+        """False when the durable outbox claim is missing or no longer live.
+
+        Terminal ``done`` / ``dlq`` rows return True so post-UoW ``cancelled()``
+        does not treat successful finalize as cooperative cancel. A missing
+        processing outbox row is fail-closed.
+        """
+        with closing(self._connect()) as db:
+            now = time.time()
+            row = db.execute(
+                """
+                SELECT claimed_by, fencing_token, lease_expires_at, status
+                FROM bus_outbox WHERE outbox_id=?
+                """,
+                (int(outbox_id),),
+            ).fetchone()
+        if not row:
+            return False
+        claimed_by, current_token, lease_exp, status = row
+        if status in {"done", "dlq", "dlq_resolved"}:
+            return True
+        if status != "processing":
+            return False
+        if claimed_by != self.worker_id or int(current_token or 0) != int(fencing_token):
+            return False
+        if lease_exp is None or float(lease_exp) <= now:
+            return False
+        return True
+
     def renew_consumer_claim(
         self,
         *,
@@ -1912,8 +2052,8 @@ class SqliteEventBus:
                     consumer_kind=consumer.kind,
                 )
             halt = str(gate.get("halt_reason") or "")
-            # Unknown safety / physical deny → error so outbox retries (no fabricated allow).
-            if halt in {"fail_closed", "physical_writes_forbidden"}:
+            # Unknown safety / physical deny / active stop must not acknowledge the event.
+            if halt in {"fail_closed", "physical_writes_forbidden", "emergency_stop"}:
                 return {
                     "status": "error",
                     "consumer_id": consumer.consumer_id,
@@ -2055,11 +2195,13 @@ class SqliteEventBus:
         # (dispatch outbox AND replay consumer claims). Cancel stops effects via fence.
         fencing_token = claim_token
         cid = consumer.consumer_id
+        policy_generation = int(self._policy_generation)
         policy_snap: dict[str, Any] | None = None
         if self.policy_context is not None:
             pc = self.policy_context
             policy_snap = {
                 "source": getattr(pc, "source", None),
+                "policy_generation": policy_generation,
                 "operating_mode": getattr(pc, "operating_mode", None),
                 "emergency_stop": getattr(pc, "emergency_stop", None),
                 "unified_stop_active": getattr(pc, "unified_stop_active", None),
@@ -2077,6 +2219,7 @@ class SqliteEventBus:
                 allow_noop=bool(consumer.allow_noop),
                 require_durable_ack=bool(consumer.require_durable_ack),
                 mutates=bool(consumer.mutates),
+                enforce_execution_policy=(consumer.kind != "observational" or consumer.mutates),
                 authoritative_event=authoritative_event,
                 allowed_projections=consumer.allowed_projections,
             )
@@ -2096,11 +2239,27 @@ class SqliteEventBus:
             correlation_id=event.get("correlation_id"),
             causation_id=event.get("causation_id"),
             policy_context=policy_snap,
+            policy_generation=policy_generation,
             lease_seconds=self.lease_seconds,
-            claim_alive=lambda: self.consumer_claim_alive(
+            claim_alive=lambda: self.consumer_delivery_lease_live(
                 consumer_id=cid,
                 event_id=event_id,
                 fencing_token=claim_token,
+            ),
+            policy_alive=(
+                lambda generation=policy_generation: self._execution_policy_alive(generation)
+            )
+            if consumer.kind != "observational" or consumer.mutates
+            else None,
+            outbox_alive=(
+                (
+                    lambda oid=int(outbox_id), tok=int(outbox_fence): self.outbox_delivery_lease_live(
+                        outbox_id=oid,
+                        fencing_token=tok,
+                    )
+                )
+                if outbox_id is not None and outbox_fence is not None
+                else None
             ),
             run_protected=_uow,
             group=consumer.group,
@@ -2130,6 +2289,9 @@ class SqliteEventBus:
             # short lease during the first wait interval (EDA-010).
             while not renew_stop.is_set():
                 try:
+                    if delivery.cancelled():
+                        _signal_cancel(delivery.cancel_reason())
+                        break
                     # Always renew consumer claim (EDA-016 replay + dispatch).
                     # EDA-022: DB exceptions → immediate cancel (no protected commits).
                     cr = self.renew_consumer_claim(
@@ -2860,7 +3022,7 @@ class SqliteEventBus:
             raise ValueError("dlq_resolve_stale_auth_identity")
         # Durable generation must match across workers sharing this DB.
         durable_gen = self._read_durable_policy_generation(db)
-        if int(durable_gen) != int(expected_generation):
+        if durable_gen is None or int(durable_gen) != int(expected_generation):
             raise ValueError("dlq_resolve_policy_changed")
         detail = dict(policy.detail or {})
         allowed_ops = detail.get("authorized_operators")

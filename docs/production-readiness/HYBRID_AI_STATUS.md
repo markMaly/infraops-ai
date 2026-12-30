@@ -23,7 +23,27 @@
 | `ollama` | Local profile | Same OpenAI-compat transport |
 | `vllm` | Local profile | Same OpenAI-compat transport |
 | `openai` | Cloud (default) | `https://api.openai.com/v1/responses` |
-| `null` / `deterministic` | No LLM | Mode 1 / offline / offline |
+| `null` / `deterministic` | No LLM | Mode 1 / offline |
+
+Local inference defaults to loopback. A non-loopback private server requires an exact
+`INFRAOPS_AI_LOCAL_TRUSTED_ENDPOINTS` JSON mapping from configured endpoint URL to
+approved private IPs; DNS answers are pinned and redirects are rejected. Provider
+registry identity is explicit and separate: configure `INFRAOPS_AI_LOCAL_PROVIDER_ID`,
+`INFRAOPS_AI_LOCAL_DEPLOYMENT_ID`, `INFRAOPS_AI_CLOUD_PROVIDER_ID`, and
+`INFRAOPS_AI_CLOUD_DEPLOYMENT_ID` as applicable. Only Ollama currently supports
+verified deployment acceptance, which requires the exact active registry observation,
+configured HTTPS endpoint, live manifest digest, registered artifact digest and a
+fresh passing benchmark. The model registry panel offers explicit revalidation for the
+configured active deployment; the server obtains the live digest and reruns acceptance
+checks, without allowing the UI to provide or override artifact identity. Other local
+providers and cloud providers stay fail-closed. Reported provider model identities must
+match the requested model or an explicit provider alias; omitted claims remain unknown.
+No cloud artifact digest or unverified
+
+tariff is invented. The source and generated V2.38 runtime share an OpenAI-only versioned
+tariff catalog and snapshot new reservations. Anthropic and Gemini remain blocked because
+no verified provider tariffs are enrolled, and actual provider billing verification
+remains a release limitation.
 
 ## SLA
 

@@ -8,7 +8,9 @@ from unittest import mock
 from resolver.architecture import (
     DEFAULT_AI_ADVISORY_DEADLINE_SECONDS,
     WOL_IDLE_SLA_SECONDS,
+    AnthropicCloudProvider,
     DeterministicAiProvider,
+    GeminiCloudProvider,
     NullAiProvider,
     OllamaLocalProvider,
     OpenAICloudProvider,
@@ -18,6 +20,8 @@ from resolver.architecture import (
     assert_not_synthetic_production_evidence,
     build_cloud_provider,
     build_local_provider,
+    classify_provider_error,
+    normalize_provider_response,
     provider_allows_transport,
     provider_matrix,
     validate_ai_config_block,
@@ -31,7 +35,8 @@ class HybridAiProviderTests(unittest.TestCase):
         self.assertEqual(matrix["schema"], 1)
         for kind in ("openai_compat", "ollama", "vllm", "null", "deterministic"):
             self.assertIn(kind, matrix["local_providers"])
-        self.assertIn("openai", matrix["cloud_providers"])
+        for kind in ("openai", "anthropic", "gemini"):
+            self.assertIn(kind, matrix["cloud_providers"])
         for mode in ("local_first", "local_only", "cloud_first", "cloud_only", "hybrid", "offline"):
             self.assertIn(mode, matrix["modes"])
         self.assertEqual(matrix["wol_idle_sla_seconds"], 1800)
@@ -47,8 +52,16 @@ class HybridAiProviderTests(unittest.TestCase):
         self.assertIsInstance(build_cloud_provider("openai"), OpenAICloudProvider)
         self.assertFalse(provider_allows_transport("null"))
         self.assertTrue(provider_allows_transport("ollama"))
+        self.assertIsInstance(build_cloud_provider("anthropic"), AnthropicCloudProvider)
+        self.assertIsInstance(build_cloud_provider("gemini"), GeminiCloudProvider)
         with self.assertRaises(ValueError):
             build_local_provider("anthropic")
+
+    def test_provider_response_and_error_contracts(self):
+        response = normalize_provider_response({"output_text":"ok","usage":{"input_tokens":2,"output_tokens":3},"id":"req-1"}, provider="openai")
+        self.assertEqual((response.text,response.input_tokens,response.output_tokens), ("ok",2,3))
+        self.assertEqual(classify_provider_error(429, retry_after="4")["kind"], "rate_limited")
+        self.assertFalse(classify_provider_error(401)["retryable"])
 
     def test_wrap_transport_rejects_null(self):
         with self.assertRaises(ValueError):

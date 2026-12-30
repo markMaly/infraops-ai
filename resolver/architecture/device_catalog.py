@@ -83,6 +83,7 @@ DEVICE_CATALOG: tuple[DeviceCapability, ...] = (
     DeviceCapability("nuki", "Nuki", "smarthome", CapabilityStatus.UNVERIFIED, "smarthome_http_observe", None, "enrollment-gated observe; NUC/live residual"),
     DeviceCapability("grafana", "Grafana", "observability", CapabilityStatus.SUPPORTED_RO, "endpoint_live_probe", None, "Monitoring only"),
     DeviceCapability("prometheus", "Prometheus", "observability", CapabilityStatus.SUPPORTED_RO, "endpoint_live_probe", None, "Scrapes only"),
+    DeviceCapability("loki", "Loki", "observability", CapabilityStatus.SUPPORTED_RO, "monitoring_direct_health", None, "Readiness probe only; never invent healthy"),
     DeviceCapability("cloudflare_tunnel", "Cloudflare Tunnel", "edge", CapabilityStatus.SUPPORTED_RO, "cloudflare_auto", None, "No tunnel mutation in freeze"),
     DeviceCapability("docker", "Docker", "runtime", CapabilityStatus.SUPPORTED_ENROLLED, "docker_recovery", "full_auto_docker_start", "Host-helper fencing required"),
     DeviceCapability("systemd", "systemd", "runtime", CapabilityStatus.SUPPORTED_ENROLLED, "enrolled_service_health", "full_auto_service_start", "Host-helper fencing required"),

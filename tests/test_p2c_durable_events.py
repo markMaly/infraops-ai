@@ -1,9 +1,11 @@
 """P2-C — durable event store: idempotency, projections, crash rebuild, full replay."""
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from resolver.domain.contracts.events import infrastructure_event
@@ -18,6 +20,51 @@ class DurableEventStoreTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_nullable_observation_migration_recovers_stale_temp_table(self):
+        legacy_db = Path(self.tmp.name) / "legacy-events.db"
+        with closing(sqlite3.connect(legacy_db)) as db:
+            db.execute(
+                "CREATE TABLE infra_events("
+                "sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE, "
+                "idempotency_key TEXT UNIQUE, type TEXT NOT NULL, source TEXT NOT NULL, "
+                "subject TEXT NOT NULL, observed_at REAL NOT NULL, causation_id TEXT, "
+                "correlation_id TEXT, schema_version TEXT NOT NULL, body TEXT NOT NULL)"
+            )
+            db.execute(
+                "CREATE TABLE infra_projections("
+                "name TEXT PRIMARY KEY, rebuilt_at REAL NOT NULL, "
+                "last_sequence INTEGER NOT NULL, snapshot TEXT NOT NULL)"
+            )
+            db.execute(
+                "INSERT INTO infra_events VALUES(1,?,?,?,?,?,?,?,?,?,?)",
+                ("legacy-event", "legacy-idem", "incident.firing", "grafana", "inc-1",
+                 100.0, None, "corr-1", "infra-event-v1", "{}"),
+            )
+            db.execute(
+                "CREATE TABLE infra_events_observed_nullable("
+                "sequence INTEGER PRIMARY KEY, interrupted_copy TEXT)"
+            )
+            db.commit()
+
+        store = SqliteEventStore(legacy_db)
+        store.ensure_schema()
+        with closing(sqlite3.connect(legacy_db)) as db:
+            observed = next(
+                row
+                for row in db.execute("PRAGMA table_info(infra_events)").fetchall()
+                if row[1] == "observed_at"
+            )
+            self.assertEqual(observed[3], 0)
+            self.assertIsNone(
+                db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='infra_events_observed_nullable'"
+                ).fetchone()
+            )
+            event = db.execute(
+                "SELECT event_id, idempotency_key, observed_at FROM infra_events"
+            ).fetchone()
+        self.assertEqual(event, ("legacy-event", "legacy-idem", 100.0))
 
     def test_append_identity_and_idempotency(self):
         event = infrastructure_event(
@@ -42,6 +89,81 @@ class DurableEventStoreTests(unittest.TestCase):
         loaded = self.store.get(first["event_id"])
         self.assertEqual(loaded["subject"], "inc-1")
         self.assertEqual(loaded["authority"], "none")
+
+    def test_retry_preserves_first_observation_time_and_distinct_observations(self):
+        original = infrastructure_event(
+            type="discovery.observation", source="test", subject="device-1",
+            observed_at=100.0, idempotency_key="observation-retry",
+            payload={"state": "healthy"},
+        )
+        self.store.append(original)
+        retry = infrastructure_event(
+            type="discovery.observation", source="test", subject="device-1",
+            observed_at=250.0, idempotency_key="observation-retry",
+            payload={"state": "healthy"},
+        )
+        result = self.store.append(retry)
+        self.assertEqual(result["status"], "duplicate")
+        saved = self.store.get(result["event_id"])
+        self.assertEqual(saved["observed_at"], 100.0)
+
+        separate = infrastructure_event(
+            type="discovery.observation", source="test", subject="device-1",
+            observed_at=250.0, idempotency_key="observation-distinct",
+            payload={"state": "healthy"},
+        )
+        distinct_result = self.store.append(separate)
+        self.assertTrue(distinct_result["appended"])
+        self.assertNotEqual(distinct_result["event_id"], result["event_id"])
+        self.assertEqual(len(self.store.list_since(sequence=0, limit=10)), 2)
+
+    def test_event_id_is_immutable_and_conflicts_are_rejected(self):
+        original = infrastructure_event(
+            type="incident.evidence_pack", source="test", subject="inc-identity",
+            observed_at=100.0, event_id="immutable-event-id",
+            idempotency_key="immutable-event-key", payload={"phase": "firing"},
+        )
+        self.store.append(original)
+        self.assertEqual(self.store.append(dict(original))["status"], "duplicate")
+        with self.assertRaisesRegex(ValueError, "event_idempotency_key_conflict"):
+            self.store.append(dict(original, payload={"phase": "resolved"}))
+        with self.assertRaisesRegex(ValueError, "event_id_identity_conflict"):
+            self.store.append(dict(original, observed_at=101.0))
+
+    def test_concurrent_retries_append_one_canonical_event(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        events = [
+            infrastructure_event(
+                type="discovery.observation", source="concurrent", subject="device-1",
+                observed_at=stamp, idempotency_key="concurrent-retry",
+                payload={"status": "up"},
+            )
+            for stamp in (100.0, 101.0)
+        ]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(self.store.append, events))
+        self.assertEqual(sum(result["appended"] for result in results), 1)
+        self.assertEqual(sum(result["status"] == "duplicate" for result in results), 1)
+        self.assertEqual(len(self.store.list_since(sequence=0, limit=10)), 1)
+
+    def test_idempotency_key_reuse_with_different_payload_is_rejected(self):
+        original = infrastructure_event(
+            type="incident.evidence_pack",
+            source="test",
+            subject="inc-1",
+            idempotency_key="idem-conflict",
+            payload={"phase": "firing"},
+        )
+        self.store.append(original)
+        conflicting = dict(original, payload={"phase": "resolved"})
+
+        with self.assertRaisesRegex(ValueError, "event_idempotency_key_conflict"):
+            self.store.append(conflicting)
+
+        events = self.store.list_since(sequence=0, limit=10)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["payload"], {"phase": "firing"})
 
     def test_out_of_order_projection_rebuild(self):
         older = infrastructure_event(

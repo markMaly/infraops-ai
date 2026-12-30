@@ -56,6 +56,9 @@ def run_http() -> None:
     port = int(os.environ.get("INFRAOPS_AGENT_HTTP_PORT") or "8090")
     from http.server import ThreadingHTTPServer
 
+    from resolver.bootstrap.agent_handler import bind_runtime_container
+
+    bind_runtime_container(container)
     mod, handler = _resolve_handler_module()
     startup = getattr(mod, "infraops_main_startup", None)
     if callable(startup):
@@ -69,6 +72,9 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "--check-import-safe":
         container = build_container()
+        from resolver.bootstrap.agent_handler import bind_runtime_container
+
+        bind_runtime_container(container)
         # Touch default handler module without listening.
         importlib.import_module(DEFAULT_HANDLER_MODULE)
         # Prove production wiring surface exists (may be unwired without DB).

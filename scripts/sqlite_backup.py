@@ -12,6 +12,50 @@ import sqlite3
 import stat
 import tempfile
 import time
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from resolver.infrastructure.persistence.private_file_security import (
+    open_windows_private_file,
+    windows_private_acl,
+)
+
+
+def _require_private_directory(folder, message):
+    info = folder.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError(message)
+    if os.name == "nt":
+        if getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+            raise ValueError(message)
+        windows_private_acl(folder)
+    elif info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise ValueError(message)
+
+
+def _publish_exclusive(temporary, destination, folder):
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.MoveFileExW.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
+        kernel.MoveFileExW.restype = wintypes.BOOL
+        if not kernel.MoveFileExW(str(temporary), str(destination), 0x00000008):
+            error = ctypes.get_last_error()
+            if error in (80, 183):
+                raise FileExistsError(error, "Destination already exists", str(destination))
+            raise ctypes.WinError(error)
+        return
+    os.link(temporary, destination)
+    dirfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dirfd)
+    finally:
+        os.close(dirfd)
 
 
 def online_backup(source, destination, timeout=60):
@@ -25,9 +69,7 @@ def online_backup(source, destination, timeout=60):
         if candidate.exists() or candidate.is_symlink():
             raise FileExistsError(candidate)
     folder = destination.parent
-    info = folder.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
-        raise ValueError("Backup directory must be private and operator-owned")
+    _require_private_directory(folder, "Backup directory must be private and operator-owned")
     fd, name = tempfile.mkstemp(prefix=".sqlite-backup-", dir=folder)
     os.close(fd)
     temporary = Path(name)
@@ -43,8 +85,13 @@ def online_backup(source, destination, timeout=60):
                 dst.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
                 if dst.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                     raise ValueError("Backup failed SQLite integrity check")
+        if os.name == "nt":
+            info = temporary.lstat()
+            if getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+                raise ValueError("Backup temporary file is a reparse point")
+            windows_private_acl(temporary)
         digest = hashlib.sha256()
-        with temporary.open("rb") as stream:
+        with temporary.open("rb+") as stream:
             for chunk in iter(lambda: stream.read(1024*1024), b""):
                 if time.monotonic() >= deadline:
                     raise TimeoutError("SQLite backup deadline exceeded")
@@ -56,12 +103,7 @@ def online_backup(source, destination, timeout=60):
             if candidate.exists() or candidate.is_symlink():
                 raise FileExistsError(candidate)
         # Atomic publication without replacing even a concurrently created file.
-        os.link(temporary, destination)
-        dirfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(dirfd)
-        finally:
-            os.close(dirfd)
+        _publish_exclusive(temporary, destination, folder)
         return digest.hexdigest()
     finally:
         temporary.unlink(missing_ok=True)
@@ -77,25 +119,40 @@ def verify_backup(path, expected_sha256, timeout=60):
     if not isinstance(expected_sha256,str) or not re.fullmatch(r"[a-fA-F0-9]{64}",expected_sha256):
         raise ValueError("Expected SHA256 must contain exactly 64 hex digits")
     info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_nlink!=1:
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise ValueError("Expected private operator-owned backup file")
+    if os.name == "nt":
+        if getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+            raise ValueError("Expected private operator-owned backup file")
+        windows_private_acl(path)
+        open_file = open_windows_private_file
+    else:
+        if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise ValueError("Expected private operator-owned backup file")
+        open_file = lambda candidate: os.open(candidate, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     for suffix in ("-wal","-shm","-journal"):
         sidecar=Path(str(path)+suffix)
         if sidecar.exists() or sidecar.is_symlink():
             raise ValueError("Backup is not a standalone snapshot")
     deadline=time.monotonic()+timeout
-    identity=(info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+    path_identity=(info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns)
     def checksum():
         digest=hashlib.sha256()
-        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        fd=open_file(path)
         with os.fdopen(fd,"rb") as stream:
-            current=os.fstat(stream.fileno())
-            if (current.st_dev,current.st_ino,current.st_size,current.st_mtime_ns,current.st_ctime_ns)!=identity or current.st_nlink!=1:
+            before=os.fstat(stream.fileno())
+            before_identity=(before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns,before.st_ctime_ns)
+            if ((before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns)!=path_identity
+                    or before.st_nlink!=1):
                 raise ValueError("Backup identity changed during verification")
             for chunk in iter(lambda:stream.read(1024*1024),b""):
                 if time.monotonic()>=deadline:
                     raise TimeoutError("Backup verification deadline exceeded")
                 digest.update(chunk)
+            after=os.fstat(stream.fileno())
+            after_identity=(after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns)
+            if after_identity!=before_identity or after.st_nlink!=1:
+                raise ValueError("Backup identity changed during verification")
         return digest.hexdigest()
     actual=checksum()
     if not hmac.compare_digest(actual,expected_sha256.lower()):
@@ -107,7 +164,7 @@ def verify_backup(path, expected_sha256, timeout=60):
     if not hmac.compare_digest(checksum(),actual):
         raise ValueError("Backup changed during verification")
     current=path.lstat()
-    if (current.st_dev,current.st_ino,current.st_size,current.st_mtime_ns,current.st_ctime_ns)!=identity or current.st_nlink!=1:
+    if (current.st_dev,current.st_ino,current.st_size,current.st_mtime_ns)!=path_identity or current.st_nlink!=1:
         raise ValueError("Backup identity changed during verification")
     for suffix in ("-wal","-shm","-journal"):
         sidecar=Path(str(path)+suffix)
@@ -124,9 +181,7 @@ def stage_recovery(source, destination, expected_sha256, timeout=60):
     deadline = time.monotonic() + timeout
     expected = verify_backup(source, expected_sha256, timeout)
     folder = destination.parent
-    info = folder.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
-        raise ValueError("Recovery directory must be private and operator-owned")
+    _require_private_directory(folder, "Recovery directory must be private and operator-owned")
     for suffix in ("", "-wal", "-shm", "-journal"):
         path = Path(str(destination)+suffix)
         if path.exists() or path.is_symlink():
@@ -150,12 +205,7 @@ def stage_recovery(source, destination, expected_sha256, timeout=60):
             path=Path(str(destination)+suffix)
             if path.exists() or path.is_symlink():
                 raise FileExistsError(path)
-        os.link(temporary,destination)
-        dirfd=os.open(folder,os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(dirfd)
-        finally:
-            os.close(dirfd)
+        _publish_exclusive(temporary, destination, folder)
         return expected
     finally:
         temporary.unlink(missing_ok=True)

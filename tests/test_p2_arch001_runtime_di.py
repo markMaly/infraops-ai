@@ -93,6 +93,12 @@ class Arch001RuntimeDiFreezeTests(unittest.TestCase):
         self.assertIn("resolver_management_path_verified", RUNTIME_SEAMS["evidence"])
         ports = build_runtime_ports()
         self.assertIsInstance(ports, RuntimePorts)
+        from resolver.bootstrap.phase2_wiring import wire_phase2_runtime_ports
+        wired = wire_phase2_runtime_ports()
+        self.assertTrue(callable(wired.provider_config))
+        self.assertTrue(callable(wired.provider_transport))
+        self.assertTrue(callable(wired.provider_transport_config))
+        self.assertTrue(issubclass(wired.provider_transport_error, Exception))
 
 
 if __name__ == "__main__":

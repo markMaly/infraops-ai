@@ -6,6 +6,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from resolver.hybrid_ai_engine import ensure_hybrid_ai_schema
@@ -38,13 +39,13 @@ class V238MigrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db = str(Path(tmp) / "agent.db")
             # Simulate pre-2.38 empty agent DB.
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 conn.execute("CREATE TABLE IF NOT EXISTS resolver_cases (id TEXT PRIMARY KEY)")
             hybrid = ensure_hybrid_ai_schema(db)
             discovery = ensure_discovery_schema(db)
             self.assertTrue(hybrid["ok"])
             self.assertTrue(discovery["ok"])
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 tables = {
                     row[0]
                     for row in conn.execute(

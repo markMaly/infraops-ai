@@ -69,7 +69,7 @@ Use with `RELEASE_TRACKER.md` and `FR01_AUDIT.md`.
 |--|--|
 | **Primary modules** | `incident_correlation.py`, `root_cause.py`, `rca_engine.py`, `rca_review.py`, `root_cause_discovery.py`, `metric_correlation.py`, `log_correlation.py`, `jira_sync.py`, `problem_lifecycle.py`, `problem_management.py`, `distributed_incidents.py`; verification: `dns_recovery_verification.py`, `mikrotik_verification_pipeline.py`, `domain/verification/independent_evidence.py`, recovery orchestration phases |
 | **Missing / placeholder** | No single “incident brain” — many parallel correlators; Jira often hermetic/WireMock (`device_catalog`: live SaaS NO-GO for authority); AI RCA review is advisory |
-| **Key tests** | `test_incident_correlation.py`, `test_root_cause.py`, `test_rca_engine.py`, `test_log_rca_completion.py`, `test_jira_*.py`, `test_phase21_correlation.py`, `test_phase21_verified_recovery_e2e.py`, `test_gp010_incident_lifecycle.py` |
+| **Key tests** | `test_incident_correlation.py`, `test_root_cause.py`, `test_rca_engine.py`, `test_log_rca_completion.py`, `test_jira_*.py`, `test_upstream_recovery_correlation.py`, `test_phase21_verified_recovery_e2e.py`, `test_gp010_incident_lifecycle.py` |
 | **Duplication risk** | **High** — `root_cause` vs `rca_engine` vs `root_cause_discovery`; metric/log/incident correlation stacks; repair planners overlap |
 | **Maturity** | `solid` for gated recovery/verification; `partial` for unified intelligent incident UX |
 
@@ -201,7 +201,7 @@ Use with `RELEASE_TRACKER.md` and `FR01_AUDIT.md`.
 |--|--|
 | **Primary modules** | `tests/` (~363 `test_*.py`); workflows `resolver-tests.yml`, `staging-acceptance.yml`, `m610-security.yml`, `m69-stability.yml`; Playwright `test_final_release_candidate_playwright.py` + `requirements-ui-e2e.txt`; staging WireMock/Docker under `staging/` |
 | **Missing / placeholder** | Playwright **opt-in** (`INFRAOPS_PLAYWRIGHT=1`); many “e2e” suites are hermetic unittest not browser; CI unittest discover is huge / slow |
-| **Key tests** | Playwright RC suite; `test_final_acceptance_e2e.py`; phase20/21 worker e2e; viewport/UI contract tests; staging acceptance workflow |
+| **Key tests** | Playwright RC suite; `test_deploy_recovery_acceptance.py`; phase20/21 worker e2e; viewport/UI contract tests; staging acceptance workflow |
 | **Duplication risk** | **Medium** — overlapping phase/GP/final acceptance matrices |
 | **Maturity** | Unit/hermetic: `solid`; browser e2e: `partial` (gated) |
 

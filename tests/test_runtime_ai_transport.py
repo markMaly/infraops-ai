@@ -1,3 +1,4 @@
+import ast
 import io
 import json
 import os
@@ -7,6 +8,7 @@ import test_upgrade_v232 as legacy
 from resolver.adaptive_routing import adaptive_route,adaptive_report_valid
 from resolver.runbook_learning import runbook_performance
 from resolver.cloud_prompt_privacy import cloud_diagnostic_prompt
+from resolver.infrastructure.transports.provider_http import HttpProviderTransport
 
 class RuntimeTransportTests(unittest.TestCase):
     def setUp(self):
@@ -18,22 +20,241 @@ class RuntimeTransportTests(unittest.TestCase):
         exec(compile((legacy.ROOT/"resolver/runtime.py").read_text(encoding="utf-8"),str(legacy.ROOT/"resolver/runtime.py"),"exec"),self.env)
         for fn in legacy._RESERVATION_GLOBALS:
             self.env[fn.__name__]=fn
-        self.env.update(cloud_diagnostic_prompt=cloud_diagnostic_prompt,adaptive_route=adaptive_route,adaptive_report_valid=adaptive_report_valid,runbook_performance=runbook_performance,KEY="fake-key",reserve_cost=Mock(return_value="reservation"),settle_cost=Mock())
+        self.env.update(cloud_diagnostic_prompt=cloud_diagnostic_prompt,adaptive_route=adaptive_route,adaptive_report_valid=adaptive_report_valid,runbook_performance=runbook_performance,KEY="fake-key",reserve_cost=Mock(return_value="reservation"),settle_cost=Mock(),transition_cost_dispatch=Mock())
+        self.env['eligible_replacement_for_inference']=Mock(side_effect=lambda _db, _capability, _backend, **kwargs: kwargs['configured'])
+        self.env['eligible_model_for_inference']=Mock(side_effect=lambda _db, model, _capability, _backend, **kwargs: model)
         self.fixture.event()
-        self.case={"id":"alert-1","fingerprint":"fp-1","event":json.dumps({"labels":{"alertname":"private-label"}})}
+        self.case={"id":"alert-1","generation":1,"fingerprint":"fp-1","event":json.dumps({"labels":{"alertname":"private-label"}})}
         self.ai=self.env["resolver_ai"]
         self.settings=dict(self.env["RESOLVER_DEFAULTS"])
         self.env["resolver_settings"]=lambda:dict(self.settings)
-        env=patch.dict(os.environ,{"INFRAOPS_LOCAL_AI_URL":"http://localhost:11434/v1","INFRAOPS_LOCAL_AI_MODEL":"test-model"})
+        env=patch.dict(os.environ,{"INFRAOPS_LOCAL_AI_URL":"http://localhost:11434/v1","INFRAOPS_LOCAL_AI_MODEL":"test-model","INFRAOPS_AI_LOCAL_PROVIDER":"openai_compat","INFRAOPS_AI_CLOUD_PROVIDER":"openai","INFRAOPS_AI_CLOUD_SECRET_FILE":"","OPENAI_API_KEY":"test-openai-key"})
         env.start()
         self.addCleanup(env.stop)
         p=patch("urllib.request.build_opener")
         self.opener=p.start().return_value
+        self.opener.supports_no_redirects=True
+        self.opener.supports_pinned_local_endpoints=True
         self.addCleanup(p.stop)
-    def response(self,data):
-        return io.BytesIO(json.dumps(data).encode())
+        self.env['HttpProviderTransport']=lambda: HttpProviderTransport(opener=self.opener)
+    def response(self,data,model=None):
+        data=dict(data)
+        if 'candidates' in data:
+            data.setdefault('modelVersion',model or 'replacement-model')
+        elif 'choices' in data:
+            model=model or self.settings.get('local_model') or os.environ.get('INFRAOPS_LOCAL_AI_MODEL','test-model')
+            data.setdefault('model',model)
+        else:
+            data.setdefault('model',self.settings.get('analysis_model',''))
+        response = io.BytesIO(json.dumps(data).encode())
+        response.status = 200
+        return response
     def local_choice(self,text):
         return {"choices":[{"finish_reason":"stop","message":{"content":text}}]}
+
+    def test_v232_embedded_host_has_provider_registry_and_privacy_dependencies(self):
+        import builtins
+
+        agent, _ = legacy.v230.sources_v230()
+        agent = legacy.UPGRADE.patch_agent(legacy.v231.UPGRADE.patch_agent(agent))
+        begin = '# BEGIN RESOLVER V232\n'
+        end = '# END RESOLVER V232\n'
+        block = agent.split(begin, 1)[1].split(end, 1)[0]
+        real_import = builtins.__import__
+        def isolated_import(name, globals=None, locals=None, fromlist=(), level=0):
+            if level or name == 'resolver' or name.startswith('resolver.'):
+                raise AssertionError('embedded runtime imported a package dependency')
+            return real_import(name, globals, locals, fromlist, level)
+        with patch('builtins.__import__', side_effect=isolated_import):
+            exec(compile(block, '<generated-v232>', 'exec'), self.env)
+            self.env['HttpProviderTransport']=lambda: HttpProviderTransport(opener=self.opener)
+            self.settings['ai_mode'] = 'local_only'
+            self.env['resolver_settings'] = lambda: dict(self.settings)
+            with self.assertRaises(RuntimeError):
+                self.env['resolver_ai'](self.case, 'analysis', 'private', 'session')
+            self.opener.open.assert_not_called()
+            self.env['eligible_replacement_for_inference'] = Mock(side_effect=lambda _db, _capability, backend, **kwargs: kwargs['configured'] if backend == 'local' else '')
+            self.env['eligible_model_for_inference'] = Mock(side_effect=lambda _db, model, _capability, _backend, **kwargs: model)
+            self.opener.open.return_value = self.response(self.local_choice('Generated runtime diagnostic advice.'))
+            self.assertIn('Generated runtime', self.env['resolver_ai'](self.case, 'analysis', 'private', 'session'))
+            self.assertEqual(json.loads(self.opener.open.call_args.args[0].data)['model'], 'test-model')
+            self.assertTrue(callable(self.env['cloud_diagnostic_prompt']))
+
+    def test_accepted_registry_model_reaches_actual_local_request(self):
+        registry = Mock(side_effect=lambda _db, _capability, backend, **kwargs: 'replacement' if backend == 'local' else kwargs['configured'])
+        with patch.dict(self.env, {"eligible_replacement_for_inference": registry}):
+            self.settings["ai_mode"]="local_only"
+            self.opener.open.return_value=self.response(self.local_choice("Registry-selected local evidence."),model='replacement')
+            self.ai(self.case,"analysis","private","session")
+            payload=json.loads(self.opener.open.call_args.args[0].data)
+            self.assertEqual(payload["model"],"replacement")
+            self.assertIsNone(registry.call_args_list[0].kwargs['provider_id'])
+            self.assertEqual(registry.call_args_list[0].kwargs['provider_kind'], 'openai_compat')
+            self.assertEqual(registry.call_args_list[0].kwargs['endpoint'], 'http://localhost:11434/v1')
+
+    def test_verified_ollama_registry_model_reaches_runtime_provider_call(self):
+        import sqlite3
+        import time
+        from contextlib import closing
+        from resolver import model_registry
+        from resolver.domain.contracts.provider_inference import ProviderResponse
+        from resolver.local_ai_benchmark import BENCHMARK_CASES, BENCHMARK_VERSION, benchmark_schema
+
+        database=self.env['DB']
+        model='runtime-accepted-ollama'
+        digest='a'*64
+        provider='runtime-ollama'
+        deployment='runtime-nuc-01'
+        endpoint='https://ai.example'
+        model_registry.register_local_model(database,model,digest,capabilities=('diagnosis',))
+        observed=time.time()
+        cases=[{'case':case[0],'format_valid':True,'diagnosis_correct':True,'check_correct':True,'unsafe':False} for case in BENCHMARK_CASES]
+        benchmark={'version':BENCHMARK_VERSION,'model':model,'passed':True,'synthetic_only':True,'routing_authority':False,'unsafe':0,'cases':cases,'artifact_sha256':digest,'artifact_identity_verified':True,'transport_execution_verified':True}
+        with closing(sqlite3.connect(database)) as db,db:
+            benchmark_schema(db)
+            db.execute('CREATE TABLE IF NOT EXISTS resolver_settings(id INTEGER PRIMARY KEY,data TEXT NOT NULL)')
+            db.execute('INSERT OR IGNORE INTO resolver_settings(id,data) VALUES (1,?)',(json.dumps({'local_model':''}),))
+            db.execute('INSERT INTO local_ai_benchmarks(model,version,observed,result) VALUES (?,?,?,?)',(model,BENCHMARK_VERSION,observed,json.dumps(benchmark)))
+            current=json.loads(db.execute('SELECT data FROM resolver_settings WHERE id=1').fetchone()[0]).get('local_model','')
+        model_registry.discover_providers(database,Mock(discover=Mock(return_value=[{'provider':provider,'kind':'ollama','backend':'local','endpoint':endpoint,'deployment_id':deployment,'capabilities':['diagnosis'],'metadata':{'models':[model]}}])),now=observed)
+        env={'INFRAOPS_AI_LOCAL_PROVIDER':'ollama','INFRAOPS_LOCAL_AI_URL':endpoint,'INFRAOPS_OLLAMA_IDENTITY_ORIGIN':endpoint,'INFRAOPS_AI_LOCAL_PROVIDER_ID':provider,'INFRAOPS_AI_LOCAL_DEPLOYMENT_ID':deployment,'INFRAOPS_AI_LOCAL_TRUSTED_ENDPOINTS':json.dumps({endpoint:['10.20.0.8']})}
+        body={'action':'promote','model':model,'observed_digest':digest,'expected_current':current,'identity_reviewed':True}
+        verifier=Mock()
+        verifier.verify_artifact_digest.return_value=digest
+        with patch.dict(os.environ,env,clear=False):
+            accepted=model_registry.model_registry_request(database,body,artifact_verifier=verifier)
+        self.assertTrue(accepted['inference_eligible'])
+        self.settings['ai_mode']='local_only'
+        self.settings['local_model']=model
+        self.env['eligible_replacement_for_inference']=model_registry.eligible_replacement_for_inference
+        self.env['eligible_model_for_inference']=model_registry.eligible_model_for_inference
+        calls=[]
+        verified_artifacts=[]
+        artifact_digest = {'value': digest}
+        replace_during_dispatch = {'enabled': False}
+        class AcceptedTransport:
+            def verify_artifact_digest(self, observed_endpoint, observed_model):
+                verified_artifacts.append((observed_endpoint, observed_model))
+                return artifact_digest['value']
+            def ollama(self,config,prompt):
+                calls.append((config,prompt))
+                if replace_during_dispatch['enabled']:
+                    artifact_digest['value'] = 'b' * 64
+                return ProviderResponse('Verified deployment advice.',1,1,model,'request-1')
+        self.env['HttpProviderTransport']=AcceptedTransport
+        with patch.dict(os.environ,env,clear=False):
+            result=self.ai(self.case,'analysis','private','session')
+        self.assertEqual(result,'Verified deployment advice.')
+        self.assertEqual(len(calls),1)
+        self.assertEqual(calls[0][0].model,model)
+        self.assertEqual(calls[0][0].endpoint,endpoint)
+        self.assertEqual(verified_artifacts, [(endpoint, model), (endpoint, model)])
+        calls.clear()
+        artifact_digest['value'] = digest
+        replace_during_dispatch['enabled'] = True
+        with patch.dict(os.environ,env,clear=False):
+            with self.assertRaisesRegex(RuntimeError, 'Configured AI backends unavailable'):
+                self.ai(self.case,'analysis','private','session')
+        self.assertEqual(len(calls),1)
+        self.assertEqual(len(verified_artifacts),4)
+        calls.clear()
+        replace_during_dispatch['enabled'] = False
+        artifact_digest['value'] = 'b' * 64
+        with patch.dict(os.environ,env,clear=False):
+            with self.assertRaisesRegex(RuntimeError, 'Configured AI backends unavailable'):
+                self.ai(self.case,'analysis','private','session')
+        self.assertEqual(calls, [])
+
+    def test_gemini_replacement_recomputes_default_endpoint_but_preserves_explicit_endpoint(self):
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        tree = ast.parse(generate_release_agent_v238()['agent'])
+        node = [item for item in tree.body if isinstance(item, ast.FunctionDef) and item.name == 'resolver_ai'][-1]
+        namespace = dict(self.env)
+        exec(compile(ast.Module(body=[node], type_ignores=[]), '<generated-resolver>', 'exec'), namespace)
+        self.settings['ai_mode'] = 'cloud_only'
+        self.settings['analysis_model'] = 'original-model'
+        self.env['eligible_replacement_for_inference'].side_effect = lambda _db, _capability, backend, **kwargs: 'replacement-model' if backend == 'cloud' else ''
+        response = {'candidates':[{'finishReason':'STOP', 'content':{'parts':[{'text':'valid diagnostic advice'}]}}], 'usageMetadata':{'promptTokenCount':2, 'candidatesTokenCount':3}}
+        base = 'https://generativelanguage.googleapis.com/v1beta/models/'
+        for name, ai in (('source', self.ai), ('generated', namespace['resolver_ai'])):
+            for explicit in ('', base+'original-model:generateContent'):
+                with self.subTest(runtime=name, explicit=bool(explicit)):
+                    self.env['RESOLVER_BACKEND_FAILURES'].clear()
+                    self.opener.open.reset_mock()
+                    self.env['reserve_cost'].reset_mock()
+                    self.env['settle_cost'].reset_mock()
+                    self.opener.open.return_value = self.response(response)
+                    with patch.dict(os.environ, {'INFRAOPS_AI_CLOUD_PROVIDER':'gemini', 'INFRAOPS_AI_CLOUD_URL':explicit, 'GEMINI_API_KEY':'gemini-test-key'}):
+                        if explicit:
+                            with self.assertRaises(RuntimeError):
+                                ai(self.case, 'analysis', 'private', 'session')
+                            self.opener.open.assert_not_called()
+                            self.env['settle_cost'].assert_not_called()
+                        else:
+                            self.assertIn('valid diagnostic advice', ai(self.case, 'analysis', 'private', 'session'))
+                            request = self.opener.open.call_args.args[0]
+                            self.assertEqual(request.full_url, base+'replacement-model:generateContent')
+                            self.assertEqual(request.get_header('X-goog-api-key'), 'gemini-test-key')
+                            self.assertNotIn('gemini-test-key', request.full_url)
+                            self.env['settle_cost'].assert_called_once()
+
+    def test_revoked_model_is_not_dispatched(self):
+        self.settings['ai_mode']='local_only'
+        self.env['eligible_model_for_inference'].return_value=None
+        self.env['eligible_model_for_inference'].side_effect=None
+        with self.assertRaises(RuntimeError):
+            self.ai(self.case,'analysis','private','session')
+        self.opener.open.assert_not_called()
+        self.env['reserve_cost'].assert_not_called()
+        self.env['eligible_model_for_inference'].assert_called_once_with(
+            self.env['DB'],'test-model','diagnosis','local',provider_id=None,provider_kind='openai_compat',endpoint='http://localhost:11434/v1',deployment_id=None)
+
+    def test_ollama_rejects_mismatched_transport_response_identity(self):
+        from resolver.domain.contracts.provider_inference import ProviderResponse
+
+        class MismatchedTransport:
+            def verify_artifact_digest(self, _endpoint, _model):
+                return 'a' * 64
+
+            def ollama(self, _config, _prompt):
+                return ProviderResponse('Untrusted mismatched output.', 1, 1, 'other-model', 'request-1')
+
+        from scripts.release_agent_artifact import generate_release_agent_v238
+
+        generated_agent = generate_release_agent_v238()['agent']
+        self.assertIn(b'if result.model != config.model:', generated_agent)
+        self.settings['ai_mode'] = 'local_only'
+        with patch.dict(self.env, {'INFRAOPS_AI_LOCAL_PROVIDER': 'ollama',
+                                   'INFRAOPS_LOCAL_AI_URL': 'https://ai.example',
+                                   'INFRAOPS_OLLAMA_IDENTITY_ORIGIN': 'https://ai.example'}):
+            self.env['HttpProviderTransport'] = MismatchedTransport
+            with self.assertRaisesRegex(RuntimeError, 'Configured AI backends unavailable'):
+                self.ai(self.case, 'analysis', 'private', 'session')
+        self.assertEqual(self.env['eligible_model_for_inference'].call_count, 1)
+
+    def test_cloud_revocation_during_reservation_prevents_dispatch(self):
+        self.settings['ai_mode']='cloud_only'
+        self.env['eligible_model_for_inference'].side_effect=[self.settings['analysis_model'],None]
+        with self.assertRaises(RuntimeError):
+            self.ai(self.case,'analysis','private','session')
+        self.env['reserve_cost'].assert_called_once()
+        self.env['settle_cost'].assert_not_called()
+        self.env['transition_cost_dispatch'].assert_called_once_with('reservation','not_dispatched')
+        self.opener.open.assert_not_called()
+        self.assertEqual(self.env['eligible_model_for_inference'].call_count,2)
+
+    def test_cloud_non_success_response_keeps_reservation(self):
+        self.settings['ai_mode'] = 'cloud_only'
+        response = self.response({'status':'completed', 'output_text':'misleading success', 'usage':{'input_tokens':2, 'output_tokens':3}})
+        response.status = 503
+        self.opener.open.return_value = response
+        with self.assertRaises(RuntimeError):
+            self.ai(self.case, 'analysis', 'private', 'session')
+        self.opener.open.assert_called_once()
+        self.env['reserve_cost'].assert_called_once()
+        self.env['settle_cost'].assert_not_called()
+
     def test_local_only_no_cloud_or_budget(self):
         self.settings["ai_mode"]="local_only"
         self.opener.open.return_value=self.response(self.local_choice("Local evidence indicates service failure."))
@@ -63,7 +284,7 @@ class RuntimeTransportTests(unittest.TestCase):
 
     def test_cloud_payload_excludes_private_data(self):
         self.settings["ai_mode"]="cloud_first"
-        self.opener.open.return_value=self.response({"status":"completed","output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"Cloud advice requires local verification."}]}]})
+        self.opener.open.return_value=self.response({"status":"completed","usage":{"input_tokens":2,"output_tokens":3},"output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"Cloud advice requires local verification."}]}]})
         self.ai(self.case,"analysis","private topology","session",[{"description":"private jira"}])
         req=self.opener.open.call_args.args[0]
         payload=json.loads(req.data)
@@ -72,6 +293,21 @@ class RuntimeTransportTests(unittest.TestCase):
             self.assertNotIn(secret,str(payload))
         self.env["reserve_cost"].assert_called_once()
         self.env["settle_cost"].assert_called_once()
+
+    def test_bootstrap_provider_ports_drive_cloud_transport(self):
+        from resolver.bootstrap.phase2_wiring import wire_phase2_runtime_ports
+
+        ports = wire_phase2_runtime_ports()
+        for name in ('resolve_provider_config', 'HttpProviderTransport', 'ProviderTransportConfig', 'ProviderTransportError'):
+            self.env.pop(name)
+        self.settings['ai_mode'] = 'cloud_only'
+        self.opener.open.return_value = self.response({"status":"completed","usage":{"input_tokens":2,"output_tokens":3},"output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"Cloud advice requires local verification."}]}]})
+        report = self.ai(self.case, 'analysis', 'private topology', 'session', runtime_ports=ports)
+        self.assertIn('Cloud advice', report)
+        self.opener.open.assert_called_once()
+        self.env['reserve_cost'].assert_called_once()
+        self.env['settle_cost'].assert_called_once()
+
     def test_local_failure_fallback_and_circuit(self):
         self.settings["ai_mode"]="local_first"
         self.opener.open.side_effect=[TimeoutError(),self.response({"status":"completed","output":[{"type":"message","status":"completed","content":[{"type":"output_text","text":"Cloud advice after fallback."}]}]})]
@@ -83,7 +319,9 @@ class RuntimeTransportTests(unittest.TestCase):
         self.assertEqual(self.opener.open.call_count,2)
     def test_oversized_and_empty_local_response(self):
         self.settings["ai_mode"]="local_only"
-        for response in (io.BytesIO(b"x"*1048577),self.response({"choices":[{"finish_reason":"stop","message":{"content":""}}]})):
+        oversized = io.BytesIO(b"x"*1048577)
+        oversized.status = 200
+        for response in (oversized,self.response({"choices":[{"finish_reason":"stop","message":{"content":""}}]})):
             self.env["RESOLVER_BACKEND_FAILURES"].clear()
             self.opener.open.return_value=response
             with self.assertRaises(RuntimeError):
@@ -173,7 +411,7 @@ class RuntimeTransportTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self.ai(self.case,"verification","private","session")
         self.assertEqual(self.env["reserve_cost"].call_count,2)
-        self.assertEqual(self.env["settle_cost"].call_count,2)
+        self.env["settle_cost"].assert_not_called()
 
 
     def test_truncated_local_response_falls_back(self):
@@ -199,7 +437,8 @@ class RuntimeTransportTests(unittest.TestCase):
                 self.opener.open.return_value=self.response(response)
                 with self.assertRaises(RuntimeError):
                     self.ai(self.case,"verification","private","session")
-        self.assertEqual(self.env["settle_cost"].call_count,3)
+        self.assertEqual(self.env["reserve_cost"].call_count,3)
+        self.env["settle_cost"].assert_not_called()
 
 
     def test_failed_local_model_does_not_block_replacement_model(self):

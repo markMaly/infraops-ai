@@ -87,11 +87,42 @@ def zyxel_discover_capabilities(reads):
     }
 
 
+# Transport RO: GET reads, plus documented Nebula attribute-list POST-as-read.
+_ZYXEL_GET_READS = frozenset(("online-status", "wlan-settings"))
+_ZYXEL_POST_READS = frozenset(("ap-clients", "site-clients"))
+_ZYXEL_METHOD_ALLOW = frozenset(("GET", "POST"))
+
+
+def _zyxel_read_kind(path):
+    """Return the documented Nebula read name, or None if the path is not a read."""
+    if not isinstance(path, str):
+        return None
+    bare = path.split("?", 1)[0]
+    for name in ("ap-clients", "site-clients", "online-status", "wlan-settings"):
+        if bare.endswith("/" + name):
+            return name
+    return None
+
+
 def zyxel_wifi_request(spec, profile, path, body=None, method="GET"):
     if profile["endpoint"].rstrip("/") != spec["endpoint"]:
         raise ValueError("Credential origin differs from enrollment")
     if not path.startswith("/v1/nebula/") and not path.startswith("/v2/nebula/"):
         raise ValueError("Path outside Nebula OpenAPI")
+    verb = str(method or "GET").upper()
+    if verb not in _ZYXEL_METHOD_ALLOW:
+        raise ValueError("Zyxel transport method not allowlisted")
+    kind = _zyxel_read_kind(path)
+    if kind is None:
+        raise ValueError("Zyxel path is not a documented read")
+    if verb == "GET":
+        if kind not in _ZYXEL_GET_READS or body is not None:
+            raise ValueError("Zyxel GET read rejected")
+    else:
+        if kind not in _ZYXEL_POST_READS:
+            raise ValueError("Zyxel POST allowed only for documented attribute-list reads")
+        if not isinstance(body, list):
+            raise ValueError("Zyxel POST read requires attribute list body")
     context = ssl.create_default_context(cafile=spec.get("ca_file"))
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), ZyxelNoRedirect(), urllib.request.HTTPSHandler(context=context))
     data = None if body is None else json.dumps(body).encode()
@@ -100,7 +131,7 @@ def zyxel_wifi_request(spec, profile, path, body=None, method="GET"):
         "Accept": "application/json",
         "Content-Type": "application/json",
     }
-    req = urllib.request.Request(spec["endpoint"] + path, data=data, headers=headers, method=method)
+    req = urllib.request.Request(spec["endpoint"] + path, data=data, headers=headers, method=verb)
     with opener.open(req, timeout=12) as response:
         if response.status != 200:
             raise ValueError("Nebula response unavailable")

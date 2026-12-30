@@ -48,8 +48,10 @@ WORKER_ADAPTER_ORDER = (
     "crs_priority",
     "zyxel",
     "grafana_prometheus",
+    "loki",
     "qnap",
     "plex",
+    "ubuntu_nuc",
     "raspberry_pi",
     "homebridge",
     "cloudflare_tunnel",
@@ -192,8 +194,13 @@ def run_adapter_diagnostics(adapter_id: str, evidence: dict | None = None) -> di
         "probe",
         "session",
         "observation",
+        "observations",
         "probes",
         "peer",
+        "opener",
+        "host_probes",
+        "units",
+        "runner",
     }
     if collector_keys.intersection(ctx) or ctx.get("use_real_collector") is True:
         return run_real_adapter_collection(adapter_id, ctx)

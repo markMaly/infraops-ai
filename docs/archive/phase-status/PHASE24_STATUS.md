@@ -1,5 +1,7 @@
 # Phase XXIV status — integrate Phase XXIII into production runtime
 
+Historical test names below are retained for the audited revision. Current acceptance suites: `tests/test_software_recovery_acceptance.py` and `tests/test_software_acceptance_guards.py`. Current integration suites: `tests/test_software_recovery_runtime_integration.py` and `tests/test_generated_recovery_claim_lifecycle.py`.
+
 **Audited start HEAD:** `9a198e4eec936b284f5662f8fd11a38296b4c511`  
 **Integration base:** `e4a71738e31662450b10d4f9b0e88b87513aa2a4` (PR #4 merge into PR #3 tip)  
 **Software tip:** `db72f7943eeb77c424e3514adc6d1f4962c7d4d0`  

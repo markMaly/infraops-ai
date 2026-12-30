@@ -37,6 +37,7 @@ JI-01…15 façades are NOT complete. -->
 | **JI-10** | Digital twin blast-radius; soft-degrade | Panel `structured.twin` → `twin_brief`. Briefing does **not** pass `simulate_target` | **advisory panel** | **functional** — simulate_target on JI; `full_twin_platform=false` until proven; soft-degrade | M10 |
 | **JI-11** | Diagnostic planner; conflict with Emergency Stop | Nested on JI-15 **only** if POST supplies enrollment+incident. GET still **lists** JI-11 | **advisory panel** | **functional** — planner API; Stop halts; GET does not advertise a run that did not happen | M11 |
 | **JI-12** | Hybrid AI optimization; cloud-down → deterministic; single budget | `GET /hybrid-ai-optimization`. Real fallback policy; stubs remain on `AiInferenceProvider.recommend` | **API façade** | **functional** — real transports through hybrid engine; no dual budget; stop → `ok: false` | M12 |
+| **JI-12.1** | Adaptive AI model management; provider discovery, lifecycle, capability routing, fallback and hot registry snapshot | Existing `model_registry.py` plus `hybrid_ai_engine_snapshot.model_management`; operator registration/promotion remains digest- and benchmark-gated | **API façade / admin surface** | **functional** — one registry, capability selection falls back deterministically, provider discovery is read-only, token budget remains JI-12 authority | M12.1 |
 | **JI-13** | Continuous verification; HTTP 200 ≠ verified | Nested on JI-15 only if caller supplies probes. GET does **not** run it. Engine fail-closed **when invoked** | **advisory panel** | **functional** — verify invoked on recovery path; HTTP 200 insufficient **proven on JI** | M13 |
 | **JI-14** | Structured daily briefing for homepage | `GET /daily-briefing`. Homepage consumes `answer` / overnight; nested panels not first-class | **API façade** | **functional** — nested truth rendered or honestly omitted; no stamp-as-ran | M14 |
 | **JI-15** | Cascading failure **protection** before recovery recommendation | GET/POST `/cascade-protection`. GET no-target **fail-closed**. **Not** consumed by admission/UI | **API façade (advisory)** | **functional protection** = planner **must** precheck; optional admission reject if skipped. Still `authority: none` | M15 |
@@ -54,6 +55,29 @@ JI-01…15 façades are NOT complete. -->
 | **Functional** | *(empty)* |
 
 Strongest shipped surfaces: JI-01 (homepage-honest compose), JI-12 (deterministic fallback policy), JI-15 POST fail-closed when a graph is supplied, JI-14 overnight copy. **None** of those are the original engine.
+
+The model registry rejects request-supplied `discover` records: authenticated input is not provider observation. Inference eligibility requires both provider and model-specific discovery timestamps to be no more than seven days old and not in the future. Retired and quarantined model identities cannot be selected or returned to service through lifecycle transitions; quarantined identities may only remain quarantined or be retired. The selected model, provider and endpoint are rechecked immediately before local dispatch and before and after cloud reservation. A failed post-reservation check retains the reservation. This recheck is not atomic with the network dispatch, so concurrent revocation can still race with a request. Server-side discovery still requires a trustworthy observation adapter; automatic discovery is not yet wired. Existing discovery rows have no source provenance and may include records submitted before this restriction. They are not automatically invalidated by this change; do not rely on them for production authorization until a provenance-aware migration and independent re-observation are implemented.
+
+Gemini transport uses the `x-goog-api-key` header and accepts only the exact official endpoint for the selected model. OpenAI and Anthropic cloud transports likewise require their exact official URLs; custom enterprise endpoints currently fail closed and need an explicit authorization design. Gemini model replacement fails closed when the configured endpoint still names another model. Runtime inference uses the redirect-rejecting default opener. Transport errors suppress underlying network and decoding exceptions in standard tracebacks; do not capture traceback locals or suppressed exception contexts, which may contain sensitive data. Retry-After metadata is restricted to bounded numeric seconds. OpenAI-compatible local requests separate untrusted evidence from a system instruction. Provider transports reject incomplete or tool-bearing responses; Anthropic, Gemini and Ollama require explicit normal completion markers, so older Ollama servers without `done_reason` fail closed. DNS rebinding protection, injected-opener security, and additional response validation remain incomplete.
+
+Cloud secret-file configuration is provider-specific: `INFRAOPS_AI_CLOUD_OPENAI_SECRET_FILE`, `INFRAOPS_AI_CLOUD_ANTHROPIC_SECRET_FILE`, or `INFRAOPS_AI_CLOUD_GEMINI_SECRET_FILE`. The ambiguous legacy `INFRAOPS_AI_CLOUD_SECRET_FILE` is rejected; operators must remove it and configure the intended provider's file explicitly. Default paths remain `/run/secrets/openai`, `/run/secrets/anthropic`, and `/run/secrets/gemini`.
+
+Provider response token counts are `None` when usage is absent, rather than fabricated zeroes. A successful cloud response with unknown usage leaves its existing reservation outstanding; malformed counts fail closed. Settlement serializes updates to the existing ledger, accepts identical repeated usage, and rejects conflicting usage. Within one resolver operation, cloud attempts are bounded to one and Hybrid rejection or ambiguity cannot fall through to legacy routing; only explicit engine unavailability permits that handoff. Cross-operation durable dispatch idempotency, durable reconciliation, and provider-guaranteed reservation bounds are not yet implemented and remain release blockers.
+
+### Resolver suite skip interpretation
+
+In Resolver workflow run `52117946270`, attempt 1, for PR head `3b0b47a0582154c1e848b6315e0b0acade9e8d35` (tested checkout was the PR merge commit), the unit and integration job reported 26 skips:
+
+| Count | Reason | Required interpretation |
+|-------|--------|-------------------------|
+| 17 | Final release candidate Playwright tests require the browser opt-in. | The separate `ui-playwright-e2e` job runs them against a mock agent; check its actual exact-revision result. |
+| 4 | Remount Playwright tests require the browser opt-in. | The separate `v2381-remount-playwright` job runs the generated remount suite; check its actual exact-revision result. |
+| 2 | Candidate-sandbox probes require the deployment sandbox marker. | They are intended for `deploy.prepare()` discovery; host execution does not establish sandbox success. |
+| 1 | Generated-runtime webhook E2E is gated to its dedicated job. | The `grafana-webhook-generated-runtime-e2e` job explicitly enables it; check its actual exact-revision result. |
+| 1 | Hour-long soak requires explicit opt-in. | The `M6.9 Stability` extended job opts in and rejects a skip; check its actual exact-revision result. |
+| 1 | The Lane B branch-only design gate did not apply to this branch. | This skip supplies no evidence for Lane B. |
+
+These are reasons for skipping in that job, not proof that corresponding acceptance jobs succeeded. Missing, cancelled, or failed dedicated runs are not passing evidence. A newer revision or attempt requires its own CI evidence; this historical run failed and cannot authorize a release.
 
 ---
 

@@ -8,6 +8,11 @@ on:
   # not re-verify the merge commit (MAIN_POST_MERGE_HARDENING.md).
 permissions:
   contents: read
+# Branch-scoped concurrency — cancel superseded PR runs; never cancel main
+# Extended (3600s) mid-flight.
+concurrency:
+  group: m69-stability-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   monitoring-rules:
     runs-on: ubuntu-latest

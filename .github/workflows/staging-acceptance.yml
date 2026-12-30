@@ -6,7 +6,14 @@ on:
     # left merges without a main-ref acceptance run.
     branches: ["main", "fix/**"]
   pull_request:
-    branches: ["main"]
+    # RC remediation must exercise the same staging/prod-equivalent acceptance
+    # before it can be considered for the main-facing release PR.
+    branches: ["main", "codex/jarvis-rc-all-features"]
+
+# Branch-scoped concurrency — cancel superseded PR runs; keep main runs.
+concurrency:
+  group: staging-acceptance-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   # AUD-R4-08: mandatory acceptance against Chainguard/Wolfi production candidate.
@@ -148,6 +155,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p security-evidence
+          # Never force-select an available tip-local bind. The harness only picks
+          # a candidate whose generated-agent digest matches this source checkout.
+          # Explicit overrides are also checked against the generated digest.
           set +e
           python3 -B scripts/aud_r4_08_prod_staging_accept.py \
             --evidence-dir security-evidence \
@@ -220,11 +230,11 @@ jobs:
           )
           PY
           exit "${ACCEPT_RC}"
-      - name: AUD-R4-08 contract unit tests
+      - name: Staging acceptance contract unit tests
         if: always()
         run: |
           set -euo pipefail
-          PYTHONPATH=tests:. python3 -B -m unittest tests.test_aud_r4_08_prod_staging -v
+          PYTHONPATH=tests:. python3 -B -m unittest tests.test_production_staging_acceptance -v
       - name: Ensure accept diagnostics present
         if: always()
         run: |
@@ -257,6 +267,9 @@ jobs:
               raise SystemExit("fail_marked_successful")
           print("aud-r5-03-diagnostics-ok", ev.get("status"), ev.get("failed_stage"), ev.get("ci_stage_bucket"))
           PY
+      - name: Collect sanitized staging diagnostics
+        if: always()
+        run: python3 scripts/collect_acceptance_diagnostics.py --job staging-acceptance --output staging-acceptance-diagnostics.json
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
@@ -270,6 +283,7 @@ jobs:
             security-evidence/trivy-v2381-hotfix-image.json
             security-evidence/v2381-hotfix-release-attestation.json
             security-evidence/v2381-hotfix-release-attestation.json.sha256
+            staging-acceptance-diagnostics.json
           if-no-files-found: error
 
   staging:
@@ -468,7 +482,7 @@ jobs:
             tests.test_lab_multi_step \
             tests.test_execution_admission \
             tests.test_recovery_target \
-            tests.test_phase6_execution_safety \
+            tests.test_execution_admission_and_lab_safety \
             tests.test_process_crash_reconciliation \
             tests.test_real_process_crash_matrix \
             tests.test_observed_before_state_authority \

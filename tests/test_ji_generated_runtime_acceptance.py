@@ -49,6 +49,8 @@ _JI_SYMBOLS = (
     "unified_infrastructure_context",
     "homepage_daily_brief",
     "hybrid_ai_optimization",
+    "local_model_registry_snapshot",
+    "model_registry_request",
     "cascade_protection_precheck",
     "wan_policy_brief",
     "build_incident_evidence_packs",
@@ -60,6 +62,7 @@ _JI_ROUTES = (
     "/unified-infrastructure-context",
     "/daily-briefing",
     "/hybrid-ai-optimization",
+    "/model-registry",
     "/cascade-protection",
     "/wan-policy-brief",
     "/incident-evidence-packs",
@@ -146,13 +149,36 @@ class JiGeneratedRuntimeAcceptance(unittest.TestCase):
             "/unified-infrastructure-context",
             "/daily-briefing",
             "/hybrid-ai-optimization",
+            "/model-registry",
             "/cascade-protection",
             "/wan-policy-brief",
         ):
             self.assertIn(f"if self.path.split('?',1)[0]=='{route}':", patched)
         self.assertIn("if self.path=='/cascade-protection':", patched)
 
-    def test_03_starlink_failover_advisory_on_flatten(self):
+    def test_03_generated_runtime_contains_registry_metrics_and_transport_selection(self):
+        from unittest.mock import MagicMock
+
+        self.assertTrue(callable(self.ns['model_registry_metrics']))
+        self.assertTrue(callable(self.ns['eligible_replacement_for_inference']))
+        runtime_source=(ROOT / "resolver" / "runtime.py").read_text(encoding="utf-8")
+        self.assertIn("eligible_replacement_for_inference", runtime_source)
+        self.assertIn("transport.openai_compatible(provider_kind, config, local_prompt)", runtime_source)
+        opener = MagicMock()
+        opener.supports_no_redirects = True
+        opener.supports_pinned_local_endpoints = True
+        response = opener.open.return_value.__enter__.return_value
+        response.read.return_value = b'{"model":"accepted-model","choices":[{"finish_reason":"stop","message":{"content":"advice"}}]}'
+        response.status = 200
+        response.headers = {}
+        transport = self.ns['HttpProviderTransport'](opener=opener)
+        config = self.ns['ProviderTransportConfig']('accepted-model', endpoint='http://127.0.0.1:11434/v1')
+        self.assertEqual(transport.openai_compatible('openai_compat', config, 'evidence').text, 'advice')
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, 'http://127.0.0.1:11434/v1/chat/completions')
+        self.assertEqual(json.loads(request.data)['model'], 'accepted-model')
+
+    def test_04_starlink_failover_advisory_on_flatten(self):
         brief = self.ns["homepage_daily_brief"](
             incidents=[],
             wan=[{"name": "starlink", "ok": False}, {"name": "teltonika", "ok": True}],

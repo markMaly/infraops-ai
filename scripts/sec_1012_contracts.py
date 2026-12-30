@@ -293,7 +293,7 @@ def check_security_workflow() -> list[str]:
     # AUD-R2-06: forbid mutable scanner tags in release validation.
     if re.search(r"zaproxy/zaproxy:(stable|weekly|latest)\b", text):
         errors.append("ci_zap_mutable_tag_forbidden")
-    if "zaproxy/zaproxy:2.16.1@sha256:" not in text:
+    if "zaproxy/zaproxy:2.17.1@sha256:" not in text:
         errors.append("ci_zap_missing_version_digest_pin")
     if "semgrep/semgrep:1.110.0@sha256:" not in text:
         errors.append("ci_semgrep_missing_digest_pin")
