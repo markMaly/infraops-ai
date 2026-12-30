@@ -15,6 +15,7 @@ from resolver.application.ports.recovery_memory import (
     recovery_port_persist_decision,
     recovery_port_runtime_restrictions,
     recovery_port_latest_feedback,
+    recovery_port_diagnostic_plan,
 )
 from resolver.application.ports.dependency_graph import (
     dependency_port_graph_load,
@@ -282,6 +283,27 @@ def adaptive_apply_runtime_decision(database, case, target, settings, correlatio
         "context": {key: context[key] for key in ("site", "device", "service", "action_id", "enrollment_digest", "target_hash", "stable_verified_count")},
         "authority": "none",
     }
+
+def adaptive_enforced_hold(database, case, target, adaptive, now=None):
+    """Collect bounded diagnostics when enforced recovery is suppressed."""
+    if not isinstance(adaptive, dict) or adaptive.get("mode") != "ENFORCED" or not adaptive.get("block_dispatch"):
+        return None
+    checks = ["host_health", "storage_health", "memory_health", "dependency_health", "application_health"]
+    observations = adaptive_collect_diagnostics(database, case, target, now)
+    try:
+        plan = recovery_port_diagnostic_plan(database, case.get("id"), case.get("generation"), checks, observations, now)
+    except RuntimeError:
+        plan = {"checks": [], "state": "MEMORY_UNAVAILABLE"}
+    plan["observations"] = observations
+    plan["storage_unavailable"] = any(item.get("check") == "storage_health" and item.get("status") in ("FAILED", "UNREACHABLE", "DEGRADED") for item in observations)
+    decision = (adaptive.get("decision") or {}).get("decision")
+    explanation = adaptive.get("explanation_sk") or "Opakovaná oprava je pozastavená."
+    if plan.get("storage_unavailable"):
+        explanation += " Úložisko nie je dostupné."
+    elif decision != "ESCALATE_TO_OPERATOR":
+        explanation += " Najprv prebieha ohraničená diagnostika."
+    return {"diagnosis": plan, "explanation_sk": explanation, "escalate": True, "decision": decision}
+
 
 def adaptive_pre_dispatch_guard(database, case, target, settings, now=None):
     correlations = adaptive_current_correlations(database, case)

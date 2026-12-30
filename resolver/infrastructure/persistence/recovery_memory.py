@@ -872,5 +872,6 @@ bind_recovery_memory(
     adaptive_persist_decision=adaptive_persist_decision,
     adaptive_runtime_restrictions=adaptive_runtime_restrictions,
     adaptive_latest_feedback=adaptive_latest_feedback,
+    adaptive_diagnostic_plan=adaptive_diagnostic_plan,
     open_recovery_database=_adaptive_sqlite,
 )

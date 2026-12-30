@@ -36,7 +36,7 @@ async function topologyCommandPage(root){
  for(const s of sites)site.append(new Option(s,s));
  const kinds=[...new Set(nodes.map(n=>n.node_type).filter(Boolean))].sort();
  for(const k of kinds)kind.append(new Option(k,k));
- let selected=null,scale=1,ox=0,oy=0,drag=null;
+ let selected=null,selectedMany=[],scale=1,ox=0,oy=0,drag=null;
  function visible(){
   const term=search.value.trim().toLowerCase();
   return nodes.filter(n=>(!site.value||n.site===site.value)&&(!kind.value||n.node_type===kind.value)&&(!criticality.value||n.criticality===criticality.value)&&(!term||String(n.label||n.id).toLowerCase().includes(term)));
@@ -71,7 +71,11 @@ async function topologyCommandPage(root){
    c.setAttribute('fill',failed?'#f07178':degraded?'#e6a23c':healthy?'#3ecf8e':'#8b98a8');
    c.setAttribute('aria-label',(n.label||n.id)+' '+(failed?'potvrdená porucha':healthy?'zdravé':degraded?'degradované':'neznáme'));
    c.style.cursor='pointer';
-   c.addEventListener('click',()=>{selected=n.id;show(n);draw();});
+   c.addEventListener('click',ev=>{
+    if(ev.shiftKey){if(!selectedMany.includes(n.id))selectedMany.push(n.id);}
+    else selectedMany=[n.id];
+    selected=n.id;show(n);draw();
+   });
    const t=document.createElementNS('http://www.w3.org/2000/svg','text');
    t.setAttribute('x',p.x);t.setAttribute('y',p.y+28);t.setAttribute('text-anchor','middle');t.setAttribute('fill','currentColor');
    t.textContent=n.label||n.id;
@@ -105,9 +109,10 @@ async function topologyCommandPage(root){
   list('Nadradené závislosti',upstream,'target');
   list('Závislé služby a zariadenia',downstream,'source');
   detail.append(el('p','Dôvera sa nezvyšuje z inferencie. Chýbajúci dôkaz ostáva UNKNOWN.','muted'));
+  detail.append(el('p','Vybrané naraz: '+(selectedMany.join(', ')||'žiadne')+'. Shift vyberie viac zariadení.'));
   const actions=el('div',undefined,'adaptive-feedback');
   actions.append(button('Simulovať výpadok',async()=>{
-   const result=await request('/dependency-intelligence/what-if',{targets:[n.id]});
+   const result=await request('/dependency-intelligence/what-if',{targets:selectedMany.length?selectedMany:[n.id]});
    const impact=(result.result||result).impact||result.result||result;
    sim.replaceChildren(el('h3','Simulácia výpadku'),el('p','simulation_only · physical_changes=false','muted'));
    sim.append(el('p','Priamo: '+((impact.directly_affected||[]).join(', ')||'žiadne')));
@@ -157,7 +162,13 @@ async function topologyCommandPage(root){
  history.append(el('p','Poradie obnovy: '+((graph.recovery_order||[]).join(', ')||'žiadne zlyhané uzly')));
  history.append(el('p','Spoločná príčina: '+(((graph.shared_failure||{}).shared_upstreams||[]).join(', ')||'neurčená')));
  history.append(el('p','Slepé miesta: '+((graph.blind_spots||[]).slice(0,12).join(', ')||'žiadne')));
- history.append(el('p','Snímky: '+(((graph.history||{}).snapshots||[]).length)+' · zmeny: '+(((graph.history||{}).changes||[]).length)));
+ const snaps=((graph.history||{}).snapshots||[]);
+ history.append(el('p','Snímky: '+snaps.length+' · zmeny: '+(((graph.history||{}).changes||[]).length)));
+ if(snaps.length>=2){
+  const first=snaps[0].payload||{}, last=snaps[snaps.length-1].payload||{};
+  history.append(el('p','Porovnanie: uzly '+ (first.nodes??'?')+' → '+(last.nodes??'?')+', vzťahy '+(first.edges??'?')+' → '+(last.edges??'?')));
+ }else history.append(el('p','Historické porovnanie potrebuje aspoň dve uložené snímky. Chýbajúci dôkaz ostáva neznámy.'));
+ history.append(el('p','Vybrané naraz: '+(selectedMany.join(', ')||'žiadne')+'. Shift vyberie viac zariadení.'));
  history.append(el('a','Incidenty','#'));
  history.lastChild.href='#incidents';
  draw();

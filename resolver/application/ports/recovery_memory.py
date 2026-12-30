@@ -40,3 +40,7 @@ def recovery_port_open_database(*args, **kwargs):
 
 def recovery_port_latest_feedback(*args, **kwargs):
     return invoke_recovery_memory("adaptive_latest_feedback", *args, **kwargs)
+
+
+def recovery_port_diagnostic_plan(*args, **kwargs):
+    return invoke_recovery_memory("adaptive_diagnostic_plan", *args, **kwargs)

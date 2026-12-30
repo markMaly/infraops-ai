@@ -5,6 +5,7 @@ from resolver.application.use_cases.adaptive_recovery import (
     adaptive_collect_diagnostics,
     adaptive_current_correlations,
     adaptive_dependency_reevaluation,
+    adaptive_enforced_hold,
     adaptive_pre_dispatch_guard,
     adaptive_runtime_context_from_case,
 )

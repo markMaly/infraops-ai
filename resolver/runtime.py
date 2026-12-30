@@ -3548,19 +3548,10 @@ def resolver_tick(*, runtime_ports=None):
 			if adaptive and adaptive.get('mode')=='ENFORCED':
 				allow_fast=bool(adaptive.get('allow_fast_path')) and allow_fast
 			if adaptive and adaptive.get('mode')=='ENFORCED' and adaptive.get('block_dispatch') and not allow_fast:
-				diagnosis=None
-				if 'adaptive_diagnostic_plan' in globals():
-					checks=['host_health','storage_health','memory_health','dependency_health','application_health']
-					observations=adaptive_collect_diagnostics(DB,c,target) if 'adaptive_collect_diagnostics' in globals() else []
-					diagnosis=adaptive_diagnostic_plan(DB,ident,generation,checks,observations)
-					diagnosis['observations']=observations
-					diagnosis['storage_unavailable']=any(item.get('check')=='storage_health' and item.get('status') in ('FAILED','UNREACHABLE','DEGRADED') for item in observations)
+				hold=adaptive_enforced_hold(DB,c,target,adaptive) if 'adaptive_enforced_hold' in globals() else None
 				with resolver_database.connect(DB) as db:
-					resolver_log(db,ident,'adaptive_diagnostics',{'generation':generation,'diagnosis':diagnosis,'decision':(adaptive.get('decision') or {}).get('decision')})
-				if (adaptive.get('decision') or {}).get('decision')=='ESCALATE_TO_OPERATOR':
-					resolver_move(ident,generation,'escalated',adaptive.get('explanation_sk') or 'Adaptive recovery requires operator review.')
-					return
-				resolver_move(ident,generation,'escalated',(adaptive.get('explanation_sk') or 'Opakovaná oprava je pozastavená.') + (' Úložisko nie je dostupné.' if diagnosis and diagnosis.get('storage_unavailable') else ' Najprv prebieha ohraničená diagnostika.'))
+					resolver_log(db,ident,'adaptive_diagnostics',{'generation':generation,'diagnosis':None if not hold else hold.get('diagnosis'),'decision':(adaptive.get('decision') or {}).get('decision')})
+				resolver_move(ident,generation,'escalated',(hold or {}).get('explanation_sk') or adaptive.get('explanation_sk') or 'Adaptive recovery requires operator review.')
 				return
 			if allow_fast:
 				resolver_move(ident,generation,'resolving','Exact target and prior independently verified repair; recheck all live prerequisites.',next_at=time.time())

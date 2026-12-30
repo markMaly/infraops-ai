@@ -1112,7 +1112,7 @@ function incidentCenterCard(item){
  const feedback=el('div',undefined,'adaptive-feedback');
  for(const [verdict,label] of [['helpful','Užitočné'],['incorrect_diagnosis','Nesprávna diagnóza'],['incorrect_recommendation','Nesprávne odporúčanie'],['repair_unsuccessful','Oprava neúspešná'],['repair_successful','Oprava úspešná'],['additional_review_required','Vyžaduje ďalšiu kontrolu']]){
   feedback.append(button(label,async()=>{
-   try{await request('/adaptive-recovery/feedback',{incident:item.id,generation:item.resolver?.generation||1,verdict,reason:label});}
+   try{await request('/adaptive-recovery/feedback',{incident:item.id,generation:item.resolver?.generation||1,verdict,reason:label,site:item.site||item.event?.labels?.site||'legacy',target:item.event?.labels?.device||item.id,fingerprint:item.resolver?.fingerprint,decision:item.adaptive_recovery?.decision?.decision});}
    catch(err){feedback.append(el('p',err.message||'Feedback sa nepodarilo uložiť.','error'));}
   }));
  }

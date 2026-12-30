@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from resolver.adaptive_recovery import (  # noqa: E402
+    adaptive_feedback_record,
     adaptive_incident_view,
     adaptive_learning_stats,
     adaptive_memory_record,
@@ -197,7 +198,23 @@ class Handler(BaseHTTPRequestHandler):
             CHAT["legacy"].append(["assistant", reply])
             return self._send(200, {"status": "ok", "reply": reply, "answer": reply, "session": "legacy"})
         if path == "/adaptive-recovery/feedback":
-            return self._send(200, {"recorded": True, "authority": "none"})
+            try:
+                result = adaptive_feedback_record(
+                    DB,
+                    body.get("incident"),
+                    body.get("generation"),
+                    body.get("verdict"),
+                    body.get("reason") or "",
+                    NOW,
+                    operator=USER,
+                    decision=body.get("decision"),
+                    target=body.get("target"),
+                    site=body.get("site"),
+                    fingerprint=body.get("fingerprint"),
+                )
+            except ValueError:
+                return self._send(400, {"error": "invalid_feedback", "authority": "none"})
+            return self._send(200, result)
         return self._send(404, {"error": "not_found"})
 
 
