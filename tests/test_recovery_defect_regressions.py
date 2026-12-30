@@ -116,11 +116,30 @@ class AuditRemediationTests(unittest.TestCase):
         self.assertEqual(reused["reason"], "sample_reused")
 
     def test_runtime_stability_sample_is_not_placeholder(self):
-        runtime = Path("resolver/runtime.py").read_text(encoding="utf-8")
-        source = Path("resolver/infrastructure/monitoring/recovery_observations.py").read_text(encoding="utf-8")
-        self.assertNotIn("sample={'status':'unknown'}", runtime)
-        self.assertIn("resolver_adaptive_stability_sample", runtime)
-        self.assertIn("service_recovery_observe", source)
+        from resolver.infrastructure.monitoring import recovery_observations
+
+        previous = {
+            "resolver_case": getattr(recovery_observations, "resolver_case", None),
+            "resolver_service_target": getattr(recovery_observations, "resolver_service_target", None),
+            "service_recovery_observe": getattr(recovery_observations, "service_recovery_observe", None),
+            "device_rpc": getattr(recovery_observations, "device_rpc", None),
+            "resolver_service_application": getattr(recovery_observations, "resolver_service_application", None),
+        }
+        self.addCleanup(lambda: [setattr(recovery_observations, key, value) for key, value in previous.items()])
+        recovery_observations.resolver_case = lambda incident: {"event": "{}", "started": NOW - 10}
+        recovery_observations.resolver_service_target = lambda labels: {"kind": "ubuntu", "device": "nuc", "unit": "plex.service"}
+        recovery_observations.service_recovery_observe = lambda target, rpc: {
+            "status": "healthy",
+            "sample_time": NOW,
+            "device": "nuc",
+        }
+        recovery_observations.device_rpc = lambda request: {"device": "nuc"}
+        recovery_observations.resolver_service_application = lambda service, started: {"status": "unknown", "sample_time": NOW}
+        sample = recovery_observations.resolver_adaptive_stability_sample(
+            {"incident": "inc", "device": "nuc", "action_id": "linux_service_start"}
+        )
+        self.assertEqual(sample["status"], "unknown")
+        self.assertNotEqual(sample.get("source"), "placeholder")
 
     def test_stability_sample_requires_independent_application_health(self):
         import runpy

@@ -225,12 +225,37 @@ def adaptive_dependency_reevaluation(database, case, target, now=None):
         qualified = "%s:%s" % (identity["site"], identity["device"])
         asset = qualified if qualified in nodes else asset
     health = snapshot.get("health") if isinstance(snapshot, dict) else {}
-    parents = [edge.get("target") for edge in graph.get("edges") or [] if edge.get("source") == asset]
-    missing_required = [parent for parent in parents if parent not in health]
+    parent_edges = [edge for edge in graph.get("edges") or [] if edge.get("source") == asset]
+    parents = [edge.get("target") for edge in parent_edges]
+    groups = {}
+    ungrouped = []
+    for edge in parent_edges:
+        if edge.get("group_id"):
+            groups.setdefault(edge["group_id"], []).append(edge)
+        else:
+            ungrouped.append(edge.get("target"))
+    def _status(parent):
+        sample = health.get(parent)
+        return sample.get("status") if isinstance(sample, dict) else None
+    def _group_satisfied(edges):
+        healthy = [edge.get("target") for edge in edges if _status(edge.get("target")) == "healthy"]
+        op = str(edges[0].get("group_op") or "ANY_OF").upper()
+        minimum = edges[0].get("group_minimum") or 1
+        if op == "ALL_OF":
+            return len(healthy) == len(edges)
+        if op == "N_OF_M":
+            return len(healthy) >= int(minimum)
+        return bool(healthy)
+    missing_required = [parent for parent in ungrouped if parent not in health]
+    for edges in groups.values():
+        if not _group_satisfied(edges) and not any(_status(edge.get("target")) == "unhealthy" for edge in edges):
+            missing_required.extend(edge.get("target") for edge in edges if edge.get("target") not in health)
     failed = [node_id for node_id, sample in health.items() if isinstance(sample, dict) and sample.get("status") == "unhealthy"]
     impact = dependency_port_impact(graph, failed or [], health, stamp)
     upstream = asset in (impact.get("directly_affected") or []) or asset in (impact.get("indirectly_affected") or [])
-    unknown_upstream = bool(missing_required) or any((health.get(parent) or {}).get("status") == "unknown" for parent in parents)
+    unknown_upstream = bool(missing_required) or any(_status(parent) == "unknown" for parent in ungrouped)
+    groups_satisfied = all(_group_satisfied(edges) for edges in groups.values())
+    ungrouped_healthy = all(_status(parent) == "healthy" for parent in ungrouped)
     if upstream:
         state = "UNSATISFIED"
         reason = "upstream_unhealthy"
@@ -240,7 +265,7 @@ def adaptive_dependency_reevaluation(database, case, target, now=None):
     elif unknown_upstream:
         state = "UNKNOWN"
         reason = "upstream_health_unknown"
-    elif parents and all((health.get(parent) or {}).get("status") == "healthy" for parent in parents):
+    elif parents and groups_satisfied and ungrouped_healthy:
         state = "SATISFIED"
         reason = None
     else:
@@ -263,6 +288,8 @@ def adaptive_apply_runtime_decision(database, case, target, settings, correlatio
     reevaluation = adaptive_dependency_reevaluation(database, case, target, now)
     if reevaluation.get("upstream_unhealthy"):
         context["upstream_unhealthy"] = True
+    elif reevaluation.get("state") == "UNKNOWN":
+        context["dependency_unknown"] = True
     context["existing_fast_path_ok"] = bool(existing_fast_path)
     context["dependency_reevaluation"] = reevaluation
     unified = None
@@ -348,6 +375,8 @@ def adaptive_pre_dispatch_guard(database, case, target, settings, now=None):
     applied = adaptive_apply_runtime_decision(database, case, target, settings, correlations, False, now)
     if reevaluation.get("upstream_unhealthy") and applied.get("mode") == "ENFORCED":
         return {"allow": False, "reason": "upstream_dependency_unhealthy", "reevaluation": reevaluation, "decision": applied.get("decision"), "authority": "none"}
+    if reevaluation.get("state") == "UNKNOWN" and applied.get("mode") == "ENFORCED":
+        return {"allow": False, "reason": "required_dependency_health_unknown", "reevaluation": reevaluation, "decision": applied.get("decision"), "authority": "none"}
     if applied["mode"] != "ENFORCED":
         return {"allow": True, "reason": "mode_does_not_change_dispatch", "reevaluation": reevaluation, "authority": "none"}
     if settings.get("emergency_stop") is not False:

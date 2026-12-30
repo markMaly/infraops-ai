@@ -75,6 +75,9 @@ def adaptive_recovery_decide(context, now=None):
     if context.get("upstream_unhealthy"):
         decision.update(decision="INVESTIGATE_UPSTREAM", reason="affected_service_may_be_downstream", next_verification="host_or_dependency_check")
         return decision
+    if context.get("dependency_unknown"):
+        decision.update(decision="WAIT_FOR_EVIDENCE", reason="required_dependency_health_unknown", next_verification="collect_dependency_health")
+        return decision
     if context.get("observation_pending"):
         decision.update(decision="OBSERVE_RECOVERY", reason="post_repair_stability_incomplete", next_verification="stability_checkpoint", policy_verdict="no_new_write")
         return decision

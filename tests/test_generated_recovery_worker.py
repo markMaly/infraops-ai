@@ -1,0 +1,206 @@
+"""Generated-agent incident worker checks for dependency-aware recovery."""
+import json
+import os
+import sqlite3
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+
+def _edge(ident, source, target, rel="DEPENDS_ON"):
+    return {
+        "id": ident, "source": source, "target": target, "rel_type": rel, "direction": "forward",
+        "site": "malachov", "evidence_source": "operator", "discovered": time.time(),
+        "last_verified": time.time(), "confidence": "CONFIRMED", "verification_status": "confirmed",
+        "conditions": "{}", "criticality": "mandatory",
+    }
+
+
+class GeneratedRecoveryWorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.database = str(Path(self.tmp.name) / "generated.db")
+        self.inbox = Path(self.tmp.name) / "inbox"
+        self.inbox.mkdir()
+        Path(self.database).touch()
+        self.env = os.environ.copy()
+        self.addCleanup(lambda: os.environ.clear() or os.environ.update(self.env))
+        os.environ["INFRAOPS_AGENT_DATABASE"] = self.database
+        os.environ["INFRAOPS_INCIDENTS_INBOX"] = str(self.inbox)
+        os.environ["INFRAOPS_DEPLOYMENT"] = "test"
+        os.environ["INFRAOPS_ADAPTIVE_RECOVERY_MODE"] = "ENFORCED"
+        os.environ["INFRAOPS_SERVICE_RECOVERY_ENABLED"] = "1"
+        os.environ.setdefault("OPENAI_MODEL", "gpt-4.1-mini")
+        os.environ.setdefault("OPENAI_API_KEY", "test-key")
+        with sqlite3.connect(self.database) as db:
+            db.execute(
+                "CREATE TABLE incidents (id TEXT PRIMARY KEY,event TEXT,state TEXT,created REAL,updated REAL,session TEXT,report TEXT,proposal TEXT)"
+            )
+        from resolver.bootstrap.runtime_loader import ensure_runtime_materialized, load_agent_runtime, reset_runtime_caches
+        runtime = Path(__file__).resolve().parents[1] / "build" / "v2381-runtime"
+        if runtime.exists():
+            for child in runtime.iterdir():
+                if child.name in ("app.py", "executor.py"):
+                    child.unlink()
+        ensure_runtime_materialized(runtime)
+        reset_runtime_caches()
+        self.module = load_agent_runtime()
+        self.module.DB = self.database
+        self.module.INBOX = self.inbox
+        self.module.resolver_init()
+        self.dispatches = []
+        self.module.device_rpc = self.rpc
+
+    def rpc(self, request):
+        if request.get("_ui") == "list":
+            return list(self.dispatches)
+        if request.get("_ui") in {"full_auto_service_start", "full_auto_docker_start"}:
+            self.dispatches.append(request)
+            return {"id": request.get("dispatch_id"), "status": "executed"}
+        return {"device": request.get("device"), "unit": request.get("unit"), "exit_code": 0,
+                "service": {"LoadState": "loaded", "ActiveState": "inactive"}}
+
+    def publish(self, ident, labels):
+        event = {
+            "id": ident, "fingerprint": "fp-" + ident, "received": time.time(),
+            "status": "firing", "labels": labels,
+        }
+        (self.inbox / (ident + ".json")).write_text(json.dumps([event]), encoding="utf-8")
+        self.module.resolver_ingest()
+        return self.module.resolver_case(ident)
+
+    def tick(self, ident):
+        with sqlite3.connect(self.database) as db:
+            db.execute("UPDATE resolver_cases SET next_at=0 WHERE id=?", (ident,))
+            row = db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
+            settings = {**self.module.RESOLVER_DEFAULTS, "auto_mode": "full", "emergency_stop": False}
+            if row is None:
+                db.execute("INSERT INTO resolver_settings VALUES (1,?)", (json.dumps(settings),))
+            else:
+                db.execute("UPDATE resolver_settings SET data=? WHERE id=1", (json.dumps(settings),))
+            db.commit()
+        self.module.resolver_tick()
+        return self.module.resolver_case(ident)
+
+    def test_generated_worker_suppresses_plex_when_nas_is_down(self):
+        now = time.time()
+        target = {
+            "instance": "plex:9100", "device": "plex", "kind": "ubuntu", "unit": "plex.service",
+            "dns_server": "", "probe_domain": "", "expected_address": "",
+        }
+        os.environ["INFRAOPS_SERVICE_RECOVERY_ENROLLMENT"] = json.dumps([target])
+        self.module.adaptive_recovery_migrate(self.database, now)
+        self.module.dependency_graph_persist(self.database, {
+            "nodes": [
+                {"id": "plex", "node_type": "APPLICATION", "site": "malachov", "label": "plex"},
+                {"id": "qnap", "node_type": "STORAGE", "site": "malachov", "label": "qnap"},
+            ],
+            "edges": [_edge("plex-qnap", "plex", "qnap", "STORED_ON")],
+        }, now)
+        self.module.dependency_health_project(self.database, [{
+            "asset": "qnap", "site": "malachov", "status": "FAILED", "source": "nas_health",
+            "sample_time": now, "freshness": "FRESH",
+        }], now)
+        case = self.publish("plex-a", {
+            "alertname": "InfraOps Linux service stopped", "site": "malachov",
+            "instance": "plex:9100", "infraops_action": "recover_linux_service",
+        })
+        self.assertIsNotNone(case)
+        self.assertEqual(case["phase"], "diagnosing")
+        held = self.tick("plex-a")
+        self.assertEqual(held["phase"], "escalated", held)
+        self.assertIsNone(held["operation"])
+        self.assertEqual(self.dispatches, [])
+        with sqlite3.connect(self.database) as db:
+            decision = db.execute(
+                "SELECT decision FROM adaptive_decisions WHERE incident=?", ("plex-a",)
+            ).fetchone()
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision[0], "INVESTIGATE_UPSTREAM")
+        graph = self.module.dependency_graph_load(self.database, time.time())
+        self.assertTrue(any(edge["source"] == "plex" and edge["target"] == "qnap" for edge in graph["edges"]))
+
+    def prepare_graph(self, nodes, edges, failures, observed=None):
+        now = time.time()
+        self.module.adaptive_recovery_migrate(self.database, now)
+        self.module.dependency_graph_persist(self.database, {"nodes": nodes, "edges": edges}, now)
+        assets = {node["id"] for node in nodes} if observed is None else set(observed)
+        self.module.dependency_health_project(self.database, [{
+            "asset": asset, "site": "malachov", "status": "FAILED" if asset in failures else "HEALTHY",
+            "source": "monitoring", "sample_time": now, "freshness": "FRESH",
+        } for asset in assets], now)
+
+    def enroll(self, device):
+        os.environ["INFRAOPS_SERVICE_RECOVERY_ENROLLMENT"] = json.dumps([{
+            "instance": device + ":9100", "device": device, "kind": "ubuntu", "unit": device + ".service",
+            "dns_server": "", "probe_domain": "", "expected_address": "",
+        }])
+
+    def decide(self, ident, device):
+        self.enroll(device)
+        case = self.publish(ident, {
+            "alertname": "InfraOps Linux service stopped", "site": "malachov",
+            "instance": device + ":9100", "infraops_action": "recover_linux_service",
+        })
+        self.assertEqual(case["phase"], "diagnosing")
+        held = self.tick(ident)
+        with sqlite3.connect(self.database) as db:
+            row = db.execute("SELECT decision FROM adaptive_decisions WHERE incident=?", (ident,)).fetchone()
+        return held, None if row is None else row[0]
+
+    def test_generated_worker_covers_failover_unknown_and_site_identity(self):
+        node = lambda ident, kind="HOST": {"id": ident, "node_type": kind, "site": "malachov", "label": ident}
+        self.prepare_graph(
+            [node("loki", "CONTAINER"), node("docker-host")],
+            [_edge("loki-host", "loki", "docker-host", "HOSTED_ON")],
+            {"docker-host"},
+        )
+        held, decision = self.decide("docker-b", "loki")
+        self.assertEqual((held["phase"], decision, self.dispatches), ("escalated", "INVESTIGATE_UPSTREAM", []))
+
+        self.prepare_graph(
+            [node("app", "APPLICATION"), node("starlink", "INTERNET_PROVIDER"), node("lte", "INTERNET_PROVIDER")],
+            [
+                {**_edge("app-star", "app", "starlink"), "group_id": "wan", "group_op": "ANY_OF", "criticality": "redundant"},
+                {**_edge("app-lte", "app", "lte"), "group_id": "wan", "group_op": "ANY_OF", "criticality": "redundant"},
+            ],
+            {"starlink"},
+        )
+        held, decision = self.decide("wan-d", "app")
+        self.assertEqual(decision, "DIAGNOSE_FIRST", held)
+        self.assertNotEqual(held["phase"], "escalated")
+        self.assertEqual(self.dispatches, [])
+
+        self.prepare_graph(
+            [node("app", "APPLICATION"), node("dns1", "DNS_SERVER")],
+            [_edge("app-dns", "app", "dns1", "REQUIRES_DNS")],
+            set(),
+            observed={"app"},
+        )
+        held, decision = self.decide("dns-h", "app")
+        self.assertEqual(held["phase"], "escalated", held)
+        self.assertEqual(decision, "WAIT_FOR_EVIDENCE")
+        self.assertEqual(self.dispatches, [])
+        health = self.module.dependency_health_snapshot(self.database, time.time())
+        self.assertNotIn("dns1", health.get("health") or {})
+        reevaluation = self.module.adaptive_dependency_reevaluation(
+            self.database,
+            {"id": "dns-h", "generation": 1, "fingerprint": "fp-dns-h", "event": json.dumps({"labels": {"site": "malachov"}})},
+            {"kind": "ubuntu", "device": "app", "unit": "app.service"},
+            time.time(),
+        )
+        self.assertEqual(reevaluation["state"], "UNKNOWN")
+        self.assertNotEqual(reevaluation.get("reason"), "upstream_healthy")
+
+        self.prepare_graph(
+            [
+                {"id": "malachov:nuc", "node_type": "HOST", "site": "malachov", "label": "nuc"},
+                {"id": "bernolakovo:nuc", "node_type": "HOST", "site": "bernolakovo", "label": "nuc"},
+            ],
+            [],
+            set(),
+        )
+        graph = self.module.dependency_graph_load(self.database, time.time())
+        self.assertEqual({node["id"] for node in graph["nodes"] if node["label"] == "nuc"}, {"malachov:nuc", "bernolakovo:nuc"})

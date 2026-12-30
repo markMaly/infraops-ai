@@ -9,7 +9,11 @@ from resolver.application.use_cases.adaptive_recovery import (
     adaptive_pre_dispatch_guard,
     adaptive_runtime_context_from_case,
 )
-from resolver.application.use_cases.recovery_runtime_hooks import adaptive_runtime_diagnosis_gate, adaptive_runtime_maintenance_tick
+from resolver.application.use_cases.recovery_runtime_hooks import (
+    adaptive_runtime_diagnosis_gate,
+    adaptive_runtime_maintenance_tick,
+    adaptive_runtime_select_strategy,
+)
 from resolver.domain.recovery.decisions import (
     adaptive_evidence_freshness,
     adaptive_recovery_decide,

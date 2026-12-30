@@ -30,6 +30,37 @@ def adaptive_runtime_maintenance_tick(database, sample_fn=None, mode_fn=None, co
     return results
 
 
+def adaptive_runtime_select_strategy(database, case, target, strategy_fn, mode_fn=None, identity_fn=None, negatives_fn=None):
+    """Select the recovery strategy for one incident target.
+
+    Enforced sites consult negative memory. A lookup failure fails closed.
+    """
+    strategy = strategy_fn(database, case["fingerprint"], target["kind"], target["device"])
+    mode = "DISABLED"
+    if callable(mode_fn) and callable(identity_fn):
+        try:
+            identity = identity_fn(case, target)
+            mode = mode_fn(identity["site"])
+            if mode == "ENFORCED" and callable(negatives_fn):
+                strategy = negatives_fn(
+                    database,
+                    case["fingerprint"],
+                    target["kind"],
+                    target["device"],
+                    identity["action_id"],
+                    identity["target_hash"],
+                    identity["enrollment_digest"],
+                )
+        except (ValueError, TypeError, KeyError, sqlite3.Error):
+            strategy = {
+                **(strategy or {}),
+                "eligible_fast_path": False,
+                "failed_attempt_blocked": True,
+                "failed_attempt_unknown": True,
+            }
+    return {"strategy": strategy or {}, "mode": mode, "authority": "none"}
+
+
 def adaptive_runtime_diagnosis_gate(database, case, target, settings, correlations, strategy, quality, mode, apply_fn=None, hold_fn=None, fast_path_fn=None):
     """Decide whether an enforced diagnosis must hold before dispatch."""
     apply = apply_fn if callable(apply_fn) else globals().get("adaptive_apply_runtime_decision")

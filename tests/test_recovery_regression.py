@@ -13,19 +13,81 @@ from pathlib import Path
 from resolver.learning_quality import failed_attempt_blocks, failed_attempt_record
 from resolver.recovery_strategy import recovery_strategy, recovery_strategy_with_negatives
 
-RUNTIME_SOURCE = Path(__file__).resolve().parents[1] / "resolver" / "runtime.py"
-
 
 class Jarvis31CharacterizationTests(unittest.TestCase):
-    def test_runtime_diagnosing_calls_recovery_strategy_not_negatives(self):
-        source = RUNTIME_SOURCE.read_text(encoding="utf-8")
-        self.assertIn("strategy=recovery_strategy(DB,c['fingerprint'],target['kind'],target['device'])", source)
-        self.assertIn("DISABLED", source)
+    def test_disabled_mode_keeps_the_plain_recovery_strategy(self):
+        from resolver.application.use_cases.recovery_runtime_hooks import adaptive_runtime_select_strategy
 
-    def test_failed_attempt_record_uses_second_connection_from_runtime(self):
-        source = RUNTIME_SOURCE.read_text(encoding="utf-8")
-        self.assertIn("failed_attempt_record_on", source)
-        self.assertIn("failed_attempt_record_error", source)
+        calls = []
+
+        def strategy(database, fingerprint, kind, device):
+            calls.append(("plain", fingerprint, kind, device))
+            return {"eligible_fast_path": False, "verified": 0}
+
+        def negatives(*args):
+            calls.append(("negatives",))
+            return {"eligible_fast_path": True}
+
+        selected = adaptive_runtime_select_strategy(
+            "unused.db",
+            {"fingerprint": "fp"},
+            {"kind": "ubuntu", "device": "dns1"},
+            strategy,
+            mode_fn=lambda site: "DISABLED",
+            identity_fn=lambda case, target: {"site": "malachov", "action_id": "start", "target_hash": "t", "enrollment_digest": "e"},
+            negatives_fn=negatives,
+        )
+        self.assertEqual(selected["mode"], "DISABLED")
+        self.assertFalse(selected["strategy"]["eligible_fast_path"])
+        self.assertEqual(calls, [("plain", "fp", "ubuntu", "dns1")])
+
+    def test_enforced_mode_uses_negative_memory_and_failed_lookup_blocks_fast_path(self):
+        from resolver.application.use_cases.recovery_runtime_hooks import adaptive_runtime_select_strategy
+
+        def strategy(database, fingerprint, kind, device):
+            return {"eligible_fast_path": True, "verified": 2}
+
+        def negatives(database, fingerprint, kind, device, action, target_hash, enrollment):
+            self.assertEqual((action, target_hash, enrollment), ("linux_service_start", "target", "enroll"))
+            return {"eligible_fast_path": False, "failed_attempt_blocked": True}
+
+        selected = adaptive_runtime_select_strategy(
+            "unused.db",
+            {"fingerprint": "fp"},
+            {"kind": "ubuntu", "device": "dns1"},
+            strategy,
+            mode_fn=lambda site: "ENFORCED",
+            identity_fn=lambda case, target: {
+                "site": "malachov",
+                "action_id": "linux_service_start",
+                "target_hash": "target",
+                "enrollment_digest": "enroll",
+            },
+            negatives_fn=negatives,
+        )
+        self.assertEqual(selected["mode"], "ENFORCED")
+        self.assertTrue(selected["strategy"]["failed_attempt_blocked"])
+        self.assertFalse(selected["strategy"]["eligible_fast_path"])
+
+        def broken(*args):
+            raise sqlite3.Error("negative memory unavailable")
+
+        failed = adaptive_runtime_select_strategy(
+            "unused.db",
+            {"fingerprint": "fp"},
+            {"kind": "ubuntu", "device": "dns1"},
+            strategy,
+            mode_fn=lambda site: "ENFORCED",
+            identity_fn=lambda case, target: {
+                "site": "malachov",
+                "action_id": "linux_service_start",
+                "target_hash": "target",
+                "enrollment_digest": "enroll",
+            },
+            negatives_fn=broken,
+        )
+        self.assertFalse(failed["strategy"]["eligible_fast_path"])
+        self.assertTrue(failed["strategy"]["failed_attempt_unknown"])
 
     def test_missing_failed_attempt_table_is_unblocked(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
@@ -92,10 +154,30 @@ class Jarvis31CharacterizationTests(unittest.TestCase):
             self.assertTrue(blocked["failed_attempt_blocked"])
             self.assertFalse(blocked["eligible_fast_path"])
 
-    def test_alloy_fast_path_source_has_no_failed_attempt_consult(self):
-        source = RUNTIME_SOURCE.read_text(encoding="utf-8")
-        self.assertIn("adaptive_apply_runtime_decision", source)
-        self.assertIn("path':'alloy'", source)
+    def test_enforced_diagnosis_gate_blocks_dispatch_when_decision_holds(self):
+        from resolver.application.use_cases.recovery_runtime_hooks import adaptive_runtime_diagnosis_gate
+
+        gate = adaptive_runtime_diagnosis_gate(
+            "unused.db",
+            {"id": "inc", "generation": 1},
+            {"kind": "ubuntu", "device": "dns1"},
+            {"emergency_stop": False, "auto_mode": "full"},
+            [],
+            {"eligible_fast_path": True},
+            {"allow_fast_path": True},
+            "ENFORCED",
+            apply_fn=lambda *args: {
+                "mode": "ENFORCED",
+                "block_dispatch": True,
+                "allow_fast_path": False,
+                "decision": {"decision": "INVESTIGATE_UPSTREAM"},
+            },
+            hold_fn=lambda *args: {"explanation_sk": "held"},
+            fast_path_fn=lambda *args: True,
+        )
+        self.assertTrue(gate["blocked"])
+        self.assertFalse(gate["allow_fast"])
+        self.assertEqual(gate["hold"]["explanation_sk"], "held")
 
 
 if __name__ == "__main__":

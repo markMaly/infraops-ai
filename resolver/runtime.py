@@ -3522,20 +3522,18 @@ def resolver_tick(*, runtime_ports=None):
 	if phase=='diagnosing' and forward_binding is None and multi_binding is None and (service_target is not None or docker_target is not None) and 'recovery_strategy' in globals():
 		target=service_target if service_target is not None else {'kind':'docker','device':docker_target['service']}
 		try:
-			strategy=recovery_strategy(DB,c['fingerprint'],target['kind'],target['device'])
-			mode='DISABLED'
-			if 'adaptive_recovery_mode' in globals():
-				try:
-					# Use the same enrollment revision and site as the dispatch guard.
-					identity=globals()['adaptive_identity_from_case'](c,target)
-					mode=adaptive_recovery_mode(identity['site'])
-					if mode=='ENFORCED':
-						strategy=globals()['recovery_strategy_with_negatives'](
-							DB,c['fingerprint'],target['kind'],target['device'],
-							identity['action_id'],identity['target_hash'],identity['enrollment_digest'],
-						)
-				except (ValueError,TypeError,sqlite3.Error,KeyError):
-					strategy={**(strategy or {}),'eligible_fast_path':False,'failed_attempt_blocked':True,'failed_attempt_unknown':True}
+			if 'adaptive_runtime_select_strategy' in globals():
+				selected=adaptive_runtime_select_strategy(
+					DB,c,target,recovery_strategy,
+					adaptive_recovery_mode if 'adaptive_recovery_mode' in globals() else None,
+					adaptive_identity_from_case if 'adaptive_identity_from_case' in globals() else None,
+					recovery_strategy_with_negatives if 'recovery_strategy_with_negatives' in globals() else None,
+				)
+				strategy=selected.get('strategy') or {}
+				mode=selected.get('mode') or 'DISABLED'
+			else:
+				strategy=recovery_strategy(DB,c['fingerprint'],target['kind'],target['device'])
+				mode='DISABLED'
 			adaptive=None
 			hold=None
 			allow_fast=None

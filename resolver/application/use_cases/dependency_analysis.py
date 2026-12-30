@@ -34,6 +34,12 @@ def dependency_refresh(database, observations=None, now=None, max_age=60):
         health = dependency_port_health_snapshot(database, stamp)
         return {**loaded, "health": health, "reused_snapshot": True, "authority": "none"}
     graph = dependency_port_discover(database, observations, now, allow_network=False)
+    if observations is None and not (graph.get("nodes") or graph.get("edges")):
+        existing = dependency_port_graph_load(database, stamp)
+        if existing.get("nodes"):
+            health = dependency_port_health_snapshot(database, stamp)
+            dependency_port_refresh_mark(database, dependency_port_evidence_digest(database), stamp)
+            return {**existing, "health": health.get("health") if isinstance(health, dict) else {}, "reused_snapshot": True, "authority": "none", "refresh_preserved_graph": True}
     persisted = dependency_port_graph_persist(database, graph, now)
     loaded = dependency_port_graph_load(database, now)
     health = dependency_port_health_project(database, None, stamp, loaded.get("digest") or persisted.get("digest"))
