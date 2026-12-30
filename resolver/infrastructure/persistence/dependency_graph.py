@@ -503,6 +503,29 @@ def dependency_candidate_list(database):
     return listed
 
 
+def _candidate_confirmation_site(db, row):
+    """Return the candidate site. A missing site is recovered from supporting recoveries."""
+    stored = row[4] if len(row) > 4 else None
+    if stored and stored != "legacy":
+        return stored
+    supporting = []
+    try:
+        supporting = json.loads(row[2] or "[]")
+    except (TypeError, ValueError):
+        supporting = []
+    sites = set()
+    if supporting and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='adaptive_incident_memory'").fetchone():
+        for incident in supporting:
+            for (site,) in db.execute("SELECT DISTINCT site FROM adaptive_incident_memory WHERE incident=?", (incident,)):
+                if site:
+                    sites.add(site)
+    if len(sites) == 1:
+        return next(iter(sites))
+    if stored == "legacy" and (not sites or sites == {"legacy"}):
+        return "legacy"
+    return None
+
+
 def dependency_candidate_decide(database, candidate_id, action, now=None):
     stamp = observation_time(now)
     if action not in ("confirm", "reject", "correct"):
@@ -515,7 +538,12 @@ def dependency_candidate_decide(database, candidate_id, action, now=None):
             db.commit()
             return {"updated": False, "reason": "candidate_absent", "authority": "none"}
         db.execute("UPDATE di_candidates SET operator_decision=?, last_seen=? WHERE id=?", (action, stamp, candidate_id))
-        site = row[4] or "legacy"
+        site = _candidate_confirmation_site(db, row)
+        if not site:
+            db.commit()
+            return {"updated": False, "reason": "candidate_site_unknown", "authority": "none"}
+        if site != (row[4] or ""):
+            db.execute("UPDATE di_candidates SET site=? WHERE id=?", (site, candidate_id))
         edge_id = hashlib.sha256(("%s>%s:DEPENDS_ON:%s" % (row[0], row[1], site)).encode()).hexdigest()
         if action == "confirm":
             payload = {"id": edge_id, "source": row[0], "target": row[1], "rel_type": "DEPENDS_ON", "confidence": "CONFIRMED", "site": site, "evidence_source": "operator", "criticality": "mandatory", "direction": "forward", "discovered": stamp, "last_verified": stamp, "verification_status": "confirmed", "conditions": "{}", "manual": 1}

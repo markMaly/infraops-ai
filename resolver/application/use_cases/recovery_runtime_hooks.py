@@ -28,3 +28,31 @@ def adaptive_runtime_maintenance_tick(database, sample_fn=None, mode_fn=None, co
         except (ValueError, TypeError, KeyError, sqlite3.Error):
             results["refresh_error"] = "dependency_refresh_unavailable"
     return results
+
+
+def adaptive_runtime_diagnosis_gate(database, case, target, settings, correlations, strategy, quality, mode, apply_fn=None, hold_fn=None, fast_path_fn=None):
+    """Decide whether an enforced diagnosis must hold before dispatch."""
+    apply = apply_fn if callable(apply_fn) else globals().get("adaptive_apply_runtime_decision")
+    hold_fn = hold_fn if callable(hold_fn) else globals().get("adaptive_enforced_hold")
+    fast_path = fast_path_fn if callable(fast_path_fn) else globals().get("recovery_strategy_fast_path")
+    if not callable(apply):
+        return {"handled": False, "allow_fast": None, "adaptive": None, "hold": None, "authority": "none"}
+    adaptive = apply(database, case, target, settings, correlations, bool(strategy and strategy.get("eligible_fast_path")))
+    allow_fast = (quality is None or quality.get("allow_fast_path") is True)
+    if callable(fast_path):
+        allow_fast = allow_fast and fast_path(strategy, case, settings, correlations)
+    if adaptive and adaptive.get("mode") == "ENFORCED":
+        allow_fast = bool(adaptive.get("allow_fast_path")) and allow_fast
+    hold = None
+    blocked = bool(adaptive and adaptive.get("mode") == "ENFORCED" and adaptive.get("block_dispatch") and not allow_fast)
+    if blocked and callable(hold_fn):
+        hold = hold_fn(database, case, target, adaptive)
+    return {
+        "handled": True,
+        "allow_fast": allow_fast,
+        "adaptive": adaptive,
+        "hold": hold,
+        "blocked": blocked,
+        "explanation_sk": None if not hold else hold.get("explanation_sk"),
+        "authority": "none",
+    }

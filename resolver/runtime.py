@@ -3548,20 +3548,33 @@ def resolver_tick(*, runtime_ports=None):
 				except (ValueError,TypeError,sqlite3.Error,KeyError):
 					strategy={**(strategy or {}),'eligible_fast_path':False,'failed_attempt_blocked':True,'failed_attempt_unknown':True}
 			adaptive=None
-			if 'adaptive_apply_runtime_decision' in globals():
+			hold=None
+			allow_fast=None
+			if 'adaptive_runtime_diagnosis_gate' in globals():
+				gate=adaptive_runtime_diagnosis_gate(DB,c,target,settings,correlations,strategy,quality,mode,adaptive_apply_runtime_decision if 'adaptive_apply_runtime_decision' in globals() else None,adaptive_enforced_hold if 'adaptive_enforced_hold' in globals() else None,recovery_strategy_fast_path if 'recovery_strategy_fast_path' in globals() else None)
+				adaptive=gate.get('adaptive')
+				hold=gate.get('hold')
+				allow_fast=gate.get('allow_fast')
+				if adaptive:
+					with resolver_database.connect(DB) as db:
+						resolver_log(db,ident,'adaptive_recovery_decision',{'generation':generation,'mode':adaptive.get('mode'),'decision':(adaptive.get('decision') or {}).get('decision'),'shadow':adaptive.get('shadow')})
+			elif 'adaptive_apply_runtime_decision' in globals():
 				adaptive=adaptive_apply_runtime_decision(DB,c,target,settings,correlations,bool(strategy and strategy.get('eligible_fast_path')))
 				with resolver_database.connect(DB) as db:
 					resolver_log(db,ident,'adaptive_recovery_decision',{'generation':generation,'mode':adaptive.get('mode'),'decision':(adaptive.get('decision') or {}).get('decision'),'shadow':adaptive.get('shadow')})
 			with resolver_database.connect(DB) as db:
 				resolver_log(db,ident,'recovery_strategy',{'generation':generation,**strategy})
-			allow_fast=(quality is None or quality.get('allow_fast_path') is True) and recovery_strategy_fast_path(strategy,c,settings,correlations)
-			if adaptive and adaptive.get('mode')=='ENFORCED':
-				allow_fast=bool(adaptive.get('allow_fast_path')) and allow_fast
-			if adaptive and adaptive.get('mode')=='ENFORCED' and adaptive.get('block_dispatch') and not allow_fast:
-				hold=adaptive_enforced_hold(DB,c,target,adaptive) if 'adaptive_enforced_hold' in globals() else None
+			if allow_fast is None:
+				allow_fast=(quality is None or quality.get('allow_fast_path') is True) and recovery_strategy_fast_path(strategy,c,settings,correlations)
+				if adaptive and adaptive.get('mode')=='ENFORCED':
+					allow_fast=bool(adaptive.get('allow_fast_path')) and allow_fast
+			blocked=bool(adaptive and adaptive.get('mode')=='ENFORCED' and adaptive.get('block_dispatch') and not allow_fast)
+			if blocked:
+				if hold is None and 'adaptive_enforced_hold' in globals():
+					hold=adaptive_enforced_hold(DB,c,target,adaptive)
 				with resolver_database.connect(DB) as db:
 					resolver_log(db,ident,'adaptive_diagnostics',{'generation':generation,'diagnosis':None if not hold else hold.get('diagnosis'),'decision':(adaptive.get('decision') or {}).get('decision')})
-				resolver_move(ident,generation,'escalated',(hold or {}).get('explanation_sk') or adaptive.get('explanation_sk') or 'Adaptive recovery requires operator review.')
+				resolver_move(ident,generation,'escalated',(hold or {}).get('explanation_sk') or (adaptive or {}).get('explanation_sk') or 'Adaptive recovery requires operator review.')
 				return
 			if allow_fast:
 				resolver_move(ident,generation,'resolving','Exact target and prior independently verified repair; recheck all live prerequisites.',next_at=time.time())

@@ -157,6 +157,27 @@ class DependencySpecTests(unittest.TestCase):
         dependency_candidate_decide(self.db, ids["site-b"], "correct", NOW + 13)
         self.assertEqual(learned_sites(), set())
 
+    def test_missing_candidate_site_confirms_the_recovery_site(self):
+        from resolver.dependency_intelligence import dependency_candidate_decide, dependency_learn_from_history
+        from resolver.adaptive_recovery import adaptive_memory_record, adaptive_recovery_migrate
+
+        adaptive_recovery_migrate(self.db, NOW)
+        for i, device in enumerate(["storage"] + ["player"] * 5):
+            adaptive_memory_record(self.db, {
+                "incident": "site-miss-%d" % i, "generation": 1, "site": "malachov",
+                "device": device, "service": device, "fingerprint": device,
+                "enrollment_digest": "a" * 64, "outcome_state": "VERIFIED_SUCCESS",
+                "verification_result": "independent", "evidence_ts": NOW + i,
+            }, NOW + 10)
+        candidate = next(row for row in dependency_learn_from_history(self.db, NOW + 10)["candidates"] if row["source"] == "player")
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("UPDATE di_candidates SET site='' WHERE id=?", (candidate["id"],))
+            conn.commit()
+        dependency_candidate_decide(self.db, candidate["id"], "confirm", NOW + 11)
+        edges = [edge for edge in dependency_graph_load(self.db, NOW + 11)["edges"] if edge["source"] == "player" and edge["target"] == "storage"]
+        self.assertEqual({edge["site"] for edge in edges}, {"malachov"})
+        self.assertFalse(any(edge["site"] == "legacy" for edge in edges))
+
     def test_physical_neighbor_is_not_logical_dependency(self):
         physical = build_topology_graph([("crs328", "neighbor", "nuc", "lldp", NOW)], NOW)
         self.assertFalse(physical["dependency_inference"])

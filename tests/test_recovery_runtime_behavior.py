@@ -669,6 +669,9 @@ class RecoveryRuntimeBehaviorTests(unittest.TestCase):
         fixture.env["recovery_strategy_fast_path"] = recovery_strategy_fast_path
         fixture.env["adaptive_apply_runtime_decision"] = adaptive_apply_runtime_decision
         fixture.env["adaptive_enforced_hold"] = adaptive_enforced_hold
+        from resolver.adaptive_recovery import adaptive_runtime_diagnosis_gate
+        fixture.env["adaptive_runtime_diagnosis_gate"] = adaptive_runtime_diagnosis_gate
+        fixture.env["recovery_strategy_fast_path"] = recovery_strategy_fast_path
         fixture.env["adaptive_recovery_identity"] = adaptive_recovery_identity
         fixture.env["adaptive_recovery_mode"] = __import__("resolver.adaptive_recovery", fromlist=["adaptive_recovery_mode"]).adaptive_recovery_mode
         labels = {"alertname": "InfraOps monitoring container stopped", "infraops_action": "recover_container", "instance": "loki:1", "service": "loki", "site": "malachov"}
