@@ -25,6 +25,9 @@ def dependency_resolve_assets(question, graph, site=None):
             exact.append(node)
         elif any(label and len(label) >= 3 and label in folded for label in labels):
             partial.append(node)
+    if not exact and "nas" in set(folded.replace("?", " ").replace(",", " ").split()):
+        partial = [node for node in graph.get("nodes") or []
+                   if node.get("node_type") == "STORAGE" and (not site or node.get("site") == site)]
     chosen = exact or []
     if not chosen and len(partial) == 1:
         chosen = partial
@@ -60,8 +63,17 @@ def dependency_nl_answer(question, graph, health=None, now=None, provider_availa
     }
     if not provider_available:
         answer["recommendation"] = "AI provider nie je dostupný. Odpoveď ostáva deterministická z uloženého grafu."
+    if any(fragment in folded for fragment in ("nerestartoval", "tomuto rozhodnutiu", "posledneho incidentu")):
+        if "posledneho incidentu" in folded:
+            prompt = "Ktorý incident máš na mysli? Na overenie výsledku obnovy potrebujem jeho ID a lokalitu."
+        elif "nerestartoval" in folded:
+            prompt = "O ktorý kontajner a lokalitu ide? Bez záznamu o rozhodnutí neviem potvrdiť dôvod vynechania reštartu."
+        else:
+            prompt = "Pošli ID incidentu a lokalitu. Bez záznamu o rozhodnutí neviem doložiť, čo ho ovplyvnilo."
+        answer.update(answer_sk=prompt, clarification_required=True, missing=["incident_context"])
+        return answer
     resolved = dependency_resolve_assets(text, graph)
-    follow_up = any(word in folded for word in ("od neho", "od nej", "este zavisi", "co este"))
+    follow_up = any(word in folded for word in ("od neho", "od nej", "este zavisi", "co este", "ostatne sluzby"))
     if context.get("asset_id") and not resolved["matches"] and follow_up:
         resolved = {"matches": [node for node in graph.get("nodes") or [] if node.get("id") == context.get("asset_id")], "ambiguous": False, "exact": True}
     if resolved["ambiguous"]:
@@ -70,38 +82,50 @@ def dependency_nl_answer(question, graph, health=None, now=None, provider_availa
         return answer
     target = resolved["matches"][0]["id"] if resolved["matches"] else None
     children, parents, _groups = _adjacency(graph)
-    if any(word in folded for word in ("od neho", "od nej", "este zavisi", "co este", "zavisi od", "zavisi od")) or "zavisi od" in folded:
-        subject = target or context.get("asset_id")
-        if subject:
-            dependents = [edge["source"] for edge in graph.get("edges") or [] if edge.get("target") == subject]
-            answer.update(
-                answer_sk="Od %s podla overeneho grafu zavisi: %s." % (subject, ", ".join(dependents) or "ziadna dalsia sluzba"),
-                path=dependents,
-                evidence=dependents,
-                confidence="OBSERVED" if dependents else "UNVERIFIED",
-            )
+    if "nefunguje" in folded and target:
+        confirmed = sorted({e["target"] for e in parents.get(target, [])
+                            if canonical_confidence(e.get("confidence")) == "CONFIRMED"})
+        if confirmed:
+            reply = "Pri výpadku %s by som preverila %s. Samotná závislosť nepotvrdzuje príčinu výpadku." % (
+                target, ", ".join(confirmed))
+        else:
+            reply = "Pre %s nemám potvrdené závislosti. Príčinu výpadku zatiaľ neviem určiť." % target
+        answer.update(answer_sk=reply, path=confirmed, evidence=confirmed, missing=["incident_diagnosis"])
+    elif "vypadok internetu" in folded and not target:
+        answer.update(answer_sk="O ktorú lokalitu a internetovú linku ide? Potrebujem názov pripojenia z mapy.",
+                      clarification_required=True, missing=["wan_target"])
+    elif "ostatne sluzby" in folded and not target:
+        answer.update(answer_sk="Ktorú službu alebo zariadenie mám použiť ako východiskový bod?",
+                      clarification_required=True, missing=["asset"])
+    elif follow_up or "zavisi od" in folded:
+        if target:
+            dependents = sorted(children.get(target, ()))
+            reply = ("Služby závislé od %s podľa grafu sú %s." % (target, ", ".join(dependents)) if dependents
+                     else "V grafe nevidím ďalšie služby závislé od %s." % target)
+            answer.update(answer_sk=reply, path=dependents, evidence=dependents,
+                          confidence="OBSERVED" if dependents else "UNVERIFIED")
     elif any(word in folded for word in ("zavisi", "na com zavisi")):
         if target:
             deps = parents.get(target, [])
             confirmed = [edge["target"] for edge in deps if canonical_confidence(edge.get("confidence")) == "CONFIRMED"]
             observed = [edge["target"] for edge in deps if canonical_confidence(edge.get("confidence")) != "CONFIRMED"]
             answer.update(
-                answer_sk="%s ma potvrdene zavislosti: %s. Pozorovane alebo nepotvrdene: %s." % (target, ", ".join(confirmed) or "ziadne", ", ".join(observed) or "ziadne"),
+                answer_sk="%s má tieto potvrdené závislosti – %s. Ďalšie pozorované väzby – %s." % (target, ", ".join(confirmed) or "žiadne", ", ".join(observed) or "žiadne"),
                 path=confirmed,
                 evidence=deps,
                 confidence="CONFIRMED" if confirmed and not observed else "OBSERVED" if deps else "UNVERIFIED",
                 map="/dependency-intelligence?asset=" + target,
             )
-    elif "najkritickej" in folded or "spof" in folded:
+    elif "najkritickej" in folded or "spof" in folded or "single point of failure" in folded:
         findings = dependency_spof(graph)["findings"]
         answer.update(answer_sk="Najkritickejsie overene prvky: %s." % (", ".join(row["component"] for row in findings[:5]) or "ziadne z overeneho grafu"), evidence=findings[:5], confidence="OBSERVED" if findings else "UNVERIFIED")
-    elif any(word in folded for word in ("vypnem", "vypadne", "vypadku", "restart", "prestane")):
+    elif any(word in folded for word in ("vypnem", "vypadne", "vypadku", "vypadok internetu", "restart", "prestane")):
         targets = [node["id"] for node in resolved["matches"]] or ([target] if target else [])
         if "starlink" in folded and "5g" in folded:
             targets = [node["id"] for node in graph.get("nodes") or [] if _fold_text(node.get("label") or node["id"]) in ("starlink", "5g", "lte")]
         if targets:
             impact = dependency_impact(graph, targets, health, now)
-            answer.update(answer_sk="Pri vypadku %s su dotknute: %s. Nezname: %s." % (", ".join(targets), ", ".join(impact["directly_affected"] + impact["indirectly_affected"]) or "ziadne overene sluzby", ", ".join(impact["unknown_impact"]) or "ziadne"), path=impact["directly_affected"], evidence=impact, confidence="OBSERVED")
+            answer.update(answer_sk="Pri výpadku %s môže dôjsť k obmedzeniu služieb – %s. Neistý dopad – %s." % (", ".join(targets), ", ".join(impact["directly_affected"] + impact["indirectly_affected"]) or "žiadne potvrdené", ", ".join(impact["unknown_impact"]) or "žiadny zaznamenaný"), path=impact["directly_affected"], evidence=impact, confidence="OBSERVED")
     elif "na tomto switchi" in folded or "na switchi" in folded or "bezia na" in folded or "bezi na" in folded:
         if target:
             hosted = [edge["source"] for edge in graph.get("edges") or [] if edge.get("target") == target and edge.get("rel_type") in ("HOSTED_ON", "CONNECTED_TO", "RUNS_ON")]

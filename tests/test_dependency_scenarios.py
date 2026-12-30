@@ -426,6 +426,36 @@ class DependencySpecTests(unittest.TestCase):
         self.assertEqual(package["states"].get("nuc"), generated["states"].get("nuc"))
         self.assertEqual(generated["authority"], "none")
 
+    def test_slovak_incident_questions_in_generated_chat(self):
+        import runpy
+        upgrade = Path(__file__).resolve().parents[1] / "upgrades" / "upgrade-infraops-v238.py"
+        load = runpy.run_path(str(upgrade))["_load"]
+        runtime = {"DB": self.db, "dependency_graph_load": dependency_graph_load,
+                   "chat": lambda *args: self.fail("unexpected provider fallback")}
+        for name in ("domain/contracts/observation_clock", "domain/dependencies/model",
+                     "domain/dependencies/evaluation", "domain/dependencies/language",
+                     "application/use_cases/dependency_conversation"):
+            exec(load(name), runtime)
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE history(role TEXT,content TEXT,session TEXT)")
+        ask = runtime["dependency_chat_answer"]
+        for question, expected in (
+            ("Prečo mi nefunguje Plex?", "qnap"),
+            ("Od čoho závisí Plex?", "qnap"),
+            ("Čo sa stane, keď vypnem NAS?", "plex"),
+            ("Ktoré služby ovplyvní výpadok internetu?", "lokalitu"),
+            ("Prečo si nereštartoval kontajner?", "kontajner"),
+            ("Čo si sa naučil z posledného incidentu?", "ID"),
+            ("A čo ostatné služby?", "zariadenie"),
+            ("Ako si dospel k tomuto rozhodnutiu?", "ID"),
+        ):
+            with self.subTest(question=question):
+                self.assertIn(expected, ask(question, "operator"))
+        ask("Na čom závisí qnap?", "operator")
+        self.assertIn("plex", ask("A čo ostatné služby?", "operator"))
+        self.assertNotIn("plex", ask("A čo ostatné služby?", "separate"))
+        self.assertNotIn("plex", ask("Čo závisí od neexistujúceho uzla?", "operator"))
+
     def test_natural_language_dependency_explanation(self):
         answer = dependency_nl_answer("Na čom závisí plex?", self.graph, {}, NOW)
         self.assertFalse(answer["invented"])
