@@ -19,18 +19,30 @@ from resolver.domain.dependencies.model import (
     canonical_confidence,
 )
 
+LOGICAL_DEPENDENCY_REL_TYPES = (
+    "DEPENDS_ON", "HOSTED_ON", "RUNS_ON", "STORED_ON", "MOUNTED_FROM", "RESOLVES_VIA",
+    "ROUTED_THROUGH", "POWERED_BY", "POWERED_BY_POE", "REQUIRES_NETWORK", "REQUIRES_DNS",
+    "REQUIRES_STORAGE", "REQUIRES_DATABASE", "MONITORED_BY", "MANAGED_BY", "CONTROLLED_BY",
+    "BACKED_UP_BY",
+)
+
+
+def dependency_edge_gates_recovery(edge):
+    """True when an edge is a logical dependency that recovery may wait on."""
+    if not isinstance(edge, dict) or edge.get("rel_type") not in LOGICAL_DEPENDENCY_REL_TYPES:
+        return False
+    if canonical_confidence(edge.get("confidence")) in ("INFERRED", "UNVERIFIED", "STALE", "CONFLICTING") and edge.get("verification_status") != "confirmed":
+        # Physical adjacency, inference, and stale rows do not become logical dependencies.
+        return False
+    return True
+
+
 def _adjacency(graph):
     children = {}
     parents = {}
     groups = {}
     for edge in graph.get("edges") or []:
-        logical = ("DEPENDS_ON", "HOSTED_ON", "RUNS_ON", "STORED_ON", "MOUNTED_FROM", "RESOLVES_VIA", "ROUTED_THROUGH", "POWERED_BY", "POWERED_BY_POE", "REQUIRES_NETWORK", "REQUIRES_DNS", "REQUIRES_STORAGE", "REQUIRES_DATABASE", "MONITORED_BY", "MANAGED_BY", "CONTROLLED_BY", "BACKED_UP_BY")
-        if edge.get("rel_type") not in logical:
-            continue
-        if canonical_confidence(edge.get("confidence")) in ("INFERRED", "UNVERIFIED", "STALE", "CONFLICTING") and edge.get("verification_status") != "confirmed":
-            # Physical adjacency, inference, and stale rows do not become logical dependencies.
-            continue
-        if edge.get("rel_type") == "CONNECTED_TO":
+        if not dependency_edge_gates_recovery(edge):
             continue
         child, parent = edge["source"], edge["target"]
         # DEPENDS_ON stored as source depends on target.

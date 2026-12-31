@@ -3294,6 +3294,11 @@ def resolver_forward_reconciliation_tick():
 
 def resolver_tick(*, runtime_ports=None):
 	import os
+	if 'attach_recovery_event_bus' in globals():
+		try:
+			attach_recovery_event_bus(DB)
+		except (ValueError,TypeError,KeyError,sqlite3.Error,RuntimeError,OSError):
+			print('Recovery event bus unavailable',flush=True)
 	if 'adaptive_runtime_maintenance_tick' in globals():
 		maintenance=adaptive_runtime_maintenance_tick(
 			DB,

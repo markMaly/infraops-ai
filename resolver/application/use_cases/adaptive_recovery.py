@@ -6,6 +6,7 @@ from contextlib import closing
 from resolver.application.services.recovery_settings import adaptive_recovery_config, adaptive_recovery_mode
 from resolver.domain.contracts.observation_clock import observation_time
 from resolver.domain.recovery.decisions import _stable_first_attempts, adaptive_evidence_freshness, adaptive_recovery_decide, adaptive_slovak_explanation
+from resolver.domain.dependencies.evaluation import dependency_edge_gates_recovery
 from resolver.domain.recovery.identity import adaptive_identity_from_case, adaptive_legacy_recovery_identity
 from resolver.application.ports.recovery_memory import (
     recovery_port_cooldown_get,
@@ -225,7 +226,10 @@ def adaptive_dependency_reevaluation(database, case, target, now=None):
         qualified = "%s:%s" % (identity["site"], identity["device"])
         asset = qualified if qualified in nodes else asset
     health = snapshot.get("health") if isinstance(snapshot, dict) else {}
-    parent_edges = [edge for edge in graph.get("edges") or [] if edge.get("source") == asset]
+    parent_edges = [
+        edge for edge in graph.get("edges") or []
+        if edge.get("source") == asset and dependency_edge_gates_recovery(edge)
+    ]
     parents = [edge.get("target") for edge in parent_edges]
     groups = {}
     ungrouped = []
@@ -265,6 +269,10 @@ def adaptive_dependency_reevaluation(database, case, target, now=None):
     elif unknown_upstream:
         state = "UNKNOWN"
         reason = "upstream_health_unknown"
+    elif not parents:
+        # The asset is stored, and no logical dependency remains to wait on.
+        state = "SATISFIED"
+        reason = None
     elif parents and groups_satisfied and ungrouped_healthy:
         state = "SATISFIED"
         reason = None

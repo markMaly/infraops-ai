@@ -179,6 +179,105 @@ class Jarvis31CharacterizationTests(unittest.TestCase):
         self.assertFalse(gate["allow_fast"])
         self.assertEqual(gate["hold"]["explanation_sk"], "held")
 
+    def test_asset_without_confirmed_parents_is_not_held_as_unknown(self):
+        import os
+        import time
+        from resolver.application.use_cases.adaptive_recovery import adaptive_dependency_reevaluation, adaptive_pre_dispatch_guard
+        from resolver.dependency_intelligence import dependency_correct, dependency_graph_load, dependency_graph_persist, dependency_health_project
+        from resolver.adaptive_recovery import adaptive_recovery_migrate
+
+        previous = os.environ.get("INFRAOPS_ADAPTIVE_RECOVERY_MODE")
+        os.environ["INFRAOPS_ADAPTIVE_RECOVERY_MODE"] = "ENFORCED"
+        self.addCleanup(lambda: os.environ.__setitem__("INFRAOPS_ADAPTIVE_RECOVERY_MODE", previous) if previous is not None else os.environ.pop("INFRAOPS_ADAPTIVE_RECOVERY_MODE", None))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "graph.db")
+            now = time.time()
+            adaptive_recovery_migrate(db, now)
+            dependency_graph_persist(db, {
+                "nodes": [
+                    {"id": "app", "node_type": "APPLICATION", "site": "malachov", "label": "app"},
+                    {"id": "db", "node_type": "DATABASE", "site": "malachov", "label": "db"},
+                ],
+                "edges": [],
+            }, now)
+            case = {"id": "solo", "generation": 1, "fingerprint": "fp-solo", "event": json.dumps({"labels": {"site": "malachov"}})}
+            target = {"kind": "ubuntu", "device": "app", "unit": "app.service"}
+            reevaluation = adaptive_dependency_reevaluation(db, case, target, now)
+            self.assertEqual(reevaluation["state"], "SATISFIED")
+            self.assertNotEqual(reevaluation.get("reason"), "dependency_set_unresolved")
+            guard = adaptive_pre_dispatch_guard(db, case, target, {"emergency_stop": False, "auto_mode": "full"}, now)
+            self.assertNotEqual(guard.get("reason"), "required_dependency_health_unknown")
+
+            dependency_graph_persist(db, {
+                "nodes": [
+                    {"id": "plex", "node_type": "APPLICATION", "site": "malachov", "label": "plex"},
+                    {"id": "qnap", "node_type": "STORAGE", "site": "malachov", "label": "qnap"},
+                ],
+                "edges": [{
+                    "id": "plex-qnap", "source": "plex", "target": "qnap", "rel_type": "STORED_ON",
+                    "direction": "forward", "site": "malachov", "evidence_source": "operator",
+                    "discovered": now, "last_verified": now, "confidence": "CONFIRMED",
+                    "verification_status": "confirmed", "conditions": "{}", "criticality": "mandatory",
+                }],
+            }, now + 1)
+            dependency_health_project(db, [{
+                "asset": "qnap", "site": "malachov", "status": "FAILED", "source": "nas_health",
+                "sample_time": now + 1, "freshness": "FRESH",
+            }], now + 1)
+            plex = {"id": "plex-case", "generation": 1, "fingerprint": "fp-plex", "event": json.dumps({"labels": {"site": "malachov"}})}
+            plex_target = {"kind": "ubuntu", "device": "plex", "unit": "plex.service"}
+            failed = adaptive_dependency_reevaluation(db, plex, plex_target, now + 1)
+            self.assertEqual(failed["state"], "UNSATISFIED")
+            missing_db = str(Path(tmp) / "missing.db")
+            adaptive_recovery_migrate(missing_db, now)
+            dependency_graph_persist(missing_db, {
+                "nodes": [
+                    {"id": "plex", "node_type": "APPLICATION", "site": "malachov", "label": "plex"},
+                    {"id": "qnap", "node_type": "STORAGE", "site": "malachov", "label": "qnap"},
+                ],
+                "edges": [{
+                    "id": "plex-qnap-missing", "source": "plex", "target": "qnap", "rel_type": "STORED_ON",
+                    "direction": "forward", "site": "malachov", "evidence_source": "operator",
+                    "discovered": now, "last_verified": now, "confidence": "CONFIRMED",
+                    "verification_status": "confirmed", "conditions": "{}", "criticality": "mandatory",
+                }],
+            }, now)
+            missing = adaptive_dependency_reevaluation(missing_db, plex, plex_target, now)
+            self.assertEqual(missing["state"], "UNKNOWN")
+            self.assertEqual(missing.get("reason"), "required_health_missing")
+            missing_guard = adaptive_pre_dispatch_guard(missing_db, plex, plex_target, {"emergency_stop": False, "auto_mode": "full"}, now)
+            self.assertFalse(missing_guard.get("allow"))
+            self.assertEqual(missing_guard.get("reason"), "required_dependency_health_unknown")
+            dependency_correct(db, "plex-qnap", "reject", now + 2)
+            loaded = dependency_graph_load(db, now + 2)
+            self.assertFalse(any(edge.get("source") == "plex" and edge.get("confidence") == "CONFIRMED" for edge in loaded.get("edges") or []))
+            rejected = adaptive_dependency_reevaluation(db, plex, plex_target, now + 2)
+            self.assertEqual(rejected["state"], "SATISFIED")
+            rejected_guard = adaptive_pre_dispatch_guard(db, plex, plex_target, {"emergency_stop": False, "auto_mode": "full"}, now + 2)
+            self.assertNotEqual(rejected_guard.get("reason"), "required_dependency_health_unknown")
+
+            dependency_graph_persist(db, {
+                "nodes": [
+                    {"id": "catalog", "node_type": "APPLICATION", "site": "malachov", "label": "catalog"},
+                    {"id": "catalog-db", "node_type": "DATABASE", "site": "malachov", "label": "catalog-db"},
+                ],
+                "edges": [{
+                    "id": "catalog-db-edge", "source": "catalog", "target": "catalog-db", "rel_type": "REQUIRES_DATABASE",
+                    "direction": "forward", "site": "malachov", "evidence_source": "learned",
+                    "discovered": now + 3, "last_verified": now + 3, "confidence": "INFERRED",
+                    "verification_status": "observed", "conditions": "{}", "criticality": "mandatory",
+                }],
+            }, now + 3)
+            dependency_health_project(db, [{
+                "asset": "catalog-db", "site": "malachov", "status": "FAILED", "source": "nas_health",
+                "sample_time": now + 3, "freshness": "FRESH",
+            }], now + 3)
+            catalog = {"id": "catalog-case", "generation": 1, "fingerprint": "fp-catalog", "event": json.dumps({"labels": {"site": "malachov"}})}
+            inferred = adaptive_dependency_reevaluation(db, catalog, {"kind": "ubuntu", "device": "catalog", "unit": "catalog.service"}, now + 3)
+            self.assertEqual(inferred["state"], "SATISFIED")
+            self.assertFalse(inferred.get("upstream_unhealthy"))
+
     def test_escalation_recorder_writes_canonical_failed_attempt(self):
         from resolver.application.use_cases.recovery_runtime_hooks import adaptive_runtime_record_escalation
         from resolver.domain.recovery.identity import adaptive_recovery_identity

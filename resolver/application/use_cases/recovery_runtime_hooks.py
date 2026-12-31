@@ -31,6 +31,12 @@ def adaptive_runtime_maintenance_tick(database, sample_fn=None, mode_fn=None, co
                 results["refresh"] = {"skipped": True, "reason": "adaptive_recovery_disabled"}
         except (ValueError, TypeError, KeyError, sqlite3.Error):
             results["refresh_error"] = "dependency_refresh_unavailable"
+    drain = globals().get("drain_recovery_event_bus")
+    if callable(drain):
+        try:
+            results["event_bus"] = drain(database)
+        except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError):
+            results["event_bus_error"] = "recovery_event_bus_unavailable"
     return results
 
 

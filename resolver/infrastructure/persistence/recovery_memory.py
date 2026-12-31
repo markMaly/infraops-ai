@@ -738,6 +738,25 @@ def adaptive_persist_decision(database, incident, generation, decision, now=None
             (incident, int(generation), stamp, decision.get("mode"), decision.get("decision"), json.dumps(decision, ensure_ascii=True, default=str)[:8000]),
         )
         db.commit()
+    publish = globals().get("publish_recovery_lifecycle")
+    build = globals().get("recovery_decision_event")
+    if not callable(publish) or not callable(build):
+        try:
+            from resolver.application.ports.recovery_events import publish_recovery_lifecycle as publish
+            from resolver.domain.contracts.recovery_lifecycle_events import recovery_decision_event as build
+        except Exception:
+            publish = None
+            build = None
+    if callable(publish) and callable(build):
+        publish(database, build(
+        incident=str(incident),
+        generation=int(generation),
+        decision=str(decision.get("decision") or "DIAGNOSE_FIRST"),
+        reason=decision.get("reason"),
+        site=decision.get("site"),
+        target=decision.get("target"),
+        observed_at=stamp,
+    ))
     return True
 
 def adaptive_issue_escalation(database, incident, generation, now=None):
@@ -860,6 +879,24 @@ def adaptive_memory_finalize(database, incident, generation, outcome, stability_
             record["stability_seconds"] = float(stability_seconds)
         db.execute("UPDATE adaptive_incident_memory SET integrity=? WHERE id=?", (_integrity(record), record["id"]))
         db.commit()
+    publish = globals().get("publish_recovery_lifecycle")
+    build = globals().get("recovery_learning_event")
+    if not callable(publish) or not callable(build):
+        try:
+            from resolver.application.ports.recovery_events import publish_recovery_lifecycle as publish
+            from resolver.domain.contracts.recovery_lifecycle_events import recovery_learning_event as build
+        except Exception:
+            publish = None
+            build = None
+    if callable(publish) and callable(build):
+        event_type = "recovery.relapsed" if outcome == "RELAPSED" else "recovery.stability_verified" if outcome == "VERIFIED_SUCCESS" else "recovery.learning_updated"
+        publish(database, build(
+            event_type=event_type, incident=str(incident), generation=int(generation), outcome=outcome, observed_at=stamp,
+        ))
+        if event_type != "recovery.learning_updated":
+            publish(database, build(
+                event_type="recovery.learning_updated", incident=str(incident), generation=int(generation), outcome=outcome, observed_at=stamp,
+            ))
     return {"updated": True, "outcome_state": outcome, "authority": "none"}
 
 

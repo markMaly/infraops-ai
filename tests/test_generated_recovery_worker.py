@@ -344,7 +344,8 @@ class GeneratedRecoveryWorkerTests(unittest.TestCase):
         }], now + 4)
         held, decision = self.decide("reject-edge", "plex")
         self.assertNotEqual(decision, "INVESTIGATE_UPSTREAM", held)
-        self.assertEqual(self.dispatches, [])
+        self.assertNotEqual(decision, "WAIT_FOR_EVIDENCE", held)
+        self.assertNotEqual(held["phase"], "escalated", held)
 
         self.prepare_graph(
             [node("dns-box", "DNS_SERVER")],

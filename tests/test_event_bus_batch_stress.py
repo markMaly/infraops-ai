@@ -102,6 +102,84 @@ class EventBusBatchStressTests(unittest.TestCase):
         self.assertEqual(delivered, repetitions * 3, report)
         self.assertEqual(leaks_after, [], report)
 
+    def test_long_handler_batch_stress_keeps_waiting_claims(self):
+        if os.environ.get("INFRAOPS_EVENT_BUS_STRESS") != "1":
+            self.skipTest("set INFRAOPS_EVENT_BUS_STRESS=1 to run the long-handler stress")
+        repetitions = 1000
+        delivered = 0
+        lost = 0
+        duplicates = 0
+        retries = 0
+        unexpected_expiry = 0
+        renewal_latencies = []
+        leaks_before = {thread.ident for thread in threading.enumerate() if thread.name.startswith("eda-")}
+        with tempfile.TemporaryDirectory() as tmp:
+            for index in range(repetitions):
+                db = Path(tmp) / ("long-%s.db" % index)
+                bus = SqliteEventBus(
+                    db, auto_recover_on_start=False, lease_seconds=0.15,
+                    policy_context=BusPolicyContext.fail_closed_default(),
+                    worker_id="long-%s" % index,
+                )
+                seen = []
+
+                def handler(event, seen=seen):
+                    seen.append(event.get("idempotency_key"))
+                    time.sleep(0.25)
+                    return {"ok": True, "persisted": True}
+
+                bus.register_consumer(consumer_id="long", handler=handler, idempotency_key="long-reg-%s" % index)
+                original = bus.renew_lease
+
+                def timed(outbox_id, fencing_token, record_failure=True, original=original):
+                    started = time.perf_counter()
+                    result = original(outbox_id, fencing_token, record_failure=record_failure)
+                    renewal_latencies.append(time.perf_counter() - started)
+                    return result
+
+                bus.renew_lease = timed
+                for item in range(3):
+                    bus.publish(infrastructure_event(
+                        type="discovery.observation", source="stress", subject="agg-%s" % item,
+                        idempotency_key="long-%s-%s" % (index, item),
+                    ))
+                drained = bus.drain_outbox()
+                delivered += int(drained.get("delivered") or 0)
+                retries += int(drained.get("retried") or 0)
+                if drained.get("delivered") != 3:
+                    unexpected_expiry += 1
+                if len(seen) != len(set(seen)):
+                    duplicates += 1
+                with closing(sqlite3.connect(bus.bus_path)) as conn:
+                    unfinished = conn.execute(
+                        "SELECT count(*) FROM bus_outbox WHERE status IN ('pending','retry','processing')"
+                    ).fetchone()[0]
+                    receipts = conn.execute("SELECT count(*) FROM bus_receipts").fetchone()[0]
+                if unfinished or receipts != 3:
+                    lost += unfinished
+                bus.request_shutdown()
+        leaks_after = [thread.name for thread in threading.enumerate() if thread.name.startswith("eda-") and thread.ident not in leaks_before and thread.is_alive()]
+        report = {
+            "repetitions": repetitions,
+            "handler_seconds": 0.25,
+            "lease_seconds": 0.15,
+            "successful_deliveries": delivered,
+            "retries": retries,
+            "lost_events": lost,
+            "duplicate_committed_effects": duplicates,
+            "unexpected_lease_expirations": unexpected_expiry,
+            "thread_leaks": leaks_after,
+            "renewal_p50_ms": None if not renewal_latencies else round(_percentile(renewal_latencies, 50) * 1000, 3),
+            "renewal_p95_ms": None if not renewal_latencies else round(_percentile(renewal_latencies, 95) * 1000, 3),
+            "renewal_p99_ms": None if not renewal_latencies else round(_percentile(renewal_latencies, 99) * 1000, 3),
+        }
+        Path("/tmp/event-bus-long-handler-stress.json").write_text(__import__("json").dumps(report), encoding="utf-8")
+        self.assertEqual(lost, 0, report)
+        self.assertEqual(duplicates, 0, report)
+        self.assertEqual(unexpected_expiry, 0, report)
+        self.assertEqual(delivered, repetitions * 3, report)
+        self.assertEqual(leaks_after, [], report)
+
     def test_concurrent_workers_do_not_duplicate_committed_effects(self):
         if os.environ.get("INFRAOPS_EVENT_BUS_STRESS") != "1":
             self.skipTest("set INFRAOPS_EVENT_BUS_STRESS=1 to run concurrent worker stress")

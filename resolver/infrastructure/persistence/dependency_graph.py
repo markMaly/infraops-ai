@@ -193,7 +193,22 @@ def dependency_correct(database, edge_id, action, payload=None, now=None):
         elif action in ("ignore", "request_evidence"):
             db.execute("UPDATE di_edges SET operator_confirmation=?,manual=1 WHERE id=?", (action, edge_id))
         db.commit()
-    return {"edge_id": edge_id, "action": action, "preserved": True, "authority": "none"}
+    publish = globals().get("publish_recovery_lifecycle")
+    build = globals().get("dependency_decision_event")
+    if not callable(publish) or not callable(build):
+        try:
+            from resolver.application.ports.recovery_events import publish_recovery_lifecycle as publish
+            from resolver.domain.contracts.recovery_lifecycle_events import dependency_decision_event as build
+        except Exception:
+            publish = None
+            build = None
+    published = None
+    if callable(publish) and callable(build):
+        event_type = "dependency.rejected" if action == "reject" else "dependency.confirmed" if action == "confirm" else "dependency.changed"
+        published = publish(database, build(
+            event_type=event_type, edge_id=edge_id, action=action, observed_at=stamp,
+        ))
+    return {"edge_id": edge_id, "action": action, "preserved": True, "authority": "none", "lifecycle_event": published}
 
 def dependency_history_compare(database, earlier, later):
     with closing(_dependency_sqlite(database)) as db:
@@ -340,6 +355,32 @@ def dependency_health_project(database, samples=None, now=None, graph_revision=N
         db.commit()
     snapshot = dependency_health_snapshot(database, stamp)
     snapshot["unavailable"] = unavailable
+    publish = globals().get("publish_recovery_lifecycle")
+    build = globals().get("dependency_health_changed_event")
+    if not callable(publish) or not callable(build):
+        try:
+            from resolver.application.ports.recovery_events import publish_recovery_lifecycle as publish
+            from resolver.domain.contracts.recovery_lifecycle_events import dependency_health_changed_event as build
+        except Exception:
+            publish = None
+            build = None
+    published = []
+    for sample in rows:
+        if not isinstance(sample, dict) or not sample.get("asset"):
+            continue
+        status = sample.get("status") if sample.get("status") in HEALTH_STATES else _monitor_status(sample.get("status"))
+        event = build(
+            asset=str(sample["asset"]),
+            site=str(sample.get("site") or "legacy"),
+            status=status,
+            sample_time=sample.get("sample_time"),
+            source=str(sample.get("source") or "monitoring"),
+            graph_revision=graph_revision,
+            observed_at=stamp,
+        )
+        if callable(publish):
+            published.append(publish(database, event))
+    snapshot["lifecycle_events"] = published
     return snapshot
 
 
@@ -580,7 +621,28 @@ def dependency_candidate_decide(database, candidate_id, action, now=None):
                     (stamp, edge_id),
                 )
         db.commit()
-    return {"updated": True, "action": action, "graph_confirmed": action == "confirm", "authority": "none"}
+    publish = globals().get("publish_recovery_lifecycle")
+    build = globals().get("dependency_decision_event")
+    if not callable(publish) or not callable(build):
+        try:
+            from resolver.application.ports.recovery_events import publish_recovery_lifecycle as publish
+            from resolver.domain.contracts.recovery_lifecycle_events import dependency_decision_event as build
+        except Exception:
+            publish = None
+            build = None
+    published = None
+    if callable(publish) and callable(build):
+        event_type = "dependency.rejected" if action == "reject" else "dependency.confirmed" if action == "confirm" else "dependency.changed"
+        published = publish(database, build(
+        event_type=event_type,
+        edge_id=str(candidate_id),
+        action=action,
+        site=site,
+        source_asset=row[0],
+        target_asset=row[1],
+        observed_at=stamp,
+    ))
+    return {"updated": True, "action": action, "graph_confirmed": action == "confirm", "authority": "none", "lifecycle_event": published}
 
 
 def dependency_evidence_digest(database):
