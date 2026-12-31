@@ -1030,9 +1030,12 @@ jobs:
       - name: Real-time recovery acceptance
         run: |
           set -euo pipefail
-          PYTHONPATH=tests:. python3 -m unittest tests.test_recovery_realtime_pipeline -v | tee realtime-recovery.log
+          # unittest writes the verbose result and the OK summary to stderr.
+          # tee copies only stdout, so the gate must read the combined log.
+          PYTHONPATH=tests:. python3 -m unittest tests.test_recovery_realtime_pipeline -v > realtime-recovery.log 2>&1
           grep -q "OK" realtime-recovery.log
           ! grep -E "skipped" realtime-recovery.log
+          grep -q "Ran 5 tests" realtime-recovery.log
 
   trusted-release-finalize:
     # Post-suite CI matrix: never sign a mid-run snapshot as the final gate.
