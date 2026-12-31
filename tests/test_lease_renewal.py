@@ -191,6 +191,64 @@ class ContinuousRenewalDeliveryTests(unittest.TestCase):
         self.assertEqual(outcome["drained"]["delivered"], 2, outcome)
         self.assertEqual(outcome["drained"]["retried"], 0, outcome)
 
+    def test_active_claim_survives_paused_fence_renewer(self):
+        # The drain heartbeat is running, so renewal is possible. The active
+        # consumer claim must stay leased when only the fence renewer pauses
+        # past the 0.15s lease. An expired claim is still not revived.
+        original = self.bus.renew_delivery_leases
+
+        def renew_delivery_leases(**kwargs):
+            if threading.current_thread().name.startswith("eda-fence-renew-"):
+                time.sleep(0.20)
+            return original(**kwargs)
+
+        self.bus.renew_delivery_leases = renew_delivery_leases  # type: ignore[method-assign]
+
+        def slow(event):
+            time.sleep(0.35)
+            return {"ok": True, "persisted": True}
+
+        self.bus.register_consumer(
+            consumer_id="fence-pause", handler=slow, idempotency_key="reg-fence-pause"
+        )
+        _publish(self.bus, "fence-pause-1", "fence-pause")
+        drained = self.bus.drain_outbox()
+        self.assertGreaterEqual(drained["delivered"], 1, drained)
+        self.assertEqual(drained["retried"], 0, drained)
+
+    def test_paused_renewers_do_not_deliver_after_active_lease_expires(self):
+        # If neither renewer can renew before the deadline, the expired claim
+        # must not be revived and the handler result must not be acknowledged.
+        entered = threading.Event()
+        original_delivery = self.bus.renew_delivery_leases
+
+        def renew_delivery_leases(**kwargs):
+            thread_name = threading.current_thread().name
+            if entered.is_set() and (
+                thread_name.startswith("eda-fence-renew-")
+                or thread_name.startswith("eda-batch-renew-")
+            ):
+                time.sleep(0.20)
+            return original_delivery(**kwargs)
+
+        self.bus.renew_delivery_leases = renew_delivery_leases  # type: ignore[method-assign]
+
+        def slow(event):
+            entered.set()
+            time.sleep(0.35)
+            return {"ok": True, "persisted": True}
+
+        self.bus.register_consumer(
+            consumer_id="both-pause", handler=slow, idempotency_key="reg-both-pause"
+        )
+        _publish(self.bus, "both-pause-1", "both-pause")
+        drained = self.bus.drain_outbox()
+        self.assertEqual(drained["delivered"], 0, drained)
+        self.assertGreaterEqual(drained["retried"], 1, drained)
+        with closing(sqlite3.connect(self.db)) as db:
+            receipts = db.execute("SELECT count(*) FROM bus_receipts").fetchone()[0]
+        self.assertEqual(receipts, 0, drained)
+
     def test_waiting_claims_stay_leased_when_batch_heartbeat_pauses(self):
         # The active handler renewer is running, so renewal is possible.
         # Later claims must stay leased even if the batch heartbeat stops renewing.

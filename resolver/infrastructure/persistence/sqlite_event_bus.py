@@ -282,6 +282,8 @@ class SqliteEventBus:
         self._shutdown = threading.Event()
         # EDA-009: outbox_id → fencing_token for claims with an in-flight handler.
         self._active_handler_claims: dict[int, int] = {}
+        # Active handler leases must not depend on the fence renewer alone.
+        self._active_delivery_renewals: dict[int, dict[str, Any]] = {}
         # Drain publishes waiting-claim renewal here so the active handler renewer
         # can protect later claims if the batch heartbeat is late.
         self._renew_waiting_batch_claims: Callable[[], float | None] | None = None
@@ -2436,6 +2438,15 @@ class SqliteEventBus:
             require_outbox_ownership=outbox_id is not None,
         )
         delivery_holder.append(delivery)
+        if outbox_id is not None:
+            with self._lock:
+                self._active_delivery_renewals[int(outbox_id)] = {
+                    "consumer_id": cid,
+                    "event_id": event_id,
+                    "consumer_fence": claim_token,
+                    "outbox_id": int(outbox_id),
+                    "outbox_fence": int(outbox_fence) if outbox_fence is not None else None,
+                }
         renew_stop = threading.Event()
         renew_ready = threading.Event()
         last_lease_expires_at = float(claimed_delivery.get("lease_expires_at") or 0.0)
@@ -2574,6 +2585,9 @@ class SqliteEventBus:
                 if renew_thread is not None:
                     with self._lock:
                         self._renewal_threads.discard(renew_thread)
+                if outbox_id is not None:
+                    with self._lock:
+                        self._active_delivery_renewals.pop(int(outbox_id), None)
                 self._semaphore.release()
 
         if handler_error is None:
@@ -2910,6 +2924,35 @@ class SqliteEventBus:
                     deadline = float(expires)
                     pending_deadlines[claimed_oid] = deadline
                     remaining = deadline - time.time()
+                    soonest = remaining if soonest is None else min(soonest, remaining)
+            # The drain thread is inside the handler, and the batch skip above
+            # leaves the active claim on the fence renewer alone. Renew it here
+            # too so one stalled renewer cannot expire a live handler lease.
+            # An already-expired lease still fails closed inside renew_delivery_leases.
+            with self._lock:
+                active_specs = list(self._active_delivery_renewals.items())
+            for active_oid, spec in active_specs:
+                try:
+                    active_renewed = self.renew_delivery_leases(
+                        consumer_id=spec["consumer_id"],
+                        event_id=spec["event_id"],
+                        consumer_fence=spec["consumer_fence"],
+                        outbox_id=spec["outbox_id"],
+                        outbox_fence=spec["outbox_fence"],
+                    )
+                except Exception:
+                    continue
+                if not active_renewed.get("renewed"):
+                    reason = str(active_renewed.get("reason") or "consumer_claim_renew_failed")
+                    if reason not in {"not_processing", "consumer_claim_renew_failed"}:
+                        with self._lock:
+                            heartbeat_failed[int(active_oid)] = reason
+                            self._metrics.fenced_rejects += 1
+                            self._metrics.lease_renewal_failures += 1
+                    continue
+                expires = active_renewed.get("lease_expires_at")
+                if expires is not None:
+                    remaining = float(expires) - time.time()
                     soonest = remaining if soonest is None else min(soonest, remaining)
             return soonest
 
