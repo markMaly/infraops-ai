@@ -41,6 +41,19 @@ class NordPassCredentialTests(unittest.TestCase):
         self.cli.chmod(0o755)
         self.secrets = self.root / "secrets"
         self.secrets.mkdir()
+        self._env = {
+            key: os.environ.get(key)
+            for key in (
+                "INFRAOPS_NORDPASS_CLI",
+                "INFRAOPS_NORDPASS_ALLOW_TEST_CLI",
+                "INFRAOPS_NORDPASS_FAKE_STATE",
+                "INFRAOPS_NORDPASS_ACCOUNT",
+                "INFRAOPS_NORDPASS_FOLDER",
+                "INFRAOPS_NORDPASS_MODE",
+                "INFRAOPS_SECRET_DIR",
+                "INFRAOPS_CREDENTIAL_ENTRY_MODE",
+            )
+        }
         os.environ["INFRAOPS_NORDPASS_CLI"] = str(self.cli)
         os.environ["INFRAOPS_NORDPASS_ALLOW_TEST_CLI"] = "1"
         os.environ["INFRAOPS_NORDPASS_FAKE_STATE"] = str(self.state)
@@ -53,6 +66,11 @@ class NordPassCredentialTests(unittest.TestCase):
         IntegrationManagementStore(self.db)
 
     def tearDown(self):
+        for key, value in self._env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
         self.tmp.cleanup()
 
     def _write_state(self, **extra):

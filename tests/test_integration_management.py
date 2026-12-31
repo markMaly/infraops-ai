@@ -42,12 +42,26 @@ class IntegrationManagementTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = str(Path(self.tmp.name) / "mgmt.db")
         self.key = Fernet.generate_key().decode("ascii")
+        self._env = {
+            key: os.environ.get(key)
+            for key in (
+                "INFRAOPS_CREDENTIAL_KEY",
+                "INFRAOPS_CREDENTIAL_ENTRY_MODE",
+                "INFRAOPS_BROWSER_SECRET_ENTRY",
+                "INFRAOPS_AGENT_DATABASE",
+            )
+        }
         os.environ["INFRAOPS_CREDENTIAL_KEY"] = self.key
         os.environ["INFRAOPS_CREDENTIAL_ENTRY_MODE"] = "LOCAL_SECURE"
         os.environ.pop("INFRAOPS_BROWSER_SECRET_ENTRY", None)
         IntegrationManagementStore(self.db)
 
     def tearDown(self):
+        for key, value in self._env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
         self.tmp.cleanup()
 
     def _add(self, profile_id="jira-token", owner="alice", **extra):
