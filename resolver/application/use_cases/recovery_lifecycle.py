@@ -46,7 +46,7 @@ def _shares_database(database):
         return False
 
 
-def _publish_bound(database, event, admit=None):
+def _publish_bound(database, event, admit=None, followups=None):
     bus = recovery_event_bus(database)
     if bus is None or not hasattr(bus, "publish"):
         return {
@@ -59,6 +59,9 @@ def _publish_bound(database, event, admit=None):
     kwargs = {}
     if admit is not None and _shares_database(database):
         kwargs["_admit"] = admit
+        kwargs["_admit_duplicate_ok"] = True
+    if followups and _shares_database(database):
+        kwargs["_followups"] = list(followups)
     result = bus.publish(event, **kwargs)
     published = bool(result.get("published") or result.get("ok") or result.get("status") in ("appended", "duplicate", "accepted"))
     if result.get("status") == "duplicate" or result.get("duplicate"):

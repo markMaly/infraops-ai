@@ -178,8 +178,8 @@ def dependency_correct(database, edge_id, action, payload=None, now=None):
     if action not in ("confirm", "reject", "correct", "optional", "redundant", "ignore", "request_evidence"):
         raise ValueError("Invalid correction")
     blob = json.dumps(payload or {}, sort_keys=True)
-    with closing(_dependency_sqlite(database)) as db:
-        db.execute("BEGIN IMMEDIATE")
+
+    def writer(db):
         dependency_intelligence_ensure_schema(db)
         db.execute("INSERT OR REPLACE INTO di_corrections(edge_id,action,payload,observed) VALUES (?,?,?,?)", (edge_id, action, blob, stamp))
         if action == "reject":
@@ -192,22 +192,33 @@ def dependency_correct(database, edge_id, action, payload=None, now=None):
             db.execute("UPDATE di_edges SET strength='REDUNDANT',criticality='redundant',manual=1,operator_confirmation='redundant' WHERE id=?", (edge_id,))
         elif action in ("ignore", "request_evidence"):
             db.execute("UPDATE di_edges SET operator_confirmation=?,manual=1 WHERE id=?", (action, edge_id))
-        db.commit()
+
     publish = globals().get("publish_recovery_lifecycle")
     build = globals().get("dependency_decision_event")
-    if not callable(publish) or not callable(build):
+    write_with_event = globals().get("publish_recovery_write")
+    if not callable(publish) or not callable(build) or not callable(write_with_event):
         try:
             from resolver.application.ports.recovery_events import publish_recovery_lifecycle as publish
+            from resolver.application.ports.recovery_events import publish_recovery_write as write_with_event
             from resolver.domain.contracts.recovery_lifecycle_events import dependency_decision_event as build
         except Exception:
             publish = None
             build = None
+            write_with_event = None
     published = None
-    if callable(publish) and callable(build):
+    if callable(write_with_event) and callable(build):
         event_type = "dependency.rejected" if action == "reject" else "dependency.confirmed" if action == "confirm" else "dependency.changed"
-        published = publish(database, build(
-            event_type=event_type, edge_id=edge_id, action=action, observed_at=stamp,
-        ))
+        published = write_with_event(
+            database,
+            build(event_type=event_type, edge_id=edge_id, action=action, observed_at=stamp),
+            writer,
+            _dependency_sqlite,
+        )
+    else:
+        with closing(_dependency_sqlite(database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            writer(db)
+            db.commit()
     return {"edge_id": edge_id, "action": action, "preserved": True, "authority": "none", "lifecycle_event": published}
 
 def dependency_history_compare(database, earlier, later):
@@ -332,43 +343,56 @@ def dependency_health_project(database, samples=None, now=None, graph_revision=N
         unavailable = collected.get("unavailable") or []
     else:
         rows = list(samples)
-    with closing(_dependency_sqlite(database)) as db:
-        db.execute("BEGIN IMMEDIATE")
+
+    def write_sample(db, sample, status):
         dependency_intelligence_ensure_schema(db)
-        for sample in rows:
-            if not isinstance(sample, dict) or not sample.get("asset"):
-                continue
-            status = sample.get("status") if sample.get("status") in HEALTH_STATES else _monitor_status(sample.get("status"))
-            db.execute(
-                """INSERT OR REPLACE INTO di_health(
-                    asset,site,status,source,sample_time,last_success,enrollment,confidence,freshness,reason,graph_revision,observed)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (
-                    str(sample["asset"])[:128], str(sample.get("site") or "legacy")[:64], status,
-                    str(sample.get("source") or "monitoring")[:64], sample.get("sample_time"), sample.get("last_success"),
-                    None if not sample.get("enrollment") else str(sample.get("enrollment"))[:128],
-                    str(sample.get("confidence") or "OBSERVED")[:32], str(sample.get("freshness") or "UNKNOWN")[:16],
-                    None if not sample.get("reason") else str(sample.get("reason"))[:240],
-                    graph_revision, stamp,
-                ),
-            )
-        db.commit()
-    snapshot = dependency_health_snapshot(database, stamp)
-    snapshot["unavailable"] = unavailable
+        db.execute(
+            """INSERT OR REPLACE INTO di_health(
+                asset,site,status,source,sample_time,last_success,enrollment,confidence,freshness,reason,graph_revision,observed)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                str(sample["asset"])[:128], str(sample.get("site") or "legacy")[:64], status,
+                str(sample.get("source") or "monitoring")[:64], sample.get("sample_time"), sample.get("last_success"),
+                None if not sample.get("enrollment") else str(sample.get("enrollment"))[:128],
+                str(sample.get("confidence") or "OBSERVED")[:32], str(sample.get("freshness") or "UNKNOWN")[:16],
+                None if not sample.get("reason") else str(sample.get("reason"))[:240],
+                graph_revision, stamp,
+            ),
+        )
+
     publish = globals().get("publish_recovery_lifecycle")
     build = globals().get("dependency_health_changed_event")
-    if not callable(publish) or not callable(build):
+    write_with_event = globals().get("publish_recovery_write")
+    shares = globals().get("recovery_event_bus_shares_database")
+    if not callable(publish) or not callable(build) or not callable(write_with_event):
         try:
             from resolver.application.ports.recovery_events import publish_recovery_lifecycle as publish
+            from resolver.application.ports.recovery_events import publish_recovery_write as write_with_event
+            from resolver.application.ports.recovery_events import recovery_event_bus_shares_database as shares
             from resolver.domain.contracts.recovery_lifecycle_events import dependency_health_changed_event as build
         except Exception:
             publish = None
             build = None
+            write_with_event = None
+            shares = None
     published = []
+    shared = bool(callable(shares) and shares(database) and callable(write_with_event) and callable(build))
+    if not shared:
+        with closing(_dependency_sqlite(database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            dependency_intelligence_ensure_schema(db)
+            for sample in rows:
+                if not isinstance(sample, dict) or not sample.get("asset"):
+                    continue
+                status = sample.get("status") if sample.get("status") in HEALTH_STATES else _monitor_status(sample.get("status"))
+                write_sample(db, sample, status)
+            db.commit()
     for sample in rows:
         if not isinstance(sample, dict) or not sample.get("asset"):
             continue
         status = sample.get("status") if sample.get("status") in HEALTH_STATES else _monitor_status(sample.get("status"))
+        if not callable(build):
+            continue
         event = build(
             asset=str(sample["asset"]),
             site=str(sample.get("site") or "legacy"),
@@ -378,8 +402,14 @@ def dependency_health_project(database, samples=None, now=None, graph_revision=N
             graph_revision=graph_revision,
             observed_at=stamp,
         )
-        if callable(publish):
+        if shared:
+            published.append(write_with_event(
+                database, event, lambda db, sample=sample, status=status: write_sample(db, sample, status), _dependency_sqlite,
+            ))
+        elif callable(publish):
             published.append(publish(database, event))
+    snapshot = dependency_health_snapshot(database, stamp)
+    snapshot["unavailable"] = unavailable
     snapshot["lifecycle_events"] = published
     return snapshot
 
@@ -620,28 +650,87 @@ def dependency_candidate_decide(database, candidate_id, action, now=None):
                     "UPDATE di_corrections SET action='reject', observed=? WHERE edge_id=?",
                     (stamp, edge_id),
                 )
-        db.commit()
+        db.rollback()
+
+    def writer(db):
+        dependency_intelligence_ensure_schema(db)
+        current = db.execute("SELECT source,target,supporting,sample_size,site,operator_decision FROM di_candidates WHERE id=?", (candidate_id,)).fetchone()
+        if not current:
+            raise RuntimeError("candidate_absent")
+        current_site = _candidate_confirmation_site(db, current)
+        if not current_site:
+            raise RuntimeError("candidate_site_unknown")
+        db.execute("UPDATE di_candidates SET operator_decision=?, last_seen=? WHERE id=?", (action, stamp, candidate_id))
+        if current_site != (current[4] or ""):
+            db.execute("UPDATE di_candidates SET site=? WHERE id=?", (current_site, candidate_id))
+        current_edge = hashlib.sha256(("%s>%s:DEPENDS_ON:%s" % (current[0], current[1], current_site)).encode()).hexdigest()
+        if action == "confirm":
+            payload = {"id": current_edge, "source": current[0], "target": current[1], "rel_type": "DEPENDS_ON", "confidence": "CONFIRMED", "site": current_site, "evidence_source": "operator", "criticality": "mandatory", "direction": "forward", "discovered": stamp, "last_verified": stamp, "verification_status": "confirmed", "conditions": "{}", "manual": 1}
+            payload.update(candidate_id=candidate_id, strength="HARD", operator_confirmation="confirmed")
+            db.execute(
+                """INSERT OR REPLACE INTO di_corrections(edge_id,action,payload,observed) VALUES (?,?,?,?)""",
+                (current_edge, "confirm", json.dumps(payload), stamp),
+            )
+            db.execute(
+                """INSERT OR REPLACE INTO di_edges(
+                    id,source,target,rel_type,direction,site,evidence_source,discovered,last_verified,confidence,
+                    verification_status,conditions,criticality,group_id,group_op,manual,strength,enrollment_version,
+                    valid_until,operator_confirmation,group_minimum)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (current_edge, current[0], current[1], "DEPENDS_ON", "forward", current_site, "operator", stamp, stamp, "CONFIRMED", "confirmed", "{}", "mandatory", None, None, 1, "HARD", "", None, "confirmed", None),
+            )
+        elif current[5] == "confirm":
+            correction = db.execute(
+                "SELECT payload FROM di_corrections WHERE edge_id=? AND action='confirm'", (current_edge,)
+            ).fetchone()
+            saved = json.loads(correction[0]) if correction else {}
+            if (saved.get("candidate_id", candidate_id) == candidate_id
+                    and saved.get("id") == current_edge and saved.get("site") == current_site
+                    and saved.get("source") == current[0] and saved.get("target") == current[1]
+                    and saved.get("rel_type") == "DEPENDS_ON" and saved.get("evidence_source") == "operator"):
+                db.execute(
+                    "DELETE FROM di_edges WHERE id=? AND source=? AND target=? AND site=? AND manual=1",
+                    (current_edge, current[0], current[1], current_site),
+                )
+                db.execute(
+                    "UPDATE di_corrections SET action='reject', observed=? WHERE edge_id=?",
+                    (stamp, current_edge),
+                )
+
     publish = globals().get("publish_recovery_lifecycle")
     build = globals().get("dependency_decision_event")
-    if not callable(publish) or not callable(build):
+    write_with_event = globals().get("publish_recovery_write")
+    if not callable(publish) or not callable(build) or not callable(write_with_event):
         try:
             from resolver.application.ports.recovery_events import publish_recovery_lifecycle as publish
+            from resolver.application.ports.recovery_events import publish_recovery_write as write_with_event
             from resolver.domain.contracts.recovery_lifecycle_events import dependency_decision_event as build
         except Exception:
             publish = None
             build = None
+            write_with_event = None
     published = None
-    if callable(publish) and callable(build):
+    if callable(write_with_event) and callable(build):
         event_type = "dependency.rejected" if action == "reject" else "dependency.confirmed" if action == "confirm" else "dependency.changed"
-        published = publish(database, build(
-        event_type=event_type,
-        edge_id=str(candidate_id),
-        action=action,
-        site=site,
-        source_asset=row[0],
-        target_asset=row[1],
-        observed_at=stamp,
-    ))
+        published = write_with_event(
+            database,
+            build(
+                event_type=event_type,
+                edge_id=str(candidate_id),
+                action=action,
+                site=site,
+                source_asset=row[0],
+                target_asset=row[1],
+                observed_at=stamp,
+            ),
+            writer,
+            _dependency_sqlite,
+        )
+    else:
+        with closing(_dependency_sqlite(database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            writer(db)
+            db.commit()
     return {"updated": True, "action": action, "graph_confirmed": action == "confirm", "authority": "none", "lifecycle_event": published}
 
 

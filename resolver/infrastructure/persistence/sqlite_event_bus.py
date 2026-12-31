@@ -902,6 +902,8 @@ class SqliteEventBus:
         *,
         _fail_after_append: bool = False,
         _admit: Callable[[sqlite3.Connection], None] | None = None,
+        _followups: Sequence[Mapping[str, Any]] | None = None,
+        _admit_duplicate_ok: bool = False,
     ) -> dict[str, Any]:
         """Persist + enqueue atomically when store and bus share one SQLite file.
 
@@ -937,7 +939,7 @@ class SqliteEventBus:
                     sequence = int(store_result["sequence"])
                     appended = bool(store_result.get("appended"))
                     row["sequence"] = sequence
-                    if _admit is not None and not appended:
+                    if _admit is not None and not appended and not _admit_duplicate_ok:
                         raise RuntimeError("incident_event_conflict")
                 if _fail_after_append:
                     raise RuntimeError("injected_crash_after_append")
@@ -955,7 +957,7 @@ class SqliteEventBus:
                     prior = json.loads(dup[1])
                     if not isinstance(prior, dict) or not _event_identity_matches(prior, row):
                         raise ValueError("event_id_identity_conflict")
-                    if _admit is not None:
+                    if _admit is not None and not _admit_duplicate_ok:
                         raise RuntimeError("incident_outbox_conflict")
                     db.execute("COMMIT")
                     return {
@@ -987,6 +989,36 @@ class SqliteEventBus:
                     ),
                 )
                 outbox_id = int(cur.lastrowid)
+                for follow in _followups or ():
+                    follow_row = SqliteEventStore.normalize_event(follow)
+                    follow_store = self.store.append_on_connection(db, follow_row) if self.persist_on_publish else {"row": follow_row, "sequence": follow_row.get("sequence") or 0, "appended": False}
+                    follow_row = dict(follow_store.get("row") or follow_row)
+                    follow_sequence = int(follow_store.get("sequence") or follow_row.get("sequence") or 0)
+                    follow_row["sequence"] = follow_sequence
+                    follow_dup = db.execute(
+                        "SELECT outbox_id FROM bus_outbox WHERE event_id=? ORDER BY outbox_id ASC LIMIT 1",
+                        (str(follow_row["event_id"]),),
+                    ).fetchone()
+                    if follow_dup:
+                        raise RuntimeError("incident_outbox_conflict")
+                    db.execute(
+                        """
+                        INSERT INTO bus_outbox(
+                            event_id, sequence, aggregate_id, body, created_at,
+                            available_at, attempts, status, schema_version,
+                            claimed_by, lease_expires_at, fencing_token
+                        ) VALUES (?,?,?,?,?,?,0,'pending',?,NULL,NULL,0)
+                        """,
+                        (
+                            str(follow_row["event_id"]),
+                            follow_sequence,
+                            str(follow_row.get("subject") or follow_row.get("aggregate_id") or "unknown"),
+                            json.dumps(follow_row, sort_keys=True, default=str),
+                            now,
+                            now,
+                            str(follow_row.get("schema_version") or EVENT_SCHEMA_VERSION),
+                        ),
+                    )
                 db.execute("COMMIT")
             except Exception:
                 db.execute("ROLLBACK")

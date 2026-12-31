@@ -154,6 +154,29 @@ class RecoveryLifecycleEventTests(unittest.TestCase):
         graph = dependency_graph_load(self.db, now + 12)
         self.assertFalse(any(edge.get("source") == "plex" and edge.get("target") == "qnap" and edge.get("confidence") == "CONFIRMED" for edge in graph.get("edges") or []))
 
+    def test_failed_publication_does_not_keep_the_business_write(self):
+        # The bus and the recovery database are the same file. A publication
+        # failure must roll the health write back with the event.
+        original = self.bus.publish
+
+        def publish(event, **kwargs):
+            kwargs["_fail_after_append"] = True
+            return original(event, **kwargs)
+
+        self.bus.publish = publish  # type: ignore[method-assign]
+        now = time.time()
+        projected = dependency_health_project(self.db, [{
+            "asset": "qnap", "site": "malachov", "status": "FAILED", "source": "nas_health",
+            "sample_time": now, "freshness": "FRESH",
+        }], now)
+        published = (projected.get("lifecycle_events") or [{}])[0]
+        self.assertFalse(published.get("published"), published)
+        with sqlite3.connect(self.db) as conn:
+            health = conn.execute("SELECT count(*) FROM di_health WHERE asset='qnap'").fetchone()[0]
+            events = conn.execute("SELECT count(*) FROM bus_outbox").fetchone()[0]
+        self.assertEqual(health, 0)
+        self.assertEqual(events, 0)
+
     def test_generated_runtime_drains_published_health_change(self):
         from resolver.bootstrap.runtime_loader import ensure_runtime_materialized, load_agent_runtime, reset_runtime_caches
         runtime = Path(__file__).resolve().parents[1] / "build" / "v2381-runtime"

@@ -730,33 +730,46 @@ def adaptive_learning_stats(database, now=None):
 
 def adaptive_persist_decision(database, incident, generation, decision, now=None):
     stamp = observation_time(now)
-    with closing(_adaptive_sqlite(database)) as db:
-        db.execute("BEGIN IMMEDIATE")
+
+    def writer(db):
         adaptive_recovery_ensure_schema(db)
         db.execute(
             "INSERT OR REPLACE INTO adaptive_decisions(incident,generation,decided_at,mode,decision,payload) VALUES (?,?,?,?,?,?)",
             (incident, int(generation), stamp, decision.get("mode"), decision.get("decision"), json.dumps(decision, ensure_ascii=True, default=str)[:8000]),
         )
-        db.commit()
+
     publish = globals().get("publish_recovery_lifecycle")
     build = globals().get("recovery_decision_event")
-    if not callable(publish) or not callable(build):
+    write_with_event = globals().get("publish_recovery_write")
+    if not callable(publish) or not callable(build) or not callable(write_with_event):
         try:
             from resolver.application.ports.recovery_events import publish_recovery_lifecycle as publish
+            from resolver.application.ports.recovery_events import publish_recovery_write as write_with_event
             from resolver.domain.contracts.recovery_lifecycle_events import recovery_decision_event as build
         except Exception:
             publish = None
             build = None
-    if callable(publish) and callable(build):
-        publish(database, build(
-        incident=str(incident),
-        generation=int(generation),
-        decision=str(decision.get("decision") or "DIAGNOSE_FIRST"),
-        reason=decision.get("reason"),
-        site=decision.get("site"),
-        target=decision.get("target"),
-        observed_at=stamp,
-    ))
+            write_with_event = None
+    if callable(write_with_event) and callable(build):
+        write_with_event(
+            database,
+            build(
+                incident=str(incident),
+                generation=int(generation),
+                decision=str(decision.get("decision") or "DIAGNOSE_FIRST"),
+                reason=decision.get("reason"),
+                site=decision.get("site"),
+                target=decision.get("target"),
+                observed_at=stamp,
+            ),
+            writer,
+            _adaptive_sqlite,
+        )
+    else:
+        with closing(_adaptive_sqlite(database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            writer(db)
+            db.commit()
     return True
 
 def adaptive_issue_escalation(database, incident, generation, now=None):
@@ -878,25 +891,62 @@ def adaptive_memory_finalize(database, incident, generation, outcome, stability_
         if stability_seconds is not None:
             record["stability_seconds"] = float(stability_seconds)
         db.execute("UPDATE adaptive_incident_memory SET integrity=? WHERE id=?", (_integrity(record), record["id"]))
-        db.commit()
+        db.rollback()
+
+    def writer(db):
+        adaptive_recovery_ensure_schema(db)
+        current = db.execute("SELECT outcome_state FROM adaptive_incident_memory WHERE incident=? AND generation=?", (incident, int(generation))).fetchone()
+        if not current or (current[0] == "RELAPSED" and outcome == "VERIFIED_SUCCESS"):
+            raise RuntimeError("learning_finalize_conflict")
+        db.execute(
+            "UPDATE adaptive_incident_memory SET outcome_state=?, stability_seconds=COALESCE(?, stability_seconds) WHERE incident=? AND generation=?",
+            (outcome, stability_seconds, incident, int(generation)),
+        )
+        full = db.execute(
+            """SELECT id,incident,generation,site,device,service,fingerprint,enrollment_digest,category,symptoms,
+                      confirmed_root_cause,suspected_root_cause,diagnostic_evidence,selected_remediation,
+                      execution_result,verification_result,recovery_seconds,stability_seconds,recurrence,
+                      operator_feedback,evidence_ts,confidence,uncertainty,outcome_state,action_id,dispatch_id,
+                      integrity,created FROM adaptive_incident_memory WHERE incident=? AND generation=?""",
+            (incident, int(generation)),
+        ).fetchone()
+        updated = _row_to_record(full)
+        updated["outcome_state"] = outcome
+        if stability_seconds is not None:
+            updated["stability_seconds"] = float(stability_seconds)
+        db.execute("UPDATE adaptive_incident_memory SET integrity=? WHERE id=?", (_integrity(updated), updated["id"]))
+
     publish = globals().get("publish_recovery_lifecycle")
     build = globals().get("recovery_learning_event")
-    if not callable(publish) or not callable(build):
+    write_with_event = globals().get("publish_recovery_write")
+    if not callable(publish) or not callable(build) or not callable(write_with_event):
         try:
             from resolver.application.ports.recovery_events import publish_recovery_lifecycle as publish
+            from resolver.application.ports.recovery_events import publish_recovery_write as write_with_event
             from resolver.domain.contracts.recovery_lifecycle_events import recovery_learning_event as build
         except Exception:
             publish = None
             build = None
-    if callable(publish) and callable(build):
+            write_with_event = None
+    if callable(write_with_event) and callable(build):
         event_type = "recovery.relapsed" if outcome == "RELAPSED" else "recovery.stability_verified" if outcome == "VERIFIED_SUCCESS" else "recovery.learning_updated"
-        publish(database, build(
-            event_type=event_type, incident=str(incident), generation=int(generation), outcome=outcome, observed_at=stamp,
-        ))
+        followups = []
         if event_type != "recovery.learning_updated":
-            publish(database, build(
+            followups.append(build(
                 event_type="recovery.learning_updated", incident=str(incident), generation=int(generation), outcome=outcome, observed_at=stamp,
             ))
+        write_with_event(
+            database,
+            build(event_type=event_type, incident=str(incident), generation=int(generation), outcome=outcome, observed_at=stamp),
+            writer,
+            _adaptive_sqlite,
+            followups=followups,
+        )
+    else:
+        with closing(_adaptive_sqlite(database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            writer(db)
+            db.commit()
     return {"updated": True, "outcome_state": outcome, "authority": "none"}
 
 
