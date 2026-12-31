@@ -47,6 +47,14 @@ class OperationsWorkspaceGeneratedRuntimeTests(unittest.TestCase):
             self.assertIn("def " + symbol, self.block)
         self.assertEqual(self.block.count("def workspace_sqlite("), 1)
         self.assertEqual(self.block.count("def _query("), 1)
+        for symbol in (
+            "nordpass_folder_metadata",
+            "nordpass_item_metadata",
+            "nordpass_provider_status",
+            "nordpass_read_field",
+            "nordpass_runtime_mode",
+        ):
+            self.assertEqual(self.block.count("def " + symbol + "("), 1)
 
     def test_generated_agent_exposes_workspace_routes(self):
         from scripts.release_agent_artifact import generate_release_agent_v2381

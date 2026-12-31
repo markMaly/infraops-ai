@@ -10,29 +10,9 @@ from resolver.domain.credentials.credential_health import credential_failure_exp
 from resolver.domain.credentials.profiles import nordpass_item_id_valid
 
 
-def nordpass_provider_status():
-    return integration_port_nordpass("nordpass_provider_status")
-
-
-def nordpass_runtime_mode():
-    return integration_port_nordpass("nordpass_runtime_mode")
-
-
-def nordpass_item_metadata(item_id):
-    return integration_port_nordpass("nordpass_item_metadata", item_id)
-
-
-def nordpass_folder_metadata(folder):
-    return integration_port_nordpass("nordpass_folder_metadata", folder)
-
-
-def nordpass_read_field(item_id, field="password", account=None):
-    return integration_port_nordpass("nordpass_read_field", item_id, field, account=account)
-
-
 def nordpass_credentials_status(database):
     store = integration_port_store(database)
-    status = nordpass_provider_status()
+    status = integration_port_nordpass("nordpass_provider_status")
     profiles = [row for row in store.list_profiles() if row.get("secret_provider") == "nordpass"]
     integrations = store.list_integrations()
     bindings = [item for item in integrations if item.get("credential_profile") in {row["id"] for row in profiles}]
@@ -73,7 +53,7 @@ def nordpass_credentials_refresh_metadata(database, *, actor):
     enrolled = {row.get("secret_ref"): row for row in store.list_profiles() if row.get("secret_provider") == "nordpass"}
     refreshed = []
     try:
-        listed = nordpass_folder_metadata(folder)
+        listed = integration_port_nordpass("nordpass_folder_metadata", folder)
     except RuntimeError as exc:
         health = credential_health_classify(str(exc))
         workspace_publish_event(database, "credential.provider_unavailable", "nordpass", {"state": health["state"]})
@@ -98,8 +78,8 @@ def nordpass_credentials_enroll(database, payload, *, actor, role):
     if not account:
         raise ValueError("nordpass_account_required")
     metadata = None
-    if nordpass_runtime_mode() == "NORDPASS_DIRECT":
-        metadata = nordpass_item_metadata(item_id)
+    if integration_port_nordpass("nordpass_runtime_mode") == "NORDPASS_DIRECT":
+        metadata = integration_port_nordpass("nordpass_item_metadata", item_id)
         folder = os.environ.get("INFRAOPS_NORDPASS_FOLDER") or "InfraOps"
         if metadata.get("folder") and metadata.get("folder") != folder:
             raise PermissionError("unauthorized_item")
@@ -135,13 +115,13 @@ def nordpass_credentials_enroll(database, payload, *, actor, role):
 def nordpass_credentials_provision(database, profile_id, *, actor, role, field="password"):
     if role not in ("admin", "machine"):
         raise PermissionError("unauthorized")
-    if nordpass_runtime_mode() == "EXISTING_EXTERNAL_SECRET":
+    if integration_port_nordpass("nordpass_runtime_mode") == "EXISTING_EXTERNAL_SECRET":
         raise ValueError("provisioning_not_used_in_external_mode")
     store = integration_port_store(database)
     profile = store.get_profile(profile_id)
     if not profile or profile.get("secret_provider") != "nordpass":
         raise KeyError("unknown_credential")
-    secret = nordpass_read_field(profile["secret_ref"], field, account=profile.get("nordpass_account"))
+    secret = integration_port_nordpass("nordpass_read_field", profile["secret_ref"], field, account=profile.get("nordpass_account"))
     root = Path(os.environ.get("INFRAOPS_SECRET_DIR") or "/run/secrets")
     root.mkdir(parents=True, exist_ok=True)
     target = root / profile["secret_ref"]
