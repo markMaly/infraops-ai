@@ -191,6 +191,64 @@ class ContinuousRenewalDeliveryTests(unittest.TestCase):
         self.assertEqual(outcome["drained"]["delivered"], 2, outcome)
         self.assertEqual(outcome["drained"]["retried"], 0, outcome)
 
+    def test_waiting_claims_stay_leased_when_batch_heartbeat_pauses(self):
+        # The active handler renewer is running, so renewal is possible.
+        # Later claims must stay leased even if the batch heartbeat stops renewing.
+        entered = threading.Event()
+        release = threading.Event()
+        pause_heartbeat = threading.Event()
+        calls: list[str] = []
+
+        def slow(event):
+            calls.append(str(event.get("subject")))
+            if event.get("subject") == "agg-0":
+                entered.set()
+                self.assertTrue(release.wait(2.0))
+            return {"ok": True, "persisted": True}
+
+        self.bus.register_consumer(
+            consumer_id="batch-pause", handler=slow, idempotency_key="reg-batch-pause"
+        )
+        published = [_publish(self.bus, f"pause-{index}", f"agg-{index}") for index in range(3)]
+        later_ids = [int(row["outbox_id"]) for row in published[1:]]
+        original = self.bus.renew_lease
+
+        def renew(outbox_id, fencing_token, record_failure=True):
+            if (
+                threading.current_thread().name.startswith("eda-batch-renew-")
+                and pause_heartbeat.is_set()
+            ):
+                while pause_heartbeat.is_set() and not release.is_set():
+                    time.sleep(0.01)
+            return original(outbox_id, fencing_token, record_failure=record_failure)
+
+        self.bus.renew_lease = renew  # type: ignore[method-assign]
+        outcome: dict = {}
+
+        def drain():
+            outcome["drained"] = self.bus.drain_outbox()
+
+        worker = threading.Thread(target=drain)
+        worker.start()
+        self.assertTrue(entered.wait(2.0))
+        pause_heartbeat.set()
+        time.sleep(self.bus.lease_seconds + 0.05)
+        with closing(sqlite3.connect(self.db)) as db:
+            for later_id in later_ids:
+                status, lease = db.execute(
+                    "SELECT status, lease_expires_at FROM bus_outbox WHERE outbox_id=?",
+                    (later_id,),
+                ).fetchone()
+                self.assertEqual(status, "processing", later_id)
+                self.assertGreater(float(lease), time.time(), later_id)
+        release.set()
+        worker.join(3.0)
+        self.assertFalse(worker.is_alive())
+        drained = outcome.get("drained") or {}
+        self.assertEqual(drained.get("delivered"), 3, drained)
+        self.assertEqual(drained.get("retried"), 0, drained)
+        self.assertEqual(calls, ["agg-0", "agg-1", "agg-2"])
+
     def test_controlled_clock_renews_waiting_claim_until_deadline(self):
         import resolver.infrastructure.persistence.sqlite_event_bus as bus_module
 

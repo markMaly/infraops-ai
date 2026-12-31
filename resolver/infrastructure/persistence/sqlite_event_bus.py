@@ -282,6 +282,9 @@ class SqliteEventBus:
         self._shutdown = threading.Event()
         # EDA-009: outbox_id → fencing_token for claims with an in-flight handler.
         self._active_handler_claims: dict[int, int] = {}
+        # Drain publishes waiting-claim renewal here so the active handler renewer
+        # can protect later claims if the batch heartbeat is late.
+        self._renew_waiting_batch_claims: Callable[[], float | None] | None = None
         # ARCH-006 test hooks (allow_test_faults only): pre-write and pre-commit.
         self._dlq_resolve_pre_write_hook: Callable[[], None] | None = None
         self._dlq_resolve_pre_commit_hook: Callable[[], None] | None = None
@@ -2482,6 +2485,16 @@ class SqliteEventBus:
                     if renewed.get("lease_expires_at") is not None:
                         last_lease_expires_at = float(renewed["lease_expires_at"])
                         delivery.extend_deadline(last_lease_expires_at)
+                    # Waiting batch claims must not depend on the heartbeat thread
+                    # alone. This renewer is already running for the active handler.
+                    waiting_renew = self._renew_waiting_batch_claims
+                    if waiting_renew is not None and not self._shutdown.is_set():
+                        try:
+                            waiting_renew()
+                        except Exception:
+                            # A waiting-claim renew failure is recorded by the
+                            # drain path. It must not cancel the active handler.
+                            pass
                     if first_cycle:
                         renew_ready.set()
                         first_cycle = False
@@ -2900,6 +2913,8 @@ class SqliteEventBus:
                     soonest = remaining if soonest is None else min(soonest, remaining)
             return soonest
 
+        self._renew_waiting_batch_claims = _renew_pending_claims
+
         def _heartbeat_claimed_outbox() -> None:
             # Renew immediately. Waiting a full interval first lets a short lease
             # expire before the heartbeat has protected later claims.
@@ -3184,6 +3199,7 @@ class SqliteEventBus:
                             self._active_handler_claims.pop(int(outbox_id), None)
 
         finally:
+            self._renew_waiting_batch_claims = None
             heartbeat_stop.set()
             if heartbeat_thread is not None and heartbeat_thread.is_alive():
                 heartbeat_thread.join(
