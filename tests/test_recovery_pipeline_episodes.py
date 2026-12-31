@@ -22,6 +22,8 @@ from resolver.adaptive_recovery import (
     adaptive_runtime_diagnosis_gate,
     adaptive_runtime_select_strategy,
     adaptive_runtime_maintenance_tick,
+    adaptive_runtime_open_verified_episode,
+    adaptive_runtime_record_escalation,
 )
 from resolver.application.services.recovery_settings import adaptive_recovery_config, adaptive_recovery_mode
 from resolver.dependency_intelligence import dependency_graph_persist, dependency_impact, dependency_refresh
@@ -88,7 +90,8 @@ class RecoveryPipelineEpisodeTests(unittest.TestCase):
             service_recovery_restart_indicated, repair_runbook_classification, adaptive_recovery_open_episode,
             adaptive_identity_from_case, match_service_recovery, service_recovery_enrollment,
             adaptive_apply_runtime_decision, adaptive_enforced_hold, adaptive_runtime_diagnosis_gate,
-            adaptive_runtime_select_strategy, adaptive_runtime_maintenance_tick, adaptive_process_stability_due, adaptive_recovery_mode,
+            adaptive_runtime_select_strategy, adaptive_runtime_maintenance_tick, adaptive_runtime_open_verified_episode,
+            adaptive_runtime_record_escalation, adaptive_process_stability_due, adaptive_recovery_mode,
             adaptive_recovery_config, dependency_refresh, recovery_strategy_fast_path,
             recovery_strategy, recovery_strategy_with_negatives,
         ):

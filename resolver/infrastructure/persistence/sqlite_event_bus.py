@@ -2909,8 +2909,16 @@ class SqliteEventBus:
                     lease_seconds=self.lease_seconds,
                     remaining_wall_seconds=remaining,
                 )
-                if heartbeat_stop.wait(wait_s):
-                    break
+                # Wake for drain completion or shutdown. Waiting only on
+                # heartbeat_stop leaves shutdown blocked until the handler's
+                # own timeout, and the active claim is no longer processing.
+                deadline = time.monotonic() + wait_s
+                while not heartbeat_stop.is_set() and not self._shutdown.is_set():
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    if heartbeat_stop.wait(min(0.05, left)):
+                        break
 
         heartbeat_thread: threading.Thread | None = None
         if pending_claimed:

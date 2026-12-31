@@ -179,6 +179,37 @@ class Jarvis31CharacterizationTests(unittest.TestCase):
         self.assertFalse(gate["allow_fast"])
         self.assertEqual(gate["hold"]["explanation_sk"], "held")
 
+    def test_escalation_recorder_writes_canonical_failed_attempt(self):
+        from resolver.application.use_cases.recovery_runtime_hooks import adaptive_runtime_record_escalation
+        from resolver.domain.recovery.identity import adaptive_recovery_identity
+        from resolver.learning_quality import failed_attempt_lookup, failed_attempt_record_on
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "fail.db")
+            conn = sqlite3.connect(db_path)
+            conn.execute("CREATE TABLE incidents (id TEXT PRIMARY KEY, event TEXT)")
+            conn.execute("CREATE TABLE recovery_reservation_history (seq INTEGER PRIMARY KEY, target TEXT, incident TEXT, generation INTEGER, dispatch TEXT, state TEXT, observed REAL)")
+            event = json.dumps({"labels": {"site": "malachov", "alertname": "InfraOps Technitium stopped", "instance": "dns1:9100", "infraops_action": "recover_technitium"}})
+            conn.execute("INSERT INTO incidents VALUES ('inc-fail', ?)", (event,))
+            conn.execute(
+                "INSERT INTO recovery_reservation_history(target,incident,generation,dispatch,state,observed) VALUES ('service:dns1','inc-fail',1,'dispatch-1','claimed',1)"
+            )
+            host = {
+                "resolver_service_target": lambda labels: {"kind": "technitium", "device": "dns1", "unit": "dns.service"},
+                "repair_runbook_classification": lambda kind, action: "technitium_service_start",
+                "adaptive_recovery_identity": adaptive_recovery_identity,
+                "failed_attempt_record_on": failed_attempt_record_on,
+            }
+            payload = adaptive_runtime_record_escalation(conn, "inc-fail", 1, "dispatch-1", "fp-fail", host, 1_700_000_100)
+            conn.commit()
+            conn.close()
+            self.assertEqual(payload["action_id"], "technitium_service_start")
+            self.assertEqual(payload["outcome_state"], "VERIFIED_FAILURE")
+            identity = adaptive_recovery_identity("malachov", "technitium", "dns1", "dns.service", "start")
+            lookup = failed_attempt_lookup(db_path, "fp-fail", identity["action_id"], identity["target_hash"], identity["enrollment_digest"], 1_700_000_110)
+            self.assertEqual(lookup["state"], "VERIFIED_FAILURE")
+            self.assertTrue(lookup["blocked"])
+
 
 if __name__ == "__main__":
     unittest.main()

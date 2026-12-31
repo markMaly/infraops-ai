@@ -439,72 +439,10 @@ def resolver_move(ident, generation, phase, detail, *, expected_phase=None, veri
 				if case:
 					db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',
 						(ident, generation, case[0], 'escalated', case[1], case[2], str(detail)[:1000], time.time()))
-					if case[2] and ('failed_attempt_record_on' in globals() or 'failed_attempt_record' in globals()):
+					recorder=globals().get('adaptive_runtime_record_escalation')
+					if case[2] and callable(recorder) and ('failed_attempt_record_on' in globals() or 'failed_attempt_record' in globals()):
 						try:
-							import os
-							row=db.execute("SELECT target FROM recovery_reservation_history WHERE incident=? AND generation=? AND dispatch=? ORDER BY observed DESC LIMIT 1",(ident,generation,case[2])).fetchone() if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_reservation_history'").fetchone() else None
-							target_key=row[0] if row and isinstance(row[0],str) else None
-							if not target_key:
-								resolver_log(db,ident,'failed_attempt_unbound',{'generation':generation,'reason':'reservation_identity_missing'})
-							else:
-								kind=target_key.split(':',1)[0] if ':' in target_key else ''
-								device=target_key.split(':',1)[1] if ':' in target_key else target_key
-								operation_name=None
-								if kind=='docker' and device=='alloy':
-									operation_name='alloy_start'
-								elif kind=='docker':
-									operation_name='docker_container_start'
-								elif kind=='service':
-									operation_name='linux_service_start'
-									try:
-										event=db.execute('SELECT event FROM incidents WHERE id=?',(ident,)).fetchone()
-										labels=json.loads(event[0]).get('labels',{}) if event else {}
-										target=resolver_service_target(labels) if 'resolver_service_target' in globals() else None
-										classifier=globals().get('repair_runbook_classification')
-										if target and classifier:
-											operation_name=classifier(target.get('kind'), 'restart' if target.get('restart') else 'start')
-									except (ValueError,TypeError,KeyError):
-										operation_name='linux_service_start'
-								site='legacy'
-								try:
-									event=db.execute('SELECT event FROM incidents WHERE id=?',(ident,)).fetchone()
-									labels=json.loads(event[0]).get('labels',{}) if event else {}
-									site=labels.get('site') or labels.get('location') or labels.get('locality') or 'legacy'
-								except (ValueError,TypeError,AttributeError):
-									site='legacy'
-								record_kind=kind
-								service_name=device
-								action_name='start'
-								if kind=='service':
-									try:
-										event=db.execute('SELECT event FROM incidents WHERE id=?',(ident,)).fetchone()
-										labels=json.loads(event[0]).get('labels',{}) if event else {}
-										resolved=resolver_service_target(labels) if 'resolver_service_target' in globals() else None
-										if resolved:
-											record_kind=resolved.get('kind') or kind
-											device=resolved.get('device') or device
-											service_name=resolved.get('unit') or resolved.get('service') or device
-											action_name='restart' if resolved.get('restart') else 'start'
-									except (ValueError,TypeError,KeyError):
-										record_kind='ubuntu'
-								elif kind=='docker' and device=='alloy':
-									record_kind='alloy'
-								identity_fn=globals().get('adaptive_recovery_identity')
-								if identity_fn:
-									identity=identity_fn(site,record_kind,device,service_name,action_name)
-									enrollment=identity['enrollment_digest']
-									target_hash=identity['target_hash']
-									operation_name=identity['action_id'] if operation_name in (None,'unclassified') else operation_name
-								else:
-									enrollment=hashlib.sha256(json.dumps({'kind':record_kind,'device':device,'service':service_name},sort_keys=True,separators=(',',':')).encode()).hexdigest()
-									target_hash=hashlib.sha256(('%s:%s:%s'%(site,device,service_name)).encode()).hexdigest()
-								if operation_name and re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',operation_name):
-									writer=globals().get('failed_attempt_record_on')
-									if callable(writer):
-										writer(db,case[0],operation_name,target_hash,enrollment,'escalated',time.time())
-									else:
-										failed_attempt_record(DB,case[0],operation_name,target_hash,enrollment,'escalated',time.time())
-									pending_adaptive_failure={'incident':ident,'generation':generation,'site':site,'device':device,'service':service_name,'fingerprint':case[0],'enrollment_digest':enrollment,'outcome_state':'VERIFIED_FAILURE','action_id':operation_name,'verification_result':'failed','uncertainty':'observed'}
+							pending_adaptive_failure=recorder(db,ident,generation,case[2],case[0],globals(),time.time())
 						except Exception:
 							resolver_log(db,ident,'failed_attempt_record_error',{'generation':generation,'reason':'negative_memory_write_failed'})
 			if 'settle_recovery_reservation' in globals():
@@ -2102,22 +2040,16 @@ def resolver_service_verified(c,target,observation,*,service_action=None):
 			resolver_log(db,ident,'preventive_lifecycle_verified',{'generation':generation})
 		return True
 	moved=resolver_move(ident,generation,'verification_review','Independent application health verified.',expected_phase=c['phase'],verification_writer=write_proof,next_at=time.time())
-	if moved and c['operation'] and 'adaptive_recovery_open_episode' in globals():
+	opener=globals().get('adaptive_runtime_open_verified_episode')
+	if moved and c['operation'] and callable(opener):
 		try:
-			identity_fn=globals().get('adaptive_identity_from_case')
-			identity=identity_fn(c,target) if identity_fn else None
-			if not identity:
-				raise ValueError('recovery_identity_unavailable')
-			adaptive_recovery_open_episode(DB,{
-				'incident':ident,'generation':generation,'fingerprint':c.get('fingerprint'),
-				'dispatch_id':c.get('operation'),'selected_remediation':identity.get('action_id'),
-				'execution_result':'executed','verification_result':'independent',
-				'diagnostic_evidence':[{'independent_health':True,'observed':time.time()}],
-				'recovery_seconds':None,
-			},identity,time.time())
+			opener(DB,c,target,globals(),time.time())
 		except (ValueError,TypeError,KeyError,sqlite3.Error):
 			with resolver_database.connect(DB) as db:
 				resolver_log(db,ident,'adaptive_memory_open_failed',{'generation':generation,'reason':'recovery_memory_not_created'})
+	elif moved and c['operation'] and 'adaptive_recovery_open_episode' in globals():
+		with resolver_database.connect(DB) as db:
+			resolver_log(db,ident,'adaptive_memory_open_failed',{'generation':generation,'reason':'recovery_episode_hook_missing'})
 	return moved
 
 

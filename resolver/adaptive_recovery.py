@@ -12,6 +12,8 @@ from resolver.application.use_cases.adaptive_recovery import (
 from resolver.application.use_cases.recovery_runtime_hooks import (
     adaptive_runtime_diagnosis_gate,
     adaptive_runtime_maintenance_tick,
+    adaptive_runtime_open_verified_episode,
+    adaptive_runtime_record_escalation,
     adaptive_runtime_select_strategy,
 )
 from resolver.domain.recovery.decisions import (

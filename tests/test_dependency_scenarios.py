@@ -471,8 +471,14 @@ class DependencySpecTests(unittest.TestCase):
         self.assertEqual(decision["policy_result"], "deny")
 
     def test_existing_topology_regression_flag(self):
-        source = (Path(__file__).resolve().parents[1] / "resolver" / "topology_graph.py").read_text(encoding="utf-8")
-        self.assertIn('"dependency_inference":False', source)
+        graph = build_topology_graph([
+            ("nuc", "neighbor", "crs328", "lldp", NOW),
+            ("qnap", "neighbor", "crs328", "lldp", NOW),
+        ], NOW)
+        self.assertIs(graph["dependency_inference"], False)
+        self.assertTrue(graph["edges"])
+        self.assertTrue(all(edge["kind"] == "neighbor" for edge in graph["edges"]))
+        self.assertFalse(any(edge.get("rel_type") == "DEPENDS_ON" for edge in graph["edges"]))
 
     def test_end_to_end_cascading_incident(self):
         decision = dependency_unified_decision(

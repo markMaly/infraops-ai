@@ -191,6 +191,51 @@ class ContinuousRenewalDeliveryTests(unittest.TestCase):
         self.assertEqual(outcome["drained"]["delivered"], 2, outcome)
         self.assertEqual(outcome["drained"]["retried"], 0, outcome)
 
+    def test_controlled_clock_renews_waiting_claim_until_deadline(self):
+        import resolver.infrastructure.persistence.sqlite_event_bus as bus_module
+
+        clock = {"now": time.time()}
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow(event):
+            if event.get("subject") == "clock-0":
+                entered.set()
+                self.assertTrue(release.wait(2.0))
+            return {"ok": True, "persisted": True}
+
+        original_time = bus_module.time.time
+        bus_module.time.time = lambda: clock["now"]
+        self.addCleanup(lambda: setattr(bus_module.time, "time", original_time))
+        bus = _bus(Path(self.tmp.name) / "clock.db", lease_seconds=0.30)
+        bus.register_consumer(consumer_id="clock", handler=slow, idempotency_key="reg-clock")
+        published = [_publish(bus, "clock-%s" % index, "clock-%s" % index) for index in range(2)]
+        later_id = int(published[1]["outbox_id"])
+        outcome = {}
+
+        def drain():
+            outcome["drained"] = bus.drain_outbox()
+
+        worker = threading.Thread(target=drain)
+        worker.start()
+        self.assertTrue(entered.wait(2.0))
+        clock["now"] += 0.20
+        renewed = bus.renew_lease(later_id, self._token(bus, later_id))
+        self.assertTrue(renewed.get("renewed"), renewed)
+        clock["now"] = float(renewed["lease_expires_at"]) + 0.01
+        refused = bus.renew_lease(later_id, self._token(bus, later_id))
+        self.assertFalse(refused.get("renewed"))
+        self.assertEqual(refused.get("reason"), "lease_expired")
+        release.set()
+        worker.join(3.0)
+        self.assertFalse(worker.is_alive())
+        bus.request_shutdown()
+
+    def _token(self, bus, outbox_id):
+        with closing(sqlite3.connect(bus.path)) as db:
+            row = db.execute("SELECT fencing_token FROM bus_outbox WHERE outbox_id=?", (outbox_id,)).fetchone()
+        return int(row[0])
+
     def test_expired_waiting_claim_is_not_revived_or_dispatched(self):
         entered = threading.Event()
         release = threading.Event()

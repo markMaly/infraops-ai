@@ -288,7 +288,11 @@ def adaptive_apply_runtime_decision(database, case, target, settings, correlatio
     reevaluation = adaptive_dependency_reevaluation(database, case, target, now)
     if reevaluation.get("upstream_unhealthy"):
         context["upstream_unhealthy"] = True
-    elif reevaluation.get("state") == "UNKNOWN":
+    elif reevaluation.get("state") == "UNKNOWN" and reevaluation.get("reason") in (
+        "required_health_missing",
+        "upstream_health_unknown",
+        "dependency_set_unresolved",
+    ):
         context["dependency_unknown"] = True
     context["existing_fast_path_ok"] = bool(existing_fast_path)
     context["dependency_reevaluation"] = reevaluation
@@ -373,10 +377,6 @@ def adaptive_pre_dispatch_guard(database, case, target, settings, now=None):
     correlations = adaptive_current_correlations(database, case)
     reevaluation = adaptive_dependency_reevaluation(database, case, target, now)
     applied = adaptive_apply_runtime_decision(database, case, target, settings, correlations, False, now)
-    if reevaluation.get("upstream_unhealthy") and applied.get("mode") == "ENFORCED":
-        return {"allow": False, "reason": "upstream_dependency_unhealthy", "reevaluation": reevaluation, "decision": applied.get("decision"), "authority": "none"}
-    if reevaluation.get("state") == "UNKNOWN" and applied.get("mode") == "ENFORCED":
-        return {"allow": False, "reason": "required_dependency_health_unknown", "reevaluation": reevaluation, "decision": applied.get("decision"), "authority": "none"}
     if applied["mode"] != "ENFORCED":
         return {"allow": True, "reason": "mode_does_not_change_dispatch", "reevaluation": reevaluation, "authority": "none"}
     if settings.get("emergency_stop") is not False:
@@ -385,6 +385,15 @@ def adaptive_pre_dispatch_guard(database, case, target, settings, now=None):
     if context.get("quarantine") or context.get("stale_generation") or context.get("pending_dispatch"):
         return {"allow": False, "reason": "existing_restriction", "restrictions": context.get("restriction_reasons"), "authority": "none"}
     decision = applied["decision"]
+    # An explicit hold stays the reported reason even when dependency health is
+    # also unknown. Unknown health may still refuse a dispatch the decision allows.
     if applied["block_dispatch"] or decision["decision"] not in ("REUSE_VERIFIED_RUNBOOK", "DIAGNOSE_FIRST"):
         return {"allow": False, "reason": decision["reason"], "decision": decision, "authority": "none"}
+    if reevaluation.get("upstream_unhealthy"):
+        return {"allow": False, "reason": "upstream_dependency_unhealthy", "reevaluation": reevaluation, "decision": applied.get("decision"), "authority": "none"}
+    if (
+        reevaluation.get("state") == "UNKNOWN"
+        and reevaluation.get("reason") in ("required_health_missing", "upstream_health_unknown", "dependency_set_unresolved")
+    ):
+        return {"allow": False, "reason": "required_dependency_health_unknown", "reevaluation": reevaluation, "decision": applied.get("decision"), "authority": "none"}
     return {"allow": True, "reason": "existing_policy", "decision": applied["decision"], "reevaluation": reevaluation, "authority": "none"}

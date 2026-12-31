@@ -10,7 +10,7 @@ Authorized collectors read existing local inventories and explicitly supplied ob
 
 ## Groups
 
-`dependency_group_satisfied` is the single evaluator for `ALL_OF`, `ANY_OF`, and `N_OF_M`. Results are `SATISFIED`, `UNSATISFIED`, or `UNKNOWN`. Confirmed failure is distinct from missing health. Duplicate members count once. Impossible quorum settings are rejected. Impact evaluation uses this evaluator, so an unsatisfied required group is not classified as unaffected. Discovery preserves the configured operator and minimum.
+`dependency_group_satisfied` is the single evaluator for `ALL_OF`, `ANY_OF`, and `N_OF_M`. Results are `SATISFIED`, `UNSATISFIED`, or `UNKNOWN`. Confirmed failure is distinct from missing health. Duplicate members count once. Impossible quorum settings are rejected. Impact evaluation uses this evaluator, so an unsatisfied required group is not classified as unaffected. Discovery preserves the configured operator and minimum. When no edge is grouped, impact walks only dependents of newly affected nodes instead of rescanning the whole graph on every wave.
 
 ## Evidence
 

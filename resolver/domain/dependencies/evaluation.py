@@ -53,38 +53,54 @@ def dependency_impact(graph, failed, health=None, now=None):
     affected = set(failed_set)
     unknown = set()
     redundant_ok = set()
-    changed = True
-    guard = 0
     nodes = {node["id"] for node in graph.get("nodes") or []} | failed_set
-    while changed and guard < len(nodes) + 5:
-        guard += 1
-        changed = False
-        for child, edges in parents.items():
-            if child in affected:
-                continue
-            mandatory = [edge for edge in edges if not edge.get("group_id") and edge.get("criticality") != "optional"]
-            if any(edge["target"] in affected for edge in mandatory):
-                affected.add(child)
-                changed = True
-                continue
-            child_groups = {}
-            for edge in edges:
-                if edge.get("group_id"):
-                    child_groups.setdefault(edge["group_id"], []).append(edge)
-            for group_id, members in child_groups.items():
-                member_health = dict(health)
-                for edge in members:
-                    parent = edge["target"]
-                    if parent in affected or parent in failed_set:
-                        member_health[parent] = {"status": "unhealthy", "sample_time": stamp}
-                verdict = dependency_group_satisfied(members[0].get("group_op") or groups.get(group_id, {}).get("op"), [edge["target"] for edge in members], member_health, stamp, groups.get(group_id, {}).get("minimum") or members[0].get("group_minimum") or 1)
-                if verdict["state"] == "UNSATISFIED":
+    grouped = any(edge.get("group_id") for edges in parents.values() for edge in edges)
+    if not grouped:
+        pending = list(failed_set)
+        seen = set(failed_set)
+        while pending:
+            parent = pending.pop()
+            for child in children.get(parent, ()):
+                if child in seen:
+                    continue
+                edges = parents.get(child) or []
+                mandatory = [edge for edge in edges if edge.get("criticality") != "optional"]
+                if any(edge["target"] in affected for edge in mandatory):
+                    affected.add(child)
+                    seen.add(child)
+                    pending.append(child)
+    else:
+        changed = True
+        guard = 0
+        while changed and guard < len(nodes) + 5:
+            guard += 1
+            changed = False
+            for child, edges in parents.items():
+                if child in affected:
+                    continue
+                mandatory = [edge for edge in edges if not edge.get("group_id") and edge.get("criticality") != "optional"]
+                if any(edge["target"] in affected for edge in mandatory):
                     affected.add(child)
                     changed = True
-                elif verdict["state"] == "UNKNOWN":
-                    unknown.add(child)
-                elif any(edge["target"] in affected or edge["target"] in failed_set for edge in members):
-                    redundant_ok.add(child)
+                    continue
+                child_groups = {}
+                for edge in edges:
+                    if edge.get("group_id"):
+                        child_groups.setdefault(edge["group_id"], []).append(edge)
+                for group_id, members in child_groups.items():
+                    member_health = dict(health)
+                    for edge in members:
+                        parent = edge["target"]
+                        if parent in affected or parent in failed_set:
+                            member_health[parent] = {"status": "unhealthy", "sample_time": stamp}
+                    verdict = dependency_group_satisfied(members[0].get("group_op") or groups.get(group_id, {}).get("op"), [edge["target"] for edge in members], member_health, stamp, groups.get(group_id, {}).get("minimum") or members[0].get("group_minimum") or 1)
+                    if verdict["state"] == "UNSATISFIED":
+                        affected.add(child)
+                        changed = True
+                    elif verdict["state"] == "UNKNOWN":
+                        unknown.add(child)
+                    elif any(edge["target"] in affected or edge["target"] in failed_set for edge in members):
+                        redundant_ok.add(child)
     direct = sorted(node for node in affected if node not in failed_set and any(edge["target"] in failed_set for edge in parents.get(node, [])))
     indirect = sorted(node for node in affected if node not in failed_set and node not in direct)
     unaffected = sorted(node for node in nodes if node not in affected and node not in unknown)

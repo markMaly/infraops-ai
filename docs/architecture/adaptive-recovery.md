@@ -20,6 +20,10 @@ A repair is not stable until the configured 5-minute and 30-minute checkpoints h
 
 The incident worker calls the adaptive decision during diagnosis and again at pre-dispatch. Pre-dispatch reloads correlations and dependency state. The decision trace records which components participated. Mode `DISABLED` leaves legacy dispatch unchanged.
 
+Escalation recording and verified-episode opening live in `recovery_runtime_hooks`. The worker calls those hooks and does not keep a second copy of the identity or memory write. A missing required dependency health stays unknown and cannot become a successful recovery. An absent graph does not by itself hold an ordinary repair.
+
+Ungrouped impact propagation walks dependents of newly affected nodes. Grouped graphs keep the previous fixed-point evaluation so redundancy classification stays unchanged.
+
 Independent verification writes one recovery record and schedules stability observation in the same episode. The record stays `UNVERIFIED` until both checkpoints succeed. Stability finalization without that record is an inconsistency: the gap is stored and learning is not reported as successful. Cooldown identity is the identity stored at scheduling, including target kind, service, fingerprint, and enrollment digest. A missing identity does not fall back to a hardcoded Ubuntu target.
 
 Mode `DISABLED` does not start new stability sampling or dependency refresh. A site override enables only that site.

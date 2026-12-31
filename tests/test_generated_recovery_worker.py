@@ -71,11 +71,11 @@ class GeneratedRecoveryWorkerTests(unittest.TestCase):
         self.module.resolver_ingest()
         return self.module.resolver_case(ident)
 
-    def tick(self, ident):
+    def tick(self, ident, emergency_stop=False):
         with sqlite3.connect(self.database) as db:
             db.execute("UPDATE resolver_cases SET next_at=0 WHERE id=?", (ident,))
             row = db.execute("SELECT data FROM resolver_settings WHERE id=1").fetchone()
-            settings = {**self.module.RESOLVER_DEFAULTS, "auto_mode": "full", "emergency_stop": False}
+            settings = {**self.module.RESOLVER_DEFAULTS, "auto_mode": "full", "emergency_stop": emergency_stop}
             if row is None:
                 db.execute("INSERT INTO resolver_settings VALUES (1,?)", (json.dumps(settings),))
             else:
@@ -261,3 +261,103 @@ class GeneratedRecoveryWorkerTests(unittest.TestCase):
         )
         held, decision = self.decide("plex-j-relapse", "plex")
         self.assertEqual((held["phase"], decision, list(self.dispatches)), ("escalated", "INVESTIGATE_UPSTREAM", []))
+
+    def test_generated_worker_cycles_concurrency_rejection_and_emergency_stop(self):
+        node = lambda ident, kind="HOST": {"id": ident, "node_type": kind, "site": "malachov", "label": ident}
+        self.prepare_graph(
+            [node("alpha"), node("beta")],
+            [_edge("alpha-beta", "alpha", "beta"), _edge("beta-alpha", "beta", "alpha")],
+            {"beta"},
+        )
+        held, decision = self.decide("cycle-a", "alpha")
+        self.assertEqual(held["phase"], "escalated", held)
+        self.assertEqual(decision, "INVESTIGATE_UPSTREAM")
+        self.assertEqual(self.dispatches, [])
+
+        self.prepare_graph(
+            [node("app-one", "APPLICATION"), node("app-two", "APPLICATION"), node("db", "DATABASE")],
+            [_edge("one-db", "app-one", "db", "REQUIRES_DATABASE"), _edge("two-db", "app-two", "db", "REQUIRES_DATABASE")],
+            {"db"},
+        )
+        self.enroll("app-one")
+        first = self.publish("conc-1", {
+            "alertname": "InfraOps Linux service stopped", "site": "malachov",
+            "instance": "app-one:9100", "infraops_action": "recover_linux_service",
+        })
+        os.environ["INFRAOPS_SERVICE_RECOVERY_ENROLLMENT"] = json.dumps([
+            {"instance": "app-one:9100", "device": "app-one", "kind": "ubuntu", "unit": "app-one.service", "dns_server": "", "probe_domain": "", "expected_address": ""},
+            {"instance": "app-two:9100", "device": "app-two", "kind": "ubuntu", "unit": "app-two.service", "dns_server": "", "probe_domain": "", "expected_address": ""},
+        ])
+        second = self.publish("conc-2", {
+            "alertname": "InfraOps Linux service stopped", "site": "malachov",
+            "instance": "app-two:9100", "infraops_action": "recover_linux_service",
+        })
+        self.assertEqual(first["phase"], "diagnosing")
+        self.assertEqual(second["phase"], "diagnosing")
+        held_one = self.tick("conc-1")
+        held_two = self.tick("conc-2")
+        self.assertEqual(held_one["phase"], "escalated", held_one)
+        self.assertEqual(held_two["phase"], "escalated", held_two)
+        self.assertEqual(self.dispatches, [])
+
+        now = time.time()
+        self.module.dependency_graph_persist(self.database, {
+            "nodes": [node("plex", "APPLICATION"), node("qnap", "STORAGE")],
+            "edges": [_edge("plex-qnap", "plex", "qnap", "STORED_ON")],
+        }, now)
+        before = self.module.dependency_graph_load(self.database, now)["digest"]
+        self.module.dependency_graph_persist(self.database, {
+            "nodes": [node("plex", "APPLICATION"), node("qnap", "STORAGE")],
+            "edges": [],
+        }, now + 1)
+        after = self.module.dependency_graph_load(self.database, now + 1)["digest"]
+        self.assertNotEqual(before, after)
+        self.module.dependency_health_project(self.database, [{
+            "asset": "qnap", "site": "malachov", "status": "FAILED", "source": "nas_health",
+            "sample_time": now + 1, "freshness": "FRESH", "graph_revision": before,
+        }], now + 1)
+        held, decision = self.decide("stale-rev", "plex")
+        self.assertNotEqual(decision, "REUSE_VERIFIED_RECOVERY")
+        self.assertEqual(self.dispatches, [])
+
+        self.module.dependency_graph_persist(self.database, {
+            "nodes": [node("plex", "APPLICATION"), node("qnap", "STORAGE")],
+            "edges": [_edge("plex-qnap-confirmed", "plex", "qnap", "STORED_ON")],
+        }, now + 2)
+        self.module.dependency_health_project(self.database, [{
+            "asset": "qnap", "site": "malachov", "status": "FAILED", "source": "nas_health",
+            "sample_time": now + 2, "freshness": "FRESH",
+        }], now + 2)
+        held, decision = self.decide("confirmed-edge", "plex")
+        self.assertEqual((held["phase"], decision), ("escalated", "INVESTIGATE_UPSTREAM"), held)
+        graph = self.module.dependency_graph_load(self.database, now + 3)
+        edge_id = next(edge["id"] for edge in graph["edges"] if edge.get("source") == "plex" and edge.get("target") == "qnap")
+        self.module.dependency_correct(self.database, edge_id, "reject", now + 4)
+        graph = self.module.dependency_graph_load(self.database, now + 4)
+        self.assertFalse(any(
+            edge.get("source") == "plex" and edge.get("target") == "qnap" and edge.get("confidence") == "CONFIRMED"
+            for edge in graph["edges"]
+        ))
+        self.module.dependency_health_project(self.database, [{
+            "asset": "qnap", "site": "malachov", "status": "FAILED", "source": "nas_health",
+            "sample_time": now + 4, "freshness": "FRESH",
+        }], now + 4)
+        held, decision = self.decide("reject-edge", "plex")
+        self.assertNotEqual(decision, "INVESTIGATE_UPSTREAM", held)
+        self.assertEqual(self.dispatches, [])
+
+        self.prepare_graph(
+            [node("dns-box", "DNS_SERVER")],
+            [],
+            set(),
+        )
+        self.enroll("dns-box")
+        case = self.publish("estop-1", {
+            "alertname": "InfraOps Linux service stopped", "site": "malachov",
+            "instance": "dns-box:9100", "infraops_action": "recover_linux_service",
+        })
+        self.assertEqual(case["phase"], "diagnosing")
+        stopped = self.tick("estop-1", emergency_stop=True)
+        self.assertEqual(self.dispatches, [])
+        self.assertNotEqual(stopped["phase"], "verification_review")
+        self.assertIsNone(stopped.get("operation"))

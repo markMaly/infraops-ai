@@ -81,9 +81,20 @@ class RecoveryRuntimeBehaviorTests(unittest.TestCase):
             adaptive_cooldown_start,
         ):
             fixture.env[fn.__name__] = fn
-        from resolver.adaptive_recovery import adaptive_process_stability_due, adaptive_collect_diagnostics
+        from resolver.adaptive_recovery import (
+            adaptive_collect_diagnostics,
+            adaptive_process_stability_due,
+            adaptive_runtime_open_verified_episode,
+            adaptive_runtime_record_escalation,
+        )
         fixture.env["adaptive_process_stability_due"] = adaptive_process_stability_due
         fixture.env["adaptive_collect_diagnostics"] = adaptive_collect_diagnostics
+        fixture.env["adaptive_runtime_open_verified_episode"] = adaptive_runtime_open_verified_episode
+        fixture.env["adaptive_runtime_record_escalation"] = adaptive_runtime_record_escalation
+        fixture.env["adaptive_recovery_identity"] = adaptive_recovery_identity
+        from resolver.learning_quality import failed_attempt_record, failed_attempt_record_on
+        fixture.env["failed_attempt_record"] = failed_attempt_record
+        fixture.env["failed_attempt_record_on"] = failed_attempt_record_on
         from resolver.application.services.recovery_settings import adaptive_recovery_config, adaptive_recovery_mode
         fixture.env["adaptive_recovery_config"] = adaptive_recovery_config
         fixture.env["adaptive_recovery_mode"] = adaptive_recovery_mode

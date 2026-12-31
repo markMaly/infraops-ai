@@ -395,7 +395,7 @@ class Eda020RejectedCompletionHonestyTests(unittest.TestCase):
         # monkeypatch renew to succeed during handler then we expire after.
         original_renew = self.bus.renew_lease
 
-        def renew_ok(outbox_id, fencing_token):
+        def renew_ok(outbox_id, fencing_token, record_failure=True):
             return {
                 "ok": True,
                 "renewed": True,
