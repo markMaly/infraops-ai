@@ -202,8 +202,13 @@
  if(typeof renderers==='object'){
   const previousHome=renderers.home;
   renderers.home=async function(root){
-   try{await renderWorkspaceHome(root);}
-   catch(_e){if(typeof previousHome==='function')return previousHome(root);}
+   // Keep the Personal Intelligence Center overview contract on Domov.
+   // Workspace summary is additive and must not replace health, capacity, or PIC copy.
+   if(typeof previousHome==='function')await previousHome(root);
+   const panel=el('section',undefined,'ows-home');
+   root.append(panel);
+   try{await renderWorkspaceHome(panel);}
+   catch(_e){panel.append(el('p','Workspace summary unavailable.','ows-stale'));}
   };
   renderers.overview=renderers.home;
   renderers.dashboard=renderers.home;

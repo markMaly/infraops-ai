@@ -27,6 +27,19 @@ WORKSPACE_EVENT_TYPES = (
     "problem.recurring_detected",
     "infrastructure.risk_changed",
     "recommendation.proactive",
+    "integration.configured",
+    "integration.enabled",
+    "integration.disabled",
+    "connection.verified",
+    "connection.failed",
+    "authentication.failed",
+    "credential.profile_created",
+    "credential.reference_changed",
+    "credential.rotated",
+    "credential.expiration_approaching",
+    "credential.revoked",
+    "capabilities.changed",
+    "integration.health_changed",
 )
 
 

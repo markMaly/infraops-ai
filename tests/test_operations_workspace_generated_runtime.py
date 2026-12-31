@@ -40,8 +40,13 @@ class OperationsWorkspaceGeneratedRuntimeTests(unittest.TestCase):
             "jira_history_sync",
             "user_preferences_put",
             "resolution_rank_candidates",
+            "credential_manager_list",
+            "integration_management_http_dispatch",
+            "integration_management_catalog",
         ):
             self.assertIn("def " + symbol, self.block)
+        self.assertEqual(self.block.count("def workspace_sqlite("), 1)
+        self.assertEqual(self.block.count("def _query("), 1)
 
     def test_generated_agent_exposes_workspace_routes(self):
         from scripts.release_agent_artifact import generate_release_agent_v2381
@@ -127,6 +132,23 @@ class OperationsWorkspaceGeneratedRuntimeTests(unittest.TestCase):
         payload = json.loads(allowed.body)
         self.assertFalse(payload.get("allowed", False))
         self.assertFalse(payload.get("frontend_authorization_trusted", True))
+        denied_integrations = Handler("/operations-workspace/integrations", authorized=False)
+        self.assertTrue(ns["operations_workspace_http_dispatch"](denied_integrations, db))
+        self.assertEqual(denied_integrations.status, 403)
+        catalog = Handler("/operations-workspace/integrations/catalog", authorized=True)
+        self.assertTrue(ns["operations_workspace_http_dispatch"](catalog, db))
+        self.assertEqual(catalog.status, 200)
+        catalog_payload = json.loads(catalog.body)
+        self.assertFalse(catalog_payload.get("secrets_returned", True))
+        self.assertTrue(any(row["id"] == "jira" and row["supported"] for row in catalog_payload["integrations"]))
+        self.assertTrue(any(row["id"] == "smtp" and not row["supported"] for row in catalog_payload["integrations"]))
+        credentials = Handler("/operations-workspace/credentials", authorized=True)
+        self.assertTrue(ns["operations_workspace_http_dispatch"](credentials, db))
+        self.assertEqual(credentials.status, 200)
+        credential_payload = json.loads(credentials.body)
+        self.assertFalse(credential_payload.get("secrets_returned", True))
+        self.assertEqual(credential_payload.get("entry_mode"), "LOCAL_SECURE")
+        self.assertNotIn("password", json.dumps(credential_payload).lower())
 
 
 if __name__ == "__main__":

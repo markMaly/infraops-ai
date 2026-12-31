@@ -82,6 +82,8 @@ def operations_workspace_identity_from_handler(handler):
 
 def operations_workspace_http_dispatch(handler, database, body=None):
     path, query = _query(handler.path)
+    if "integration_management_http_dispatch" in globals() and integration_management_http_dispatch(handler, database, body):
+        return True
     if path not in WORKSPACE_GET_PATHS and path not in WORKSPACE_POST_PATHS:
         return False
     if not handler.application_admin_authorized():

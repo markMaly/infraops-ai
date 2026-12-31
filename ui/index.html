@@ -606,6 +606,11 @@ html[data-theme=light] body.pic-shell{
 @media (prefers-reduced-motion:reduce){
   .ows-summary *{animation:none!important;transition:none!important}
 }
+.im-layout{display:grid;gap:12px}
+.im-card{border:1px solid rgba(148,163,184,.25);border-radius:12px;padding:12px}
+.im-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.im-secret-note{opacity:.85}
+@media (max-width:430px){.im-row button{min-height:44px}}
 /* __UX_OVERHAUL_CSS_END__ */
 </style>
 </head>
@@ -4073,8 +4078,13 @@ async function refreshHealthChip(){
  if(typeof renderers==='object'){
   const previousHome=renderers.home;
   renderers.home=async function(root){
-   try{await renderWorkspaceHome(root);}
-   catch(_e){if(typeof previousHome==='function')return previousHome(root);}
+   // Keep the Personal Intelligence Center overview contract on Domov.
+   // Workspace summary is additive and must not replace health, capacity, or PIC copy.
+   if(typeof previousHome==='function')await previousHome(root);
+   const panel=el('section',undefined,'ows-home');
+   root.append(panel);
+   try{await renderWorkspaceHome(panel);}
+   catch(_e){panel.append(el('p','Workspace summary unavailable.','ows-stale'));}
   };
   renderers.overview=renderers.home;
   renderers.dashboard=renderers.home;
@@ -4101,6 +4111,147 @@ async function refreshHealthChip(){
  };
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot);else boot();
  window.workspaceContext=workspaceContext;
+})();
+/* Integration and credential management. Stored secrets are never rendered. */
+(function(){
+ async function loadJson(path){return request(path);}
+ function secretNote(){return el('p','Stored passwords, tokens, keys and passphrases are never displayed.','muted im-secret-note');}
+ async function renderCatalog(root){
+  const data=await loadJson('/operations-workspace/integrations/catalog');
+  const card=el('section',undefined,'im-card');
+  card.append(el('h3','Integration catalog'));
+  for(const item of data.integrations||[]){
+   const row=el('div',undefined,'im-row');
+   row.append(el('strong',item.display_name),el('span',item.supported?'Adapter available':'No working adapter','muted'));
+   card.append(row);
+  }
+  root.append(card);
+ }
+ async function renderIntegrations(root){
+  const layout=root.classList&&root.classList.contains('im-layout')?root:el('div',undefined,'im-layout');
+  if(layout!==root)root.append(layout);
+  layout.append(el('h2','Integration management'),el('p','Search the catalog, review connection health, and keep recovery permissions separate from monitoring.','muted'));
+  const search=el('input');search.type='search';search.placeholder='Search integrations';search.setAttribute('aria-label','Search integrations');
+  layout.append(search);
+  try{
+   await renderCatalog(layout);
+   const data=await loadJson('/operations-workspace/integrations');
+   const list=el('section',undefined,'im-card');
+   list.append(el('h3','Configured integrations'),secretNote());
+   for(const item of data.integrations||[]){
+    const row=el('div',undefined,'im-card');
+    row.append(el('strong',item.display_name||item.id),el('p',(item.integration_type||'')+' · '+(item.connection_state||'UNKNOWN')+' · '+(item.endpoint||'no endpoint')));
+    row.append(el('p',(item.health&&item.health.explanation)||'','muted'));
+    row.append(button('Test connection',async()=>{const result=await request('/operations-workspace/integrations/test',{id:item.id});toast(result.state+': '+(result.explanation||''));}));
+    list.append(row);
+   }
+   if(!(data.integrations||[]).length)list.append(el('p','No managed integrations yet. Incomplete configurations can be saved as disabled drafts.','muted'));
+   layout.append(list);
+   layout.append(button('Start onboarding',()=>startOnboarding(layout).catch(err=>toast(err.message)),'primary'));
+  }catch(err){
+   layout.append(el('p','Integration management unavailable: '+err.message,'muted'));
+  }
+ }
+ async function startOnboarding(root){
+  const started=await request('/operations-workspace/integrations/onboarding',{action:'start',integration_type:'jira'});
+  const card=el('section',undefined,'im-card');
+  card.append(el('h3','Guided onboarding'),el('p','Step '+started.step+' of 9. Recovery permissions are not granted automatically.'));
+  card.append(button('Save Jira draft',async()=>{
+   await request('/operations-workspace/integrations/onboarding',{step:3,id:'jira-draft',integration_type:'jira',display_name:'Jira',endpoint:'https://example.atlassian.net',credential_profile:null,monitoring_enabled:true});
+   toast('Draft saved disabled until validation succeeds.');
+  }));
+  root.append(card);
+ }
+ async function renderCredentials(root){
+  head(root,'Credentials','Credential profiles reference secret providers. Secret material is write-only and never returned.');
+  const data=await loadJson('/operations-workspace/credentials');
+  root.append(secretNote());
+  root.append(el('p','Entry mode: '+(data.entry_mode||'LOCAL_SECURE')+' · browser secret entry: '+(data.browser_secret_entry?'enabled':'disabled')));
+  for(const profile of data.profiles||[]){
+   const card=el('section',undefined,'im-card');
+   card.append(el('strong',profile.display_name||profile.id),el('p',(profile.credential_type||'')+' · '+(profile.secret_provider||'')+' · v'+(profile.version||1)));
+   card.append(el('p','Used by: '+((profile.referencing_services||[]).join(', ')||'none'),'muted'));
+   root.append(card);
+  }
+  const rec=await loadJson('/operations-workspace/credentials/recommendations');
+  const box=el('section',undefined,'im-card');
+  box.append(el('h3','Recommendations'));
+  for(const item of rec.recommendations||[])box.append(el('p',item.explanation||item.kind));
+  if(!(rec.recommendations||[]).length)box.append(el('p','No credential recommendations from current evidence.','muted'));
+  root.append(box);
+ }
+ async function renderDiagnostics(root){
+  head(root,'Connection diagnostics','Authentication failures are not treated as infrastructure outages.');
+  const data=await loadJson('/operations-workspace/integrations');
+  for(const item of data.integrations||[]){
+   const card=el('section',undefined,'im-card');
+   card.append(el('strong',item.display_name||item.id),el('p',(item.health&&item.health.explanation)||item.connection_state));
+   root.append(card);
+  }
+ }
+ async function renderAudit(root){
+  head(root,'Audit history','Credential and integration changes. Secret values are redacted.');
+  const data=await loadJson('/operations-workspace/credentials/audit');
+  for(const row of data.audit||[]){
+   root.append(el('p',(row.action||'')+' · '+(row.subject||'')+' · '+(row.actor||'')));
+  }
+ }
+ function settingsPage(kind){
+  return async function(root){
+   if(kind==='credentials')return renderCredentials(root);
+   if(kind==='diagnostics')return renderDiagnostics(root);
+   if(kind==='audit')return renderAudit(root);
+   if(kind==='access'){head(root,'Access control','Credential assignment is authorized on the server. Browser role claims are ignored.');return;}
+   if(kind==='environments'){head(root,'Environments','Integrations and credentials are scoped by environment and site.');return;}
+   if(kind==='infrastructure'){head(root,'Infrastructure','Managed integrations reference enrolled infrastructure. Missing adapters stay unavailable.');return;}
+   return renderIntegrations(root);
+  };
+ }
+ if(typeof PAGES==='object'){
+  PAGES.credentials='Credentials';
+  PAGES.diagnostics='Connection diagnostics';
+ }
+ if(typeof renderers==='object'){
+  const previousIntegrations=renderers.integrations;
+  renderers.integrations=async function(root){
+   // Preserve the existing connection wizard contract, then add catalog management.
+   if(typeof previousIntegrations==='function')await previousIntegrations(root);
+   const panel=el('section',undefined,'im-layout');
+   root.append(panel);
+   try{await renderIntegrations(panel);}
+   catch(err){panel.append(el('p','Integration management unavailable: '+err.message,'muted'));}
+  };
+  renderers.credentials=settingsPage('credentials');
+ }
+ if(typeof SETTINGS_SECTIONS!=='undefined'&&Array.isArray(SETTINGS_SECTIONS)){
+  const extra=[
+   {id:'credentials',title:'Credentials'},
+   {id:'infrastructure',title:'Infrastructure'},
+   {id:'environments',title:'Environments'},
+   {id:'access',title:'Access control'},
+   {id:'diagnostics',title:'Connection diagnostics'},
+   {id:'audit',title:'Audit history'}
+  ];
+  for(const item of extra){if(!SETTINGS_SECTIONS.some(row=>row.id===item.id))SETTINGS_SECTIONS.push(item);}
+ }
+ const previousShow=null;
+ if(typeof resolverSettingsPage==='function'){
+  const original=resolverSettingsPage;
+  resolverSettingsPage=async function(root){
+   await original(root);
+   const nav=root.querySelector('.settings-nav');
+   if(!nav)return;
+   const body=root.querySelector('.settings-body');
+   for(const item of [{id:'credentials',title:'Credentials'},{id:'infrastructure',title:'Infrastructure'},{id:'environments',title:'Environments'},{id:'access',title:'Access control'},{id:'diagnostics',title:'Connection diagnostics'},{id:'audit',title:'Audit history'}]){
+    if(nav.querySelector('[data-id="'+item.id+'"]'))continue;
+    const b=button(item.title,()=>{
+     for(const other of nav.querySelectorAll('button'))other.setAttribute('aria-current',String(other.dataset.id===item.id));
+     if(body){body.replaceChildren();const pane=el('div');body.append(pane);settingsPage(item.id)(pane);}
+    },'ds-btn');
+    b.dataset.id=item.id;nav.append(b);
+   }
+  };
+ }
 })();
 /* __UX_OVERHAUL_JS_END__ */
 const PRIMARY_NAV=SIDEBAR_NAV;

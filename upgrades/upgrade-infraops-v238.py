@@ -948,6 +948,21 @@ def _intelligent_infrastructure_modules() -> str:
         "application/use_cases/resolution_execution",
         "application/use_cases/jira_updates",
         "presentation/api/operations_workspace",
+        "domain/integrations/catalog",
+        "domain/integrations/health",
+        "domain/integrations/ssh_identity",
+        "domain/credentials/profiles",
+        "application/ports/integration_management",
+        "infrastructure/secrets/secret_providers",
+        "infrastructure/persistence/integration_management_store",
+        "application/use_cases/credential_manager",
+        "application/use_cases/connection_diagnostics",
+        "application/use_cases/integration_management",
+        "application/use_cases/credential_rotation",
+        "application/use_cases/integration_onboarding",
+        "application/use_cases/jira_integration_config",
+        "application/use_cases/credential_recommendations",
+        "presentation/api/integration_management",
     ):
         parts.append(_load(name))
     # event_store reads DR_EVENT_TYPES. Flattening disaster_recovery.py would

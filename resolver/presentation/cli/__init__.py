@@ -1,1 +1,1 @@
-"""Clean Architecture package."""
+"""CLI presentation package."""

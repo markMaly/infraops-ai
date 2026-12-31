@@ -160,12 +160,16 @@ class ProductionUiUxTests(unittest.TestCase):
             + "\n"
             + (ROOT / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="utf-8")
             + "\n"
-            + (ROOT / "ui" / "modules" / "operations-workspace.js").read_text(encoding="utf-8")
+            + (ROOT / "ui" / "modules" / "operations-workspace.js").read_text(encoding="utf-8").strip("\n")
+            + "\n"
+            + (ROOT / "ui" / "modules" / "integration-management.js").read_text(encoding="utf-8").strip("\n")
         )
         modules_css = (
             (ROOT / "ui" / "modules" / "ux-overhaul.css").read_text(encoding="utf-8").strip()
             + "\n"
-            + (ROOT / "ui" / "modules" / "operations-workspace.css").read_text(encoding="utf-8")
+            + (ROOT / "ui" / "modules" / "operations-workspace.css").read_text(encoding="utf-8").strip("\n")
+            + "\n"
+            + (ROOT / "ui" / "modules" / "integration-management.css").read_text(encoding="utf-8").strip("\n")
         )
         embedded_js = _between(ui, "/* __UX_OVERHAUL_JS__ */", "/* __UX_OVERHAUL_JS_END__ */")
         embedded_css = _between(ui, "/* __UX_OVERHAUL_CSS__ */", "/* __UX_OVERHAUL_CSS_END__ */")

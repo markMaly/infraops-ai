@@ -1,6 +1,6 @@
 # Operations workspace
 
-The operations workspace extends the existing incident lifecycle, dependency graph, adaptive recovery memory, Jira integration, and event contracts. It does not add a second event bus, resolver, decision engine, or incident store.
+The operations workspace extends the existing incident lifecycle, dependency graph, adaptive recovery memory, Jira integration, and event contracts. Integration and credential management are documented in `docs/architecture/integration-management.md`. The Domov overview keeps the Personal Intelligence Center health contract and adds the workspace summary below it. It does not add a second event bus, resolver, decision engine, or incident store.
 
 ## Runtime path
 
