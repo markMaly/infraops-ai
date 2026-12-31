@@ -14,9 +14,14 @@ CREDENTIAL_TYPES = (
     "webhook_secret",
     "service_account",
 )
-SECRET_PROVIDERS = ("environment", "docker_file", "encrypted_local", "vault")
+SECRET_PROVIDERS = ("nordpass", "environment", "docker_file", "encrypted_local", "vault")
 CREDENTIAL_ENTRY_MODES = ("EXTERNAL_ONLY", "LOCAL_SECURE", "MANAGED_UI")
 _CREDENTIAL_PROFILE_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+_NORDPASS_ITEM_ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+def nordpass_item_id_valid(item_id):
+    return isinstance(item_id, str) and bool(_NORDPASS_ITEM_ID.fullmatch(item_id))
 
 
 def credential_entry_mode(environ=None):
@@ -45,7 +50,7 @@ def credential_profile_validate(payload, *, owner):
     cred_type = payload.get("credential_type")
     if cred_type not in CREDENTIAL_TYPES:
         raise ValueError("invalid_credential_type")
-    provider = payload.get("secret_provider") or "encrypted_local"
+    provider = payload.get("secret_provider") or "nordpass"
     if provider not in SECRET_PROVIDERS:
         raise ValueError("invalid_secret_provider")
     name = payload.get("display_name") or ident
@@ -71,6 +76,8 @@ def credential_profile_validate(payload, *, owner):
         "expires_at": payload.get("expires_at"),
         "monitoring_only": payload.get("monitoring_only") is True,
         "privileged_recovery": payload.get("privileged_recovery") is True,
+        "nordpass_account": payload.get("nordpass_account"),
+        "nordpass_item_id": payload.get("nordpass_item_id") or payload.get("secret_ref"),
     }
 
 

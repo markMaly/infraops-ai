@@ -31,6 +31,16 @@ from resolver.application.use_cases.jira_integration_config import jira_connecti
 from resolver.application.use_cases.connection_diagnostics import ssh_enroll_host_key
 from resolver.application.use_cases.credential_manager import credential_manager_entry_policy
 from resolver.application.ports.integration_management import integration_port_store
+from resolver.application.use_cases.nordpass_credentials import (
+    nordpass_compatible_profiles,
+    nordpass_credentials_bind,
+    nordpass_credentials_enroll,
+    nordpass_credentials_failure_group,
+    nordpass_credentials_provision,
+    nordpass_credentials_refresh_metadata,
+    nordpass_credentials_status,
+    nordpass_credentials_validate,
+)
 
 INTEGRATION_GET_PATHS = frozenset({
     "/operations-workspace/integrations",
@@ -40,6 +50,9 @@ INTEGRATION_GET_PATHS = frozenset({
     "/operations-workspace/credentials/recommendations",
     "/operations-workspace/credentials/audit",
     "/operations-workspace/integrations/audit",
+    "/operations-workspace/credentials/nordpass",
+    "/operations-workspace/credentials/compatible",
+    "/operations-workspace/credentials/failures",
 })
 INTEGRATION_POST_PATHS = frozenset({
     "/operations-workspace/integrations",
@@ -55,6 +68,11 @@ INTEGRATION_POST_PATHS = frozenset({
     "/operations-workspace/ssh/enroll-host",
     "/operations-workspace/jira/discover",
     "/operations-workspace/jira/test",
+    "/operations-workspace/credentials/nordpass/validate",
+    "/operations-workspace/credentials/nordpass/refresh",
+    "/operations-workspace/credentials/nordpass/enroll",
+    "/operations-workspace/credentials/nordpass/provision",
+    "/operations-workspace/credentials/nordpass/bind",
 })
 
 
@@ -93,6 +111,15 @@ def integration_management_http_dispatch(handler, database, body=None):
         if handler.command == "GET" and path == "/operations-workspace/integrations":
             handler.respond(200, json.dumps(integration_management_list(database, actor=actor, role=role, query=query.get("q")), default=str))
             return True
+        if handler.command == "GET" and path == "/operations-workspace/credentials/nordpass":
+            handler.respond(200, json.dumps(nordpass_credentials_status(database), default=str))
+            return True
+        if handler.command == "GET" and path == "/operations-workspace/credentials/compatible":
+            handler.respond(200, json.dumps(nordpass_compatible_profiles(database, integration_type=query.get("integration_type") or "", environment=query.get("environment") or "default", site=query.get("site") or "default", actor=actor, role=role), default=str))
+            return True
+        if handler.command == "GET" and path == "/operations-workspace/credentials/failures":
+            handler.respond(200, json.dumps(nordpass_credentials_failure_group(database), default=str))
+            return True
         if handler.command == "GET" and path == "/operations-workspace/credentials":
             handler.respond(200, json.dumps(credential_manager_list(database, actor=actor, role=role), default=str))
             return True
@@ -124,6 +151,21 @@ def integration_management_http_dispatch(handler, database, body=None):
                 handler.respond(200, json.dumps(integration_onboarding_start(body.get("integration_type")), default=str))
             else:
                 handler.respond(200, json.dumps(integration_onboarding_advance(database, body, actor=actor, role=role, observed=None), default=str))
+            return True
+        if path == "/operations-workspace/credentials/nordpass/validate":
+            handler.respond(200, json.dumps(nordpass_credentials_validate(database, actor=actor), default=str))
+            return True
+        if path == "/operations-workspace/credentials/nordpass/refresh":
+            handler.respond(200, json.dumps(nordpass_credentials_refresh_metadata(database, actor=actor), default=str))
+            return True
+        if path == "/operations-workspace/credentials/nordpass/enroll":
+            handler.respond(200, json.dumps(nordpass_credentials_enroll(database, body, actor=actor, role=role), default=str))
+            return True
+        if path == "/operations-workspace/credentials/nordpass/provision":
+            handler.respond(200, json.dumps(nordpass_credentials_provision(database, body.get("id"), actor=actor, role=role, field=body.get("field") or "password"), default=str))
+            return True
+        if path == "/operations-workspace/credentials/nordpass/bind":
+            handler.respond(200, json.dumps(nordpass_credentials_bind(database, body, actor=actor, role=role), default=str))
             return True
         if path == "/operations-workspace/credentials":
             secret = None

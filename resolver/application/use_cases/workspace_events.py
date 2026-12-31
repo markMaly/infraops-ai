@@ -40,6 +40,14 @@ WORKSPACE_EVENT_TYPES = (
     "credential.revoked",
     "capabilities.changed",
     "integration.health_changed",
+    "credential.provider_unavailable",
+    "credential.provider_restored",
+    "credential.vault_locked",
+    "credential.binding_changed",
+    "credential.validation_failed",
+    "credential.validation_succeeded",
+    "credential.rotation_required",
+    "credential.rotation_completed",
 )
 
 

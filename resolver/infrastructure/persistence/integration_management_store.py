@@ -74,6 +74,10 @@ def integration_management_ensure_schema(database):
                 detail TEXT NOT NULL,
                 observed REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS nordpass_provider_state (
+                id INTEGER PRIMARY KEY CHECK (id=1),
+                last_sync REAL
+            );
             CREATE TABLE IF NOT EXISTS integration_auth_failures (
                 profile_id TEXT PRIMARY KEY,
                 failures INTEGER NOT NULL,
@@ -233,6 +237,18 @@ class IntegrationManagementStore:
             )
         return {"failures": failures, "locked_until": locked, "locked": bool(locked and locked > stamp)}
 
+    def nordpass_mark_sync(self, stamp):
+        with integration_management_sqlite(self.database) as db, db:
+            db.execute(
+                "INSERT INTO nordpass_provider_state(id,last_sync) VALUES (1,?) ON CONFLICT(id) DO UPDATE SET last_sync=excluded.last_sync",
+                (stamp,),
+            )
+
+    def nordpass_last_sync(self):
+        with integration_management_sqlite(self.database) as db:
+            row = db.execute("SELECT last_sync FROM nordpass_provider_state WHERE id=1").fetchone()
+        return None if not row else row["last_sync"]
+
     def auth_locked(self, profile_id, now=None):
         stamp = time.time() if now is None else now
         with integration_management_sqlite(self.database) as db:
@@ -241,9 +257,21 @@ class IntegrationManagementStore:
 
 
 from resolver.application.ports.integration_management import bind_integration_management
+from resolver.infrastructure.secrets.nordpass_provider import (
+    nordpass_folder_metadata,
+    nordpass_item_metadata,
+    nordpass_provider_status,
+    nordpass_read_field,
+    nordpass_runtime_mode,
+)
 from resolver.infrastructure.secrets.secret_providers import secret_provider_for
 
 bind_integration_management(
     open_store=IntegrationManagementStore,
     secret_provider_for=secret_provider_for,
+    nordpass_provider_status=nordpass_provider_status,
+    nordpass_item_metadata=nordpass_item_metadata,
+    nordpass_folder_metadata=nordpass_folder_metadata,
+    nordpass_read_field=nordpass_read_field,
+    nordpass_runtime_mode=nordpass_runtime_mode,
 )

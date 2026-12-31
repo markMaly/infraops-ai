@@ -20,3 +20,7 @@ def integration_port_store(database):
 
 def integration_port_secret_provider(name, store):
     return invoke_integration_management("secret_provider_for", name, store)
+
+
+def integration_port_nordpass(name, *args, **kwargs):
+    return invoke_integration_management(name, *args, **kwargs)

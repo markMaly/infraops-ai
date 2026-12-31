@@ -158,4 +158,7 @@ def secret_provider_for(name, store):
         return EncryptedLocalSecretProvider(store)
     if name == "vault":
         return VaultSecretProvider()
+    if name == "nordpass":
+        from resolver.infrastructure.secrets.nordpass_provider import NordPassSecretProvider
+        return NordPassSecretProvider(store)
     raise SecretProviderError("unknown_secret_provider")

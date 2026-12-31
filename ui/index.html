@@ -4163,10 +4163,25 @@ async function refreshHealthChip(){
   root.append(card);
  }
  async function renderCredentials(root){
-  head(root,'Credentials','Credential profiles reference secret providers. Secret material is write-only and never returned.');
-  const data=await loadJson('/operations-workspace/credentials');
+  head(root,'Credentials','Settings → Credentials → NordPass. References and metadata only. Secrets are never displayed.');
   root.append(secretNote());
-  root.append(el('p','Entry mode: '+(data.entry_mode||'LOCAL_SECURE')+' · browser secret entry: '+(data.browser_secret_entry?'enabled':'disabled')));
+  try{
+   const nordpass=await loadJson('/operations-workspace/credentials/nordpass');
+   const box=el('section',undefined,'im-card');
+   box.append(el('h3','NordPass'));
+   box.append(el('p','Provider: '+(nordpass.provider||'nordpass')+' · mode: '+(nordpass.runtime_mode||'NORDPASS_PROVISIONED')));
+   box.append(el('p','CLI: '+(nordpass.cli_available?'available':'unavailable')+' · authentication: '+(nordpass.authenticated?'signed in':'not signed in')+' · vault: '+(nordpass.vault_locked===true?'locked':nordpass.vault_locked===false?'unlocked':'unknown')));
+   box.append(el('p','Enrolled credentials: '+String(nordpass.enrolled_credentials||0)+' · active bindings: '+String(nordpass.active_bindings||0)));
+   box.append(el('p','Last synchronization: '+(nordpass.last_sync||'never')+' · unattended direct mode: unsupported'));
+   box.append(el('p','Affected integrations: '+((nordpass.affected_integrations||[]).join(', ')||'none'),'muted'));
+   box.append(button('Validate provider',()=>request('/operations-workspace/credentials/nordpass/validate',{}).then(()=>navigate('settings')).catch(err=>toast(err.message))));
+   box.append(button('Refresh metadata',()=>request('/operations-workspace/credentials/nordpass/refresh',{}).then(()=>navigate('settings')).catch(err=>toast(err.message))));
+   root.append(box);
+  }catch(err){
+   root.append(el('p','NordPass status unavailable: '+err.message,'muted'));
+  }
+  const data=await loadJson('/operations-workspace/credentials');
+  root.append(el('p','Entry mode: '+(data.entry_mode||'LOCAL_SECURE')+' · browser secret entry: disabled for NordPass references'));
   for(const profile of data.profiles||[]){
    const card=el('section',undefined,'im-card');
    card.append(el('strong',profile.display_name||profile.id),el('p',(profile.credential_type||'')+' · '+(profile.secret_provider||'')+' · v'+(profile.version||1)));
@@ -4234,7 +4249,6 @@ async function refreshHealthChip(){
   ];
   for(const item of extra){if(!SETTINGS_SECTIONS.some(row=>row.id===item.id))SETTINGS_SECTIONS.push(item);}
  }
- const previousShow=null;
  if(typeof resolverSettingsPage==='function'){
   const original=resolverSettingsPage;
   resolverSettingsPage=async function(root){
@@ -4243,7 +4257,15 @@ async function refreshHealthChip(){
    if(!nav)return;
    const body=root.querySelector('.settings-body');
    for(const item of [{id:'credentials',title:'Credentials'},{id:'infrastructure',title:'Infrastructure'},{id:'environments',title:'Environments'},{id:'access',title:'Access control'},{id:'diagnostics',title:'Connection diagnostics'},{id:'audit',title:'Audit history'}]){
-    if(nav.querySelector('[data-id="'+item.id+'"]'))continue;
+    const existing=nav.querySelector('[data-id="'+item.id+'"]');
+    if(existing){
+     existing.addEventListener('click',()=>{
+      if(!body)return;
+      body.replaceChildren();
+      const pane=el('div');body.append(pane);settingsPage(item.id)(pane);
+     });
+     continue;
+    }
     const b=button(item.title,()=>{
      for(const other of nav.querySelectorAll('button'))other.setAttribute('aria-current',String(other.dataset.id===item.id));
      if(body){body.replaceChildren();const pane=el('div');body.append(pane);settingsPage(item.id)(pane);}
@@ -4251,6 +4273,7 @@ async function refreshHealthChip(){
     b.dataset.id=item.id;nav.append(b);
    }
   };
+  if(typeof renderers==='object')renderers.settings=resolverSettingsPage;
  }
 })();
 /* __UX_OVERHAUL_JS_END__ */

@@ -52,7 +52,16 @@ def credential_manager_add(database, payload, *, actor, role, secret=None, sourc
     if store.get_profile(meta["id"]):
         raise ValueError("credential_exists")
     secret_ref = payload.get("secret_ref") or ("cred-" + meta["id"] + "-v1")
-    if secret is not None:
+    if meta["secret_provider"] == "nordpass":
+        if secret is not None:
+            raise ValueError("nordpass_secret_entry_forbidden")
+        secret_ref = payload.get("secret_ref") or payload.get("nordpass_item_id")
+        from resolver.domain.credentials.profiles import nordpass_item_id_valid
+        if not nordpass_item_id_valid(secret_ref):
+            raise ValueError("invalid_nordpass_item_id")
+        if not meta.get("nordpass_account"):
+            raise ValueError("nordpass_account_required")
+    elif secret is not None:
         provider = integration_port_secret_provider(meta["secret_provider"], store)
         provider.put(secret_ref, secret if isinstance(secret, bytes) else str(secret).encode("utf-8"))
     elif meta["secret_provider"] in ("environment", "docker_file", "vault"):
@@ -86,8 +95,8 @@ def credential_manager_resolve_secret(database, profile_id):
     profile = store.get_profile(profile_id)
     if not profile or profile.get("state") in ("disabled", "revoked"):
         raise KeyError("credential_unavailable")
-    provider = integration_port_secret_provider(profile["secret_provider"], store)
-    return provider.get(profile["secret_ref"])
+    from resolver.application.use_cases.credential_resolver import credential_resolver_secret
+    return credential_resolver_secret(database, profile_id)
 
 
 def credential_manager_disable(database, profile_id, *, actor, role):

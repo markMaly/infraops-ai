@@ -4,7 +4,7 @@ Integration configuration and secret material are separate. Integrations referen
 
 ## Secret providers
 
-Supported providers are environment variables, mounted secret files, encrypted local storage, and HashiCorp Vault. Encrypted local storage uses Fernet and requires `INFRAOPS_CREDENTIAL_KEY` or `INFRAOPS_CREDENTIAL_KEY_FILE`. A missing key fails closed and does not fall back to plaintext. Vault is optional. There is no NordPass adapter; NordPass or another external manager can supply secrets only through those existing providers.
+Supported providers are environment variables, mounted secret files, encrypted local storage, and HashiCorp Vault. Encrypted local storage uses Fernet and requires `INFRAOPS_CREDENTIAL_KEY` or `INFRAOPS_CREDENTIAL_KEY_FILE`. A missing key fails closed and does not fall back to plaintext. Vault is optional. NordPass is the preferred credential authority. Unattended runtime uses provisioned mounted secrets because official NordPass CLI operation is attended. See `docs/architecture/nordpass-credentials.md`.
 
 ## Entry modes
 
