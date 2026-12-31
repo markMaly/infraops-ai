@@ -1,0 +1,136 @@
+"""Detect recurring incidents and expose a problem-management view."""
+import hashlib
+import json
+import os
+import time
+
+from resolver.application.use_cases.workspace_events import workspace_publish_event
+from resolver.application.ports.workspace_store import workspace_port_ensure_schema as workspace_ensure_schema, workspace_port_sqlite as workspace_sqlite
+
+
+def recurring_problem_config(environ=None):
+    env = os.environ if environ is None else environ
+    def _int(name, default, lo, hi):
+        raw = env.get(name)
+        try:
+            value = int(raw) if raw not in (None, "") else default
+        except (TypeError, ValueError):
+            value = default
+        return value if lo <= value <= hi else default
+    return {
+        "window_seconds": _int("INFRAOPS_RECURRENCE_WINDOW_SECONDS", 14 * 86400, 3600, 90 * 86400),
+        "threshold": _int("INFRAOPS_RECURRENCE_THRESHOLD", 3, 2, 50),
+        "auto_create_jira": env.get("INFRAOPS_JIRA_PROBLEM_AUTO_CREATE") == "1",
+    }
+
+
+def recurring_problem_detect(database, *, now=None, service=None):
+    workspace_ensure_schema(database)
+    stamp = time.time() if now is None else now
+    cfg = recurring_problem_config()
+    window_start = stamp - cfg["window_seconds"]
+    groups = {}
+    with workspace_sqlite(database) as db:
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "resolver_episodes" in tables:
+            try:
+                for row in db.execute("SELECT fingerprint, incident, started FROM resolver_episodes"):
+                    fingerprint = row["fingerprint"] if not isinstance(row, tuple) else row[0]
+                    started = row["started"] if not isinstance(row, tuple) else row[2]
+                    if started is not None and float(started) < window_start:
+                        continue
+                    groups.setdefault(fingerprint or "unknown", []).append({"source": "local", "incident": row["incident"] if not isinstance(row, tuple) else row[1]})
+            except Exception:
+                pass
+        if "incidents" in tables:
+            for row in db.execute("SELECT id, event, created, state FROM incidents"):
+                created = row["created"] if not isinstance(row, tuple) else row[2]
+                if created is not None and float(created) < window_start:
+                    continue
+                event = {}
+                raw = row["event"] if not isinstance(row, tuple) else row[1]
+                try:
+                    event = json.loads(raw) if isinstance(raw, str) else {}
+                except Exception:
+                    event = {}
+                labels = event.get("labels") if isinstance(event.get("labels"), dict) else {}
+                key = labels.get("service") or labels.get("alertname") or (row["id"] if not isinstance(row, tuple) else row[0])
+                if service and key != service:
+                    continue
+                groups.setdefault(str(key), []).append({"source": "local", "incident": row["id"] if not isinstance(row, tuple) else row[0]})
+        if "jira_history_issues" in tables:
+            for row in db.execute("SELECT issue_key, service, summary, created FROM jira_history_issues WHERE accessible=1"):
+                created = row["created"]
+                if created is not None and float(created) < window_start:
+                    continue
+                key = row["service"] or row["summary"] or row["issue_key"]
+                if service and key != service:
+                    continue
+                groups.setdefault(str(key), []).append({"source": "jira", "issue_key": row["issue_key"]})
+        experience_failures = 0
+        if "recovery_experience" in tables:
+            experience_failures = db.execute(
+                "SELECT COUNT(*) FROM recovery_experience WHERE recurrence=1 OR verification_result IN ('VERIFIED_FAILURE','RELAPSED')"
+            ).fetchone()[0]
+    findings = []
+    for key, items in groups.items():
+        if len(items) < cfg["threshold"]:
+            continue
+        ident = hashlib.sha256(f"{key}:{cfg['window_seconds']}".encode()).hexdigest()
+        recommendation = (
+            str(key) + " occurred " + str(len(items)) + " times in the configured window. "
+            "Temporary recovery is not a permanent fix. Investigate the shared upstream dependency."
+        )
+        finding = {
+            "id": ident,
+            "fingerprint": key,
+            "service": key,
+            "occurrences": len(items),
+            "window_seconds": cfg["window_seconds"],
+            "sources": items[:20],
+            "repeated_temporary_fixes": experience_failures > 0,
+            "recommendation": recommendation,
+            "jira_problem_created": False,
+            "auto_create_jira": cfg["auto_create_jira"],
+        }
+        findings.append(finding)
+        with workspace_sqlite(database) as db, db:
+            db.execute(
+                "INSERT INTO recurring_problems(id,fingerprint,service,window_seconds,occurrences,recommendation,jira_problem_key,created,updated) "
+                "VALUES (?,?,?,?,?,?,NULL,?,?) ON CONFLICT(id) DO UPDATE SET occurrences=excluded.occurrences,recommendation=excluded.recommendation,updated=excluded.updated",
+                (ident, key, key, cfg["window_seconds"], len(items), recommendation, stamp, stamp),
+            )
+        workspace_publish_event(database, "problem.recurring_detected", ident, {"service": key, "occurrences": len(items)}, now=stamp)
+    return {
+        "problems": findings,
+        "threshold": cfg["threshold"],
+        "window_seconds": cfg["window_seconds"],
+        "jira_created_because_threshold": False,
+        "authority": "none",
+    }
+
+
+def recurring_problem_view(database):
+    workspace_ensure_schema(database)
+    detected = recurring_problem_detect(database)
+    with workspace_sqlite(database) as db:
+        rows = db.execute(
+            "SELECT id, fingerprint, service, occurrences, recommendation, jira_problem_key, updated FROM recurring_problems ORDER BY occurrences DESC LIMIT 50"
+        ).fetchall()
+    return {
+        "problems": [dict(row) for row in rows] or detected["problems"],
+        "duplicate_problem_creation_prevented": True,
+        "authority": "none",
+    }
+
+
+def recurring_problem_bind_jira(database, problem_id, issue_key):
+    workspace_ensure_schema(database)
+    with workspace_sqlite(database) as db, db:
+        row = db.execute("SELECT jira_problem_key FROM recurring_problems WHERE id=?", (problem_id,)).fetchone()
+        if not row:
+            raise ValueError("unknown_problem")
+        if row["jira_problem_key"]:
+            return {"bound": False, "duplicate": True, "issue_key": row["jira_problem_key"]}
+        db.execute("UPDATE recurring_problems SET jira_problem_key=?, updated=? WHERE id=?", (issue_key, time.time(), problem_id))
+    return {"bound": True, "duplicate": False, "issue_key": issue_key, "write_requires_separate_authorization": True}

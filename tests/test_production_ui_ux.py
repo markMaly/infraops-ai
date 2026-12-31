@@ -159,8 +159,14 @@ class ProductionUiUxTests(unittest.TestCase):
             (ROOT / "ui" / "modules" / "infrastructure-map.js").read_text(encoding="utf-8").strip()
             + "\n"
             + (ROOT / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="utf-8")
+            + "\n"
+            + (ROOT / "ui" / "modules" / "operations-workspace.js").read_text(encoding="utf-8")
         )
-        modules_css = (ROOT / "ui" / "modules" / "ux-overhaul.css").read_text(encoding="utf-8")
+        modules_css = (
+            (ROOT / "ui" / "modules" / "ux-overhaul.css").read_text(encoding="utf-8").strip()
+            + "\n"
+            + (ROOT / "ui" / "modules" / "operations-workspace.css").read_text(encoding="utf-8")
+        )
         embedded_js = _between(ui, "/* __UX_OVERHAUL_JS__ */", "/* __UX_OVERHAUL_JS_END__ */")
         embedded_css = _between(ui, "/* __UX_OVERHAUL_CSS__ */", "/* __UX_OVERHAUL_CSS_END__ */")
         self.assertEqual(embedded_js.strip(), modules_js.strip())

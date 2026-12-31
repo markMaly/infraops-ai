@@ -1,5 +1,13 @@
 # Testing adaptive recovery and dependency intelligence
 
+Operations workspace:
+
+```bash
+PYTHONPATH=tests:. python3 -m unittest \
+  tests.test_operations_workspace \
+  tests.test_operations_workspace_generated_runtime
+```
+
 Focused suites:
 
 ```bash

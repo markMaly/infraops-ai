@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import ssl
+import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
@@ -26,6 +27,47 @@ class JiraHistory:
     @staticmethod
     def fingerprint_label(fingerprint):
         return "infraops-" + hashlib.sha256(fingerprint.encode()).hexdigest()[:32]
+
+    def search_updated(self, project, updated_after=None, next_page_token=None, max_results=50):
+        """Read-only incremental project search. Never writes and never executes issue text."""
+        if project != self.project:
+            raise ValueError("Jira project mismatch")
+        if type(max_results) is not int or not 1 <= max_results <= 50:
+            raise ValueError("Invalid Jira page size")
+        jql = f'project = "{self.project}"'
+        if isinstance(updated_after, str) and updated_after:
+            if not re.fullmatch(r"[0-9T:\.\+\-Z]{10,40}", updated_after):
+                raise ValueError("Invalid Jira checkpoint")
+            jql += f' AND updated >= "{updated_after}"'
+        jql += " ORDER BY updated ASC"
+        body = {
+            "jql": jql,
+            "fields": ["summary", "status", "resolution", "issuetype", "priority", "components", "labels", "created", "resolutiondate", "updated", "issuelinks", "parent"],
+            "maxResults": max_results,
+        }
+        if isinstance(next_page_token, str) and next_page_token:
+            body["nextPageToken"] = next_page_token
+        request = urllib.request.Request(
+            self.origin + "/rest/api/3/search/jql",
+            data=json.dumps(body).encode(),
+            headers={"Authorization": self.authorization, "Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        try:
+            with self.opener.open(request, timeout=10) as response:
+                raw = response.read(1048577)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                raise PermissionError("jira_permissions_revoked") from exc
+            if exc.code == 429:
+                raise RuntimeError("429") from exc
+            raise
+        if len(raw) > 1048576:
+            raise ValueError("Jira response too large")
+        data = json.loads(raw)
+        if not isinstance(data, dict) or not isinstance(data.get("issues"), list) or len(data["issues"]) > max_results:
+            raise ValueError("Invalid Jira search response")
+        return data
 
     def search(self, fingerprint):
         label = self.fingerprint_label(fingerprint)
