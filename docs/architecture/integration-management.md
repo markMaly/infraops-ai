@@ -10,6 +10,8 @@ Supported providers are environment variables, mounted secret files, encrypted l
 
 `LOCAL_SECURE` is the default. Browser secret entry stays disabled unless `INFRAOPS_CREDENTIAL_ENTRY_MODE=MANAGED_UI` and browser entry is not explicitly disabled. CLI commands read secrets from a protected file or hidden input, never from process arguments. `infraops credentials rotate` stages a new secret and does not activate it from client-supplied success flags.
 
+The rotation HTTP endpoint rejects unrecognized fields and fails closed for validation and activation until trusted diagnostics can validate the exact staged version and bind it to authorized targets and configuration. Staging is not activation. The underlying rotation use case is not yet a trusted production activation interface and must not be exposed through another entrypoint.
+
 ## Diagnostics
 
 Connection health uses the shared state model. Authentication failure does not mark monitored infrastructure unavailable and does not recommend an infrastructure restart. SSH host-key changes stay blocked until independently reviewed. Jira connection tests never create an issue.

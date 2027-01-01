@@ -174,6 +174,13 @@ class OperationsWorkspaceGeneratedRuntimeTests(unittest.TestCase):
         self.assertFalse(credential_payload.get("secrets_returned", True))
         self.assertEqual(credential_payload.get("entry_mode"), "LOCAL_SECURE")
         self.assertNotIn("password", json.dumps(credential_payload).lower())
+        for action in ("validate", "activate"):
+            rotation = Handler("/operations-workspace/credentials/rotate", command="POST", authorized=True)
+            ns["operations_workspace_http_dispatch"](rotation, db, {"action": action, "id": "missing", "version": 2, "observed": {"connected": True}})
+            self.assertEqual(rotation.status, 400)
+            ns["operations_workspace_http_dispatch"](rotation, db, {"action": action, "id": "missing", "version": 2})
+            self.assertEqual(rotation.status, 503)
+            self.assertEqual(json.loads(rotation.body)["error"], "trusted_rotation_validation_unavailable")
 
 
 if __name__ == "__main__":

@@ -214,6 +214,28 @@ class IntegrationManagementTests(unittest.TestCase):
         again = credential_manager_list(self.db, actor="alice", role="admin")
         self.assertTrue(any(row["id"] == "persist" for row in again["profiles"]))
 
+    def test_rotation_http_rejects_client_evidence_and_unavailable_validation(self):
+        from resolver.presentation.api.integration_management import integration_management_http_dispatch
+        class Handler:
+            path = "/operations-workspace/credentials/rotate"
+            command = "POST"
+            def application_admin_authorized(self):
+                return True
+            def respond(self, status, body):
+                self.status, self.body = status, json.loads(body)
+        self._add("rot-http")
+        staged = credential_rotation_stage(self.db, "rot-http", "staged-invalid", actor="alice", role="admin")
+        for action in ("validate", "activate"):
+            handler = Handler()
+            integration_management_http_dispatch(handler, self.db, {"action": action, "id": "rot-http", "version": staged["version"], "observed": {"connected": True, "auth_ok": True}})
+            self.assertEqual(handler.status, 400)
+            self.assertEqual(handler.body["error"], "unexpected_rotation_field")
+            integration_management_http_dispatch(handler, self.db, {"action": action, "id": "rot-http", "version": staged["version"]})
+            self.assertEqual(handler.status, 503)
+            self.assertEqual(handler.body["error"], "trusted_rotation_validation_unavailable")
+            self.assertNotIn("staged-invalid", json.dumps(handler.body))
+        self.assertEqual(IntegrationManagementStore(self.db).get_profile("rot-http")["version"], 1)
+
     def test_onboarding_does_not_grant_recovery(self):
         started = integration_onboarding_start("jira")
         self.assertFalse(started["recovery_granted"])

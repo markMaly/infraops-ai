@@ -12,11 +12,9 @@ from resolver.application.use_cases.credential_manager import (
 )
 from resolver.application.use_cases.credential_recommendations import credential_recommendations
 from resolver.application.use_cases.credential_rotation import (
-    credential_rotation_activate,
     credential_rotation_impact,
     credential_rotation_rollback,
     credential_rotation_stage,
-    credential_rotation_validate,
 )
 from resolver.application.use_cases.integration_management import (
     integration_management_catalog,
@@ -180,6 +178,12 @@ def integration_management_http_dispatch(handler, database, body=None):
             return True
         if path == "/operations-workspace/credentials/rotate":
             action = body.get("action") or "impact"
+            allowed_fields = {"action", "id", "version", "secret"} if action == "stage" else {"action", "id", "version"}
+            if set(body) - allowed_fields:
+                raise ValueError("unexpected_rotation_field")
+            if action in ("validate", "activate"):
+                handler.respond(503, json.dumps({"error": "trusted_rotation_validation_unavailable", "secrets_returned": False}))
+                return True
             if action == "impact":
                 result = credential_rotation_impact(database, body.get("id"))
             elif action == "stage":
@@ -187,10 +191,6 @@ def integration_management_http_dispatch(handler, database, body=None):
                     handler.respond(403, json.dumps({"error": "browser_secret_entry_disabled"}))
                     return True
                 result = credential_rotation_stage(database, body.get("id"), body.get("secret") or "", actor=actor, role=role)
-            elif action == "validate":
-                result = credential_rotation_validate(database, body.get("id"), body.get("version"), observed=body.get("observed"))
-            elif action == "activate":
-                result = credential_rotation_activate(database, body.get("id"), body.get("version"), actor=actor, role=role, observed=body.get("observed"))
             elif action == "rollback":
                 result = credential_rotation_rollback(database, body.get("id"), actor=actor, role=role)
             else:
