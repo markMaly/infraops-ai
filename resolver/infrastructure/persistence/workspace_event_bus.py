@@ -22,7 +22,7 @@ def attach_workspace_event_bus(database, bus=None):
                 return None
         bus = factory(
             database,
-            auto_recover_on_start=True,
+            auto_recover_on_start=False,
             policy_context=policy.fail_closed_default(),
             worker_id="operations-workspace",
         )
