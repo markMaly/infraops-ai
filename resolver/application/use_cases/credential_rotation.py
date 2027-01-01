@@ -1,5 +1,7 @@
 """Staged credential rotation with impact preview and rollback."""
+import sqlite3
 import time
+from contextlib import closing
 
 from resolver.application.ports.integration_management import integration_port_secret_provider, integration_port_store
 from resolver.application.use_cases.connection_diagnostics import connection_diagnostics_run
@@ -53,7 +55,7 @@ def credential_rotation_stage(database, profile_id, new_secret, *, actor, role, 
         "updated": stamp,
         "last_rotated": profile.get("last_rotated"),
     })
-    with __import__("sqlite3").connect(database) as db:
+    with closing(sqlite3.connect(database)) as db, db:
         db.execute(
             "INSERT OR REPLACE INTO credential_secret_versions(profile_id,version,secret_ref,state,created) VALUES (?,?,?,?,?)",
             (profile_id, version, secret_ref, "staged", stamp),
@@ -82,8 +84,7 @@ def credential_rotation_activate(database, profile_id, version, *, actor, role, 
     store = credential_rotation_store(database)
     profile = store.get_profile(profile_id)
     stamp = time.time() if now is None else now
-    import sqlite3
-    with sqlite3.connect(database) as db:
+    with closing(sqlite3.connect(database)) as db:
         row = db.execute(
             "SELECT secret_ref,state FROM credential_secret_versions WHERE profile_id=? AND version=?",
             (profile_id, version),
@@ -111,8 +112,7 @@ def credential_rotation_rollback(database, profile_id, *, actor, role):
     previous = int(profile["version"]) - 1
     if previous < 1:
         raise ValueError("no_previous_version")
-    import sqlite3
-    with sqlite3.connect(database) as db:
+    with closing(sqlite3.connect(database)) as db:
         row = db.execute(
             "SELECT secret_ref,state FROM credential_secret_versions WHERE profile_id=? AND version=?",
             (profile_id, previous),

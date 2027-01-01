@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from resolver.application.use_cases.action_catalog import action_catalog_authorize, action_catalog_build
@@ -78,7 +79,7 @@ class OperationsWorkspaceTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = str(Path(self.tmp.name) / "workspace.db")
         workspace_ensure_schema(self.db)
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("CREATE TABLE incidents(id TEXT, event TEXT, state TEXT, created REAL, updated REAL, session TEXT, report TEXT, proposal TEXT)")
             db.execute(
                 "INSERT INTO incidents VALUES (?,?,?,?,?,?,?,?)",
@@ -91,6 +92,51 @@ class OperationsWorkspaceTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_workspace_and_credential_connections_close_on_commit_and_rollback(self):
+        from resolver.infrastructure.persistence.workspace_store import workspace_sqlite
+        from resolver.infrastructure.persistence.integration_management_store import integration_management_sqlite
+        for factory in (workspace_sqlite, integration_management_sqlite):
+            with self.subTest(factory=factory.__name__):
+                with factory(self.db) as db, db:
+                    db.execute("CREATE TABLE IF NOT EXISTS connection_cleanup_test(value TEXT)")
+                    db.execute("INSERT INTO connection_cleanup_test VALUES ('committed')")
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    db.execute("SELECT 1")
+                with self.assertRaisesRegex(RuntimeError, "rollback"):
+                    with factory(self.db) as failed, failed:
+                        failed.execute("INSERT INTO connection_cleanup_test VALUES ('rolled back')")
+                        raise RuntimeError("rollback")
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    failed.execute("SELECT 1")
+                with factory(self.db) as reopened:
+                    values = [row[0] for row in reopened.execute("SELECT value FROM connection_cleanup_test")]
+                    self.assertNotIn("rolled back", values)
+                    reopened.execute("INSERT INTO connection_cleanup_test VALUES ('single context')")
+                with factory(self.db) as check:
+                    self.assertGreater(check.execute("SELECT COUNT(*) FROM connection_cleanup_test WHERE value='single context'").fetchone()[0], 0)
+
+    def test_connection_ownership_with_concurrent_workers(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from resolver.infrastructure.persistence.workspace_store import workspace_sqlite
+        from resolver.infrastructure.persistence.integration_management_store import integration_management_sqlite
+        with workspace_sqlite(self.db) as db, db:
+            db.execute("CREATE TABLE concurrent_cleanup_test(value INTEGER)")
+
+        def write(item):
+            factory, value = item
+            with factory(self.db) as db, db:
+                db.execute("INSERT INTO concurrent_cleanup_test VALUES (?)", (value,))
+            return db
+
+        factories = (workspace_sqlite, integration_management_sqlite)
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            connections = list(workers.map(write, [(factories[i % 2], i) for i in range(12)]))
+        for db in connections:
+            with self.assertRaises(sqlite3.ProgrammingError):
+                db.execute("SELECT 1")
+        with workspace_sqlite(self.db) as db:
+            self.assertEqual(db.execute("SELECT COUNT(DISTINCT value) FROM concurrent_cleanup_test").fetchone()[0], 12)
 
     def test_preferences_are_user_and_environment_scoped(self):
         user_preferences_put(self.db, "alice", {"theme": "light", "mode": "ADVANCED", "lang": "sk"}, "lab")
@@ -166,13 +212,13 @@ class OperationsWorkspaceTests(unittest.TestCase):
         self.assertEqual([x[0] for x in client.calls], [None] * 5)
         self.assertEqual(last["checkpoint"]["updated_after"], "2026-12-30T12:30:00.000+0200")
         self.assertIsNone(last["checkpoint"]["next_page_token"])
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM jira_history_issues").fetchone()[0], 250)
 
     def test_legacy_jira_checkpoint_restarts_incomplete_session(self):
         from resolver.application.use_cases.jira_history import jira_history_checkpoint
         dbpath = str(Path(self.tmp.name) / "legacy.db")
-        with sqlite3.connect(dbpath) as db:
+        with closing(sqlite3.connect(dbpath)) as db, db:
             db.execute("CREATE TABLE jira_history_checkpoint(project TEXT PRIMARY KEY, updated_after TEXT, next_page_token TEXT, last_success REAL, last_error TEXT, last_status TEXT, pages INTEGER NOT NULL DEFAULT 0)")
             db.execute("INSERT INTO jira_history_checkpoint VALUES ('OPS','2026-01-01T10:00:00+0000','token',1,NULL,'ok',2)")
         checkpoint = jira_history_checkpoint(dbpath, "OPS")
@@ -202,7 +248,7 @@ class OperationsWorkspaceTests(unittest.TestCase):
         for number in range(1, 4):
             jira_history_mark_inaccessible(self.db, "OPS-%d" % (number + 1))
         self.assertFalse(any(row["service"] == "plex" for row in recurring_problem_view(self.db)["problems"]))
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM recurring_problems WHERE service='plex'").fetchone()[0], 1)
         for issue in issues:
             jira_history_upsert(self.db, "OPS", issue)
@@ -221,7 +267,7 @@ class OperationsWorkspaceTests(unittest.TestCase):
             self.assertNotEqual(result["outcome_state"], "VERIFIED_SUCCESS")
         stale = _issue("OPS-50", "old", ["sig-old"], status="Open", updated="2026-12-01T10:00:00.000+0000")
         jira_history_upsert(self.db, "OPS", jira_history_normalize_issue(stale))
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db:
             row = db.execute("SELECT status,outcome_state,error_signature FROM jira_history_issues WHERE issue_key=?", ("OPS-50",)).fetchone()
         self.assertEqual(row, ("Done", "ticket_closed", "4"))
 
@@ -334,7 +380,7 @@ class OperationsWorkspaceTests(unittest.TestCase):
 
     def test_recurrence_does_not_auto_create_jira(self):
         now = time.time()
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             for i in range(3):
                 db.execute(
                     "INSERT INTO incidents VALUES (?,?,?,?,?,?,?,?)",
@@ -346,7 +392,7 @@ class OperationsWorkspaceTests(unittest.TestCase):
 
     def test_unrelated_failed_recovery_is_not_attributed_to_problem(self):
         now = time.time()
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             for i in range(3):
                 db.execute("INSERT INTO incidents VALUES (?,?,?,?,?,?,?,?)", (f"plex-recur-{i}", json.dumps({"labels": {"service": "plex"}}), "firing", now, now, "s", None, None))
         recovery_evidence_record(self.db, {"id": "router-failure", "fingerprint": "mikrotik", "verification_result": "VERIFIED_FAILURE"})

@@ -2,18 +2,19 @@
 import json
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 
 
+@contextmanager
 def workspace_sqlite(database):
-    db = sqlite3.connect(database, timeout=30)
-    db.execute("PRAGMA busy_timeout=30000")
-    db.row_factory = sqlite3.Row
-    return db
+    with closing(sqlite3.connect(database, timeout=30)) as db, db:
+        db.execute("PRAGMA busy_timeout=30000")
+        db.row_factory = sqlite3.Row
+        yield db
 
 
 def workspace_ensure_schema(database):
-    with closing(workspace_sqlite(database)) as db, db:
+    with workspace_sqlite(database) as db, db:
         db.executescript(
             """
             CREATE TABLE IF NOT EXISTS workspace_preferences (
@@ -160,7 +161,7 @@ def workspace_append_event(database, event, now=None):
     stamp = time.time() if now is None else now
     event_id = event["event_id"]
     key = event["idempotency_key"]
-    with closing(workspace_sqlite(database)) as db, db:
+    with workspace_sqlite(database) as db, db:
         db.execute("BEGIN IMMEDIATE")
         existing = db.execute(
             "SELECT event_id, sequence FROM workspace_events WHERE idempotency_key=? OR event_id=?",
@@ -189,7 +190,7 @@ def workspace_append_event(database, event, now=None):
 
 def workspace_mark_event_processed(database, event_id, *, ok, error=None, now=None):
     stamp = time.time() if now is None else now
-    with closing(workspace_sqlite(database)) as db, db:
+    with workspace_sqlite(database) as db, db:
         db.execute("BEGIN IMMEDIATE")
         if ok:
             db.execute("UPDATE workspace_events SET processed=1 WHERE event_id=?", (event_id,))
@@ -208,7 +209,7 @@ def workspace_replay_events(database, after_sequence=0, limit=100):
     workspace_ensure_schema(database)
     limit = 100 if type(limit) is not int else max(1, min(limit, 200))
     after = 0 if type(after_sequence) is not int else max(0, after_sequence)
-    with closing(workspace_sqlite(database)) as db:
+    with workspace_sqlite(database) as db:
         rows = db.execute(
             "SELECT event_id,type,source,subject,correlation_id,causation_id,sequence,observed_at,payload,processed "
             "FROM workspace_events WHERE sequence>? ORDER BY sequence ASC LIMIT ?",

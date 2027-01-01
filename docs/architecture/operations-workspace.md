@@ -8,6 +8,8 @@ Package modules live under `resolver/domain/workspace`, `resolver/application/us
 
 Preferences are stored per authenticated user and environment. Browser `localStorage` is migrated once onto that server row. A client-supplied user id is ignored.
 
+Workspace and integration-management SQLite helpers own their connections as context managers: they commit or roll back on exit and close the connection, including on exceptions. Callers must not use a connection after leaving its context.
+
 ## Events
 
 Workspace changes append durable projection rows with correlation, causation, and idempotency keys, then reuse `infrastructure_event`. Duplicate keys are ignored. Consumers process in sequence order. The UI uses authenticated Server-Sent Events with a replay cursor and a snapshot event. Dashboard polling is not required for workspace updates.

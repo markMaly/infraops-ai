@@ -2,18 +2,19 @@
 import json
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 
 
+@contextmanager
 def integration_management_sqlite(database):
-    db = sqlite3.connect(database, timeout=30)
-    db.execute("PRAGMA busy_timeout=30000")
-    db.row_factory = sqlite3.Row
-    return db
+    with closing(sqlite3.connect(database, timeout=30)) as db, db:
+        db.execute("PRAGMA busy_timeout=30000")
+        db.row_factory = sqlite3.Row
+        yield db
 
 
 def integration_management_ensure_schema(database):
-    with closing(integration_management_sqlite(database)) as db, db:
+    with integration_management_sqlite(database) as db, db:
         db.executescript(
             """
             CREATE TABLE IF NOT EXISTS credential_profiles (

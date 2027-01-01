@@ -1,5 +1,6 @@
 """Workspace-aware JARVIS chat. Never executes commands from chat text."""
 import sqlite3
+from contextlib import closing
 
 from resolver.application.use_cases.impact_analysis import impact_analysis_simulate
 from resolver.application.use_cases.incident_similarity import incident_similarity_match
@@ -108,7 +109,7 @@ def _store_history(database, session, user_text, reply):
     if not database:
         return
     try:
-        with sqlite3.connect(database) as db:
+        with closing(sqlite3.connect(database)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS history(role TEXT, content TEXT, session TEXT)")
             db.execute("INSERT INTO history(role,content,session) VALUES (?,?,?)", ("user", user_text, session))
             db.execute("INSERT INTO history(role,content,session) VALUES (?,?,?)", ("assistant", reply, session))

@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from cryptography.fernet import Fernet
@@ -260,7 +261,7 @@ class IntegrationManagementTests(unittest.TestCase):
 
     def test_legacy_migration_preserves_table(self):
         import sqlite3
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("CREATE TABLE integration_credentials (integration TEXT, device TEXT, ciphertext BLOB, PRIMARY KEY(integration, device))")
             db.execute("INSERT INTO integration_credentials VALUES ('jira','main',?)", (b"cipher",))
         result = credential_manager_migrate_legacy(self.db)

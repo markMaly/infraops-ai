@@ -1,6 +1,8 @@
 """Credential profile lifecycle. Secret material stays inside trusted providers."""
 import json
+import sqlite3
 import time
+from contextlib import closing
 
 from resolver.application.ports.integration_management import integration_port_secret_provider, integration_port_store
 from resolver.application.use_cases.workspace_events import workspace_publish_event
@@ -141,7 +143,7 @@ def credential_manager_migrate_legacy(database, *, actor="migration"):
     """Create profile references for existing integration_credentials rows without exposing secrets."""
     store = credential_manager_store(database)
     migrated = []
-    with __import__("sqlite3").connect(database) as db:
+    with closing(sqlite3.connect(database)) as db:
         exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='integration_credentials'").fetchone()
         rows = db.execute("SELECT integration, device FROM integration_credentials").fetchall() if exists else []
     for integration, device in rows:

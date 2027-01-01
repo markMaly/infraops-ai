@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,7 +83,21 @@ class OperationsWorkspaceGeneratedRuntimeTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         db = str(Path(tmp.name) / "rt.db")
         ns["DB"] = db
-        with sqlite3.connect(db) as conn:
+        for factory in (ns["workspace_sqlite"], ns["integration_management_sqlite"]):
+            with factory(db) as owned, owned:
+                owned.execute("CREATE TABLE IF NOT EXISTS ownership_check(value TEXT)")
+                owned.execute("INSERT INTO ownership_check VALUES ('committed')")
+            with self.assertRaises(sqlite3.ProgrammingError):
+                owned.execute("SELECT 1")
+            with self.assertRaisesRegex(RuntimeError, "rollback"):
+                with factory(db) as failed, failed:
+                    failed.execute("INSERT INTO ownership_check VALUES ('rolled back')")
+                    raise RuntimeError("rollback")
+            with self.assertRaises(sqlite3.ProgrammingError):
+                failed.execute("SELECT 1")
+            with factory(db) as reopened:
+                self.assertEqual(reopened.execute("SELECT COUNT(*) FROM ownership_check WHERE value='rolled back'").fetchone()[0], 0)
+        with closing(sqlite3.connect(db)) as conn, conn:
             conn.execute("CREATE TABLE incidents(id TEXT, event TEXT, state TEXT, created REAL, updated REAL, session TEXT, report TEXT, proposal TEXT)")
             conn.execute(
                 "INSERT INTO incidents VALUES (?,?,?,?,?,?,?,?)",
@@ -109,7 +124,7 @@ class OperationsWorkspaceGeneratedRuntimeTests(unittest.TestCase):
         for status, updated in (("Open", "2026-01-01T10:00:00+0000"), ("Done", "2026-01-02T10:00:00+0000"), ("Open", "2026-01-01T10:00:00+0000")):
             issue = {"key": "OPS-1", "fields": {"summary": "DNS", "status": {"name": status}, "updated": updated}}
             ns["jira_history_upsert"](db, "OPS", ns["jira_history_normalize_issue"](issue))
-        with sqlite3.connect(db) as conn:
+        with closing(sqlite3.connect(db)) as conn:
             self.assertEqual(conn.execute("SELECT status,outcome_state FROM jira_history_issues").fetchone(), ("Done", "ticket_closed"))
 
     def test_http_dispatch_requires_auth_and_ignores_client_authorization(self):
