@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -112,6 +115,49 @@ class UpgradeV238Tests(unittest.TestCase):
         )[0]
         self.assertIn("session.get('session_ttl_seconds')", login_section)
         self.assertNotIn("load_auth_config()", login_section)
+
+    def test_release_generation_works_without_resolver_on_sys_path(self):
+        """Security jobs invoke generation with scripts/ on sys.path and no repo root."""
+        source = (ROOT / "upgrades" / "upgrade-infraops-v238.py").read_text(encoding="utf-8")
+        for line in source.splitlines():
+            stripped = line.lstrip()
+            if stripped.startswith("from resolver.") or stripped.startswith("import resolver"):
+                self.fail(f"upgrade script imports resolver: {stripped}")
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        code = """
+import importlib.util
+import sys
+from pathlib import Path
+root = Path(%r)
+blocked = {"", str(root), str(root / "tests")}
+sys.path[:] = [entry for entry in sys.path if entry not in blocked]
+sys.path.insert(0, str(root / "scripts"))
+path = root / "upgrades" / "upgrade-infraops-v238.py"
+spec = importlib.util.spec_from_file_location("upgrade_v238_no_resolver_path", path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+block = mod._intelligent_infrastructure_modules()
+assert "DR_EVENT_TYPES = (" in block
+assert "backup.artifact_verified" in block
+assert "class SqliteEventBus" in block
+from release_agent_artifact import generate_release_agent_v238, generate_release_agent_v2381
+agent = generate_release_agent_v238()["agent"]
+agent_v2381 = generate_release_agent_v2381()["agent"]
+assert b"DR_EVENT_TYPES = (" in agent
+assert b'"version":"2.38.1"' in agent_v2381 or b'"version": "2.38.1"' in agent_v2381
+print("generation_without_resolver_ok")
+""" % str(ROOT)
+        completed = subprocess.run(
+            [sys.executable, "-B", "-c", code],
+            cwd=tempfile.gettempdir(),
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=180,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertIn("generation_without_resolver_ok", completed.stdout)
 
 
 if __name__ == "__main__":

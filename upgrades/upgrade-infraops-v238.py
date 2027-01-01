@@ -919,8 +919,17 @@ def _intelligent_infrastructure_modules() -> str:
         parts.append(_load(name))
     # event_store reads DR_EVENT_TYPES. Flattening disaster_recovery.py would
     # redefine Authority, _SHA256, and _require_nonempty with different bodies.
-    from resolver.domain.contracts.disaster_recovery import DR_EVENT_TYPES
-    parts.append("DR_EVENT_TYPES = " + repr(tuple(DR_EVENT_TYPES)))
+    # Read the contract from disk. Generation jobs do not put the repo root on
+    # sys.path, so this module cannot import resolver.
+    dr_source = (ROOT / "resolver" / "domain" / "contracts" / "disaster_recovery.py").read_text(encoding="utf-8")
+    dr_types = None
+    for node in ast.parse(dr_source).body:
+        if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "DR_EVENT_TYPES" for target in node.targets):
+            dr_types = ast.literal_eval(node.value)
+            break
+    if not isinstance(dr_types, tuple) or not dr_types:
+        raise RuntimeError("dr_event_types_missing")
+    parts.append("DR_EVENT_TYPES = " + repr(dr_types))
     parts.append(
         "def migrate_v238_intelligent_infrastructure(database):\n"
         "    hybrid=ensure_hybrid_ai_schema(database)\n"
