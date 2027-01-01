@@ -19,7 +19,7 @@ CHAT_MARKERS = (
 )
 
 
-def workspace_chat_answer(msg, session="legacy", incident=False, resolver_stage=None, context=None, database=None, user_id="admin"):
+def workspace_chat_answer(msg, session="legacy", incident=False, resolver_stage=None, context=None, database=None, user_id="admin", environment="default"):
     text = str(msg or "")
     folded = text.lower()
     database = database or (DB if "DB" in globals() else None)
@@ -33,7 +33,7 @@ def workspace_chat_answer(msg, session="legacy", incident=False, resolver_stage=
         return reply
     handled = (not incident) and database and any(marker in folded for marker in CHAT_MARKERS)
     if handled:
-        summary = operations_workspace_summary(database, user_id=user_id)
+        summary = operations_workspace_summary(database, user_id=user_id, environment=environment)
         cards = []
         reply = None
         if any(token in folded for token in ("pokazilo", "what broke", "prvé", "prve", "first")):
@@ -51,7 +51,7 @@ def workspace_chat_answer(msg, session="legacy", incident=False, resolver_stage=
                 "symptoms": text,
             }
             matches = incident_similarity_match(database, current)
-            issues = jira_history_search_local(database, context.get("jira") or context.get("service") or "", limit=5)
+            issues = jira_history_search_local(database, context.get("jira") or context.get("service") or "", limit=5, environment=environment, user_id=user_id)
             reply = "Podobné záznamy: " + str(len(matches.get("matches") or [])) + ". Jira index: " + str(len(issues)) + ". Uzavretý tiket nie je dôkaz overenej obnovy."
             cards.append({"kind": "history", "matches": matches.get("matches"), "jira": issues})
         elif any(token in folded for token in ("závis", "zavis", "depend", "reštart", "restart", "stane")):

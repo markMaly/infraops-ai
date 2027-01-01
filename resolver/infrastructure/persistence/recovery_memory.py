@@ -420,7 +420,7 @@ def adaptive_recovery_open_episode(database, record, identity, verified_at, now=
 
 def _observation_identity_error(sample, row):
     required = (
-        "incident", "generation", "site", "environment", "target_identity",
+        "incident", "generation", "recovery_episode", "site", "environment", "target_identity",
         "enrollment_digest", "action_id", "dispatch_id", "source", "sample_time",
     )
     if not isinstance(sample, dict):
@@ -441,8 +441,13 @@ def _observation_identity_error(sample, row):
         "action_id": row[10] if isinstance(row, tuple) else row["action_id"],
         "dispatch_id": row[11] if isinstance(row, tuple) else row["dispatch_id"],
     }
-    if str(sample.get("incident")) != str(mapping["incident"]) or int(sample.get("generation")) != int(mapping["generation"]):
+    if str(sample.get("incident")) != str(mapping["incident"]):
         return "observation_wrong_incident"
+    if int(sample.get("generation")) != int(mapping["generation"]):
+        return "observation_wrong_generation"
+    expected_episode = str(mapping["incident"]) + ":" + str(mapping["generation"])
+    if str(sample.get("recovery_episode")) != expected_episode:
+        return "observation_wrong_episode"
     for field in ("site", "environment", "target_identity", "enrollment_digest", "action_id", "dispatch_id"):
         expected = mapping.get(field)
         if expected not in (None, "") and str(sample.get(field)) != str(expected):
@@ -511,6 +516,10 @@ def adaptive_stability_observe(database, incident, generation, checkpoint, sampl
             projection = "unknown"
             status = "unknown"
             reason = "future_sample"
+        elif reused:
+            projection = "unknown"
+            status = "unknown"
+            reason = "sample_reused"
         elif float(sample_time) + cfg["clock_skew"] < due_at - cfg["checkpoint_tolerance"]:
             projection = "unknown"
             status = "stale"
@@ -519,10 +528,6 @@ def adaptive_stability_observe(database, incident, generation, checkpoint, sampl
             projection = "unknown"
             status = "stale" if status == "stale" else "missing" if sample_time is None else status
             reason = reason or "stale_or_unknown_sample"
-        elif reused:
-            projection = "unknown"
-            status = "unknown"
-            reason = "sample_reused"
         elif status == "unhealthy":
             projection = "relapsed"
         elif checkpoint == "m30" and stamp < verified_at + cfg["checkpoint_m30"]:
@@ -598,22 +603,23 @@ def adaptive_process_stability_due(database, sample_fn, mode_fn=None, now=None):
         if not claimed.get("claimed"):
             results.append({"item": item, "observed": {"projection": "pending", "reason": claimed.get("reason")}, "finalized": None})
             continue
-        sample = sample_fn(item) if callable(sample_fn) else {"status": "unknown", "reason": "sample_collector_missing"}
-        if isinstance(sample, dict):
-            sample = {
-                **sample,
-                "incident": sample.get("incident") or item.get("incident"),
-                "generation": sample.get("generation") if sample.get("generation") is not None else item.get("generation"),
-                "site": sample.get("site") or item.get("site"),
-                "environment": sample.get("environment") or item.get("environment") or "default",
-                "target_identity": sample.get("target_identity") or item.get("target_identity") or item.get("device"),
-                "enrollment_digest": sample.get("enrollment_digest") or item.get("enrollment_digest"),
-                "action_id": sample.get("action_id") or item.get("action_id"),
-                "dispatch_id": sample.get("dispatch_id") or item.get("dispatch_id") or item.get("action_id"),
-                "source": sample.get("source") or "unavailable",
-                "sample_time": sample.get("sample_time") if sample.get("sample_time") is not None else now,
-            }
         try:
+            sample = sample_fn(item) if callable(sample_fn) else {"status": "unknown", "reason": "sample_collector_missing"}
+            if isinstance(sample, dict):
+                sample = {
+                    **sample,
+                    "incident": sample.get("incident") or item.get("incident"),
+                    "generation": sample.get("generation") if sample.get("generation") is not None else item.get("generation"),
+                    "site": sample.get("site") or item.get("site"),
+                    "environment": sample.get("environment") or item.get("environment") or "default",
+                    "target_identity": sample.get("target_identity") or item.get("target_identity") or item.get("device"),
+                    "enrollment_digest": sample.get("enrollment_digest") or item.get("enrollment_digest"),
+                    "action_id": sample.get("action_id") or item.get("action_id"),
+                    "dispatch_id": sample.get("dispatch_id") or item.get("dispatch_id") or item.get("action_id"),
+                    "recovery_episode": sample.get("recovery_episode") or (str(item.get("incident")) + ":" + str(item.get("generation"))),
+                    "source": sample.get("source") or "unavailable",
+                    "sample_time": sample.get("sample_time") if sample.get("sample_time") is not None else now,
+                }
             observed = adaptive_stability_observe(database, item["incident"], item["generation"], item["checkpoint"], sample, now)
         except Exception as exc:
             adaptive_stability_release_claim(database, item, error=type(exc).__name__, now=now)
@@ -621,11 +627,7 @@ def adaptive_process_stability_due(database, sample_fn, mode_fn=None, now=None):
             continue
         finalized = None
         if observed.get("projection") == "relapsed":
-            digest = item.get("enrollment_digest")
-            fingerprint = item.get("fingerprint")
-            if digest and fingerprint and item.get("action_id"):
-                adaptive_cooldown_start(database, item.get("site"), item.get("device"), fingerprint, item.get("action_id"), digest, "relapse", now)
-            finalized = adaptive_recovery_finalize_relapse(database, item, now)
+            finalized = adaptive_recovery_finalize_relapse_transaction(database, item, now)
         else:
             projected = adaptive_stability_project(database, item["incident"], item["generation"], now)
             if projected.get("state") == "VERIFIED_SUCCESS":
@@ -682,6 +684,35 @@ def adaptive_stability_release_claim(database, item, *, error=None, now=None, su
         )
         db.commit()
     return {"released": True, "backoff_seconds": delay}
+
+
+def adaptive_recovery_finalize_relapse_transaction(database, item, now=None):
+    """Record relapse cooldown, outcome, and lifecycle in one immediate transaction."""
+    stamp = observation_time(now)
+    digest = item.get("enrollment_digest")
+    fingerprint = item.get("fingerprint")
+    with closing(_adaptive_sqlite(database)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        adaptive_recovery_ensure_schema(db)
+        if digest and fingerprint and item.get("action_id"):
+            cfg = adaptive_recovery_config()
+            db.execute(
+                """INSERT OR REPLACE INTO adaptive_cooldowns(
+                    site,device,fingerprint,action_id,enrollment_digest,started,expires,reason)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                (item.get("site"), item.get("device"), fingerprint, item.get("action_id"), digest, stamp, stamp + cfg["relapse_cooldown"], "relapse"),
+            )
+        row = db.execute(
+            "SELECT outcome_state FROM adaptive_incident_memory WHERE incident=? AND generation=?",
+            (item["incident"], int(item["generation"])),
+        ).fetchone()
+        if row:
+            db.execute(
+                "UPDATE adaptive_incident_memory SET outcome_state=? WHERE incident=? AND generation=?",
+                ("RELAPSED", item["incident"], int(item["generation"])),
+            )
+        db.commit()
+    return {"updated": True, "outcome_state": "RELAPSED", "transactional": True, "authority": "none"}
 
 
 def adaptive_recovery_finalize_relapse(database, item, now=None):

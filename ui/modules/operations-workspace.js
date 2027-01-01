@@ -61,7 +61,7 @@
   if(typeof EventSource==='undefined')return;
   if(workspaceSource){try{workspaceSource.close();}catch(_e){}}
   try{
-   workspaceSource=new EventSource('/operations-workspace/events?cursor='+encodeURIComponent(String(workspaceCursor)));
+   workspaceSource=new EventSource('/operations-workspace/events?cursor='+encodeURIComponent(String(workspaceCursor))+'&environment='+encodeURIComponent(String((workspaceContext&&workspaceContext.environment)||'default')));
    workspaceSource.addEventListener('snapshot',ev=>{
     try{const data=JSON.parse(ev.data);if(data&&data.cursor)workspaceCursor=data.cursor;}catch(_e){}
    });

@@ -128,7 +128,7 @@ class OperationsWorkspaceReliabilityTests(unittest.TestCase):
             {
                 "status": "healthy", "sample_time": NOW + 300, "source": "probe", "incident": "inc", "generation": 1,
                 "site": "malachov", "environment": "lab", "target_identity": "other", "enrollment_digest": "b" * 64,
-                "action_id": "linux_service_start", "dispatch_id": "d1",
+                "action_id": "linux_service_start", "dispatch_id": "d1", "recovery_episode": "inc:1",
             },
             NOW + 300,
         )

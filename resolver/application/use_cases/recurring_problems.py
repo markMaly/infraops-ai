@@ -122,7 +122,7 @@ def recurring_problem_detect(database, *, now=None, service=None):
     }
 
 
-def recurring_problem_view(database):
+def recurring_problem_view(database, *, environment=None, user_id=None):
     workspace_ensure_schema(database)
     detected = recurring_problem_detect(database)
     active = sorted(detected["problems"], key=lambda item: (-item["occurrences"], item["id"]))[:50]
@@ -139,8 +139,10 @@ def recurring_problem_view(database):
                 ids,
             ).fetchall()
     return {
-        "problems": [dict(row) for row in rows],
+        "problems": [dict(row) for row in rows if not environment or (row["fingerprint"] or "").endswith("|" + environment) or "|" not in str(row["fingerprint"] or "") or str(row["fingerprint"]).split("|")[-1] in ("default", environment)],
         "duplicate_problem_creation_prevented": True,
+        "user_id": user_id,
+        "environment": environment,
         "authority": "none",
     }
 

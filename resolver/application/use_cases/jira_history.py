@@ -181,7 +181,7 @@ def jira_history_revoke_project(database, project, now=None):
     return keys
 
 
-def jira_history_search_local(database, query=None, *, limit=20, include_inaccessible=False):
+def jira_history_search_local(database, query=None, *, limit=20, include_inaccessible=False, environment=None, user_id=None):
     workspace_ensure_schema(database)
     limit = 20 if type(limit) is not int else max(1, min(limit, 50))
     sql = "SELECT * FROM jira_history_issues"
@@ -189,6 +189,9 @@ def jira_history_search_local(database, query=None, *, limit=20, include_inacces
     clauses = []
     if not include_inaccessible:
         clauses.append("accessible=1")
+    if environment:
+        clauses.append("(environment IS NULL OR environment=? OR environment='default')")
+        args.append(environment)
     if isinstance(query, str) and query.strip():
         clauses.append("(issue_key LIKE ? OR summary LIKE ? OR service LIKE ? OR labels LIKE ? OR error_signature LIKE ?)")
         like = "%" + query.strip()[:80] + "%"

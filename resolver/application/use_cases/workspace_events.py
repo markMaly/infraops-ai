@@ -113,7 +113,6 @@ def workspace_publish_event(database, event_type, subject, payload=None, *, corr
         except Exception as exc:
             workspace_mark_event_processed(database, stored["event_id"], ok=False, error=type(exc).__name__, now=stamp)
             return {**stored, "event": contract, "bus_published": False, "authority": "none"}
-    workspace_consume_pending(database, now=stamp)
     return {**stored, "event": contract, "bus_published": published, "authority": "none"}
 
 
@@ -148,6 +147,7 @@ def workspace_consume_pending(database, now=None):
 
 
 def workspace_event_snapshot(database, after_sequence=0, limit=100):
+    workspace_consume_pending(database)
     events = workspace_replay_events(database, after_sequence=after_sequence, limit=limit)
     cursor = events[-1]["sequence"] if events else after_sequence
     return {

@@ -126,7 +126,16 @@ def adaptive_runtime_worker_tick(database, host):
     workspace_attach = host.get("attach_workspace_event_bus")
     if callable(workspace_attach):
         try:
-            workspace_attach(database)
+            bus = workspace_attach(database)
+            binder = host.get("bind_workspace_event_handler")
+            consume = host.get("workspace_consume_pending")
+            if callable(binder) and callable(consume):
+                binder(database, lambda event: consume(database) or {"ok": True, "persisted": True})
+            starter = host.get("start_workspace_event_consumption")
+            if callable(starter):
+                starter(database, bus)
+            elif callable(consume):
+                consume(database)
         except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError, OSError):
             unavailable = True
     result = host["adaptive_runtime_maintenance_tick"](

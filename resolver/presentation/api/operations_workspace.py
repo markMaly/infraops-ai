@@ -83,6 +83,28 @@ def operations_workspace_identity_from_handler(handler):
             identity = None
     if identity is None:
         return None
+    cookie = handler.headers.get("Cookie") if hasattr(handler, "headers") else None
+    sso = globals().get("access_sso_primary")
+    sso_on = False
+    if callable(sso):
+        try:
+            sso_on = bool(sso())
+        except Exception:
+            sso_on = False
+    elif cookie and "jarvis_admin_session=" in str(cookie):
+        sso_on = True
+    if sso_on or (cookie and "jarvis_admin_session=" in str(cookie)):
+        validate = globals().get("validate_session")
+        parse_cookie = globals().get("parse_cookie_header")
+        cookie_name = globals().get("COOKIE_NAME") or "jarvis_admin_session"
+        if not callable(validate) or not callable(parse_cookie):
+            try:
+                from resolver.admin_browser_auth import COOKIE_NAME as cookie_name, parse_cookie_header as parse_cookie, validate_session as validate
+            except Exception:
+                return None
+        session_id = parse_cookie(cookie, cookie_name) if cookie else None
+        if not session_id or not validate(session_id, require_csrf=False):
+            return None
     return {"user_id": identity.username, "role": identity.role, "kind": identity.kind}
 
 
@@ -119,13 +141,15 @@ def operations_workspace_http_dispatch(handler, database, body=None):
             handler.respond(200, json.dumps(operations_workspace_timeline(database, incident=query.get("incident"), kind=query.get("kind"), user_id=user_id, environment=env), default=str))
             return True
         if handler.command == "GET" and path == "/operations-workspace/problems":
-            handler.respond(200, json.dumps(recurring_problem_view(database), default=str))
+            handler.respond(200, json.dumps(recurring_problem_view(database, environment=env, user_id=user_id), default=str))
             return True
         if handler.command == "GET" and path == "/operations-workspace/jira":
             project = query.get("project") or "OPS"
             handler.respond(200, json.dumps({
                 "health": jira_history_health(database, project),
-                "issues": jira_history_search_local(database, query.get("q"), limit=20),
+                "issues": jira_history_search_local(database, query.get("q"), limit=20, environment=env, user_id=user_id),
+                "user_id": user_id,
+                "environment": env,
                 "read_only": True,
                 "authority": "none",
             }, default=str))
@@ -188,7 +212,7 @@ def operations_workspace_http_dispatch(handler, database, body=None):
             ctx["return_cards"] = True
             handler.respond(200, json.dumps(workspace_chat_answer(
                 body.get("message") or "", body.get("session") or "legacy",
-                context=ctx, database=database, user_id=user_id,
+                context=ctx, database=database, user_id=user_id, environment=env,
             ), default=str))
             return True
         if path == "/operations-workspace/simulate":
@@ -234,7 +258,7 @@ def _sse(handler, database, query, *, user_id, environment="default"):
         cursor = 0
     workspace_consume_pending(database)
     snapshot = operations_workspace_summary(database, user_id=user_id, environment=environment)
-    events = operations_workspace_events(database, cursor=cursor)
+    events = operations_workspace_events(database, cursor=cursor, user_id=user_id, environment=environment)
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream")
     handler.send_header("Cache-Control", "no-store")
@@ -261,7 +285,7 @@ def _sse(handler, database, query, *, user_id, environment="default"):
             emit("revoked", {"error": "permission_revoked", "authority": "none"}, event_id=last)
             break
         workspace_consume_pending(database)
-        nxt = operations_workspace_events(database, cursor=last)
+        nxt = operations_workspace_events(database, cursor=last, user_id=user_id, environment=environment)
         for event in nxt.get("events") or []:
             emit(event.get("type") or "message", event, event_id=event.get("sequence"))
             last = event.get("sequence") or last

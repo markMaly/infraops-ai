@@ -48,6 +48,7 @@ def _observe_bound(database, incident, generation, checkpoint, sample, now=None)
         payload.setdefault("enrollment_digest", row["enrollment_digest"] or "test-enrollment")
         payload.setdefault("action_id", row["action_id"])
         payload.setdefault("dispatch_id", row["dispatch_id"] or row["action_id"])
+        payload.setdefault("recovery_episode", str(incident) + ":" + str(generation))
     payload.setdefault("source", payload.get("source") or "probe")
     if payload.get("sample_time") is None and now is not None:
         payload["sample_time"] = now

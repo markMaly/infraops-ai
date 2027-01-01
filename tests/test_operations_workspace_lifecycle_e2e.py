@@ -57,7 +57,7 @@ class OperationsWorkspaceLifecycleE2E(unittest.TestCase):
         sample = {
             "status": "healthy", "sample_time": NOW + 302, "source": "probe", "incident": "inc-dns", "generation": 1,
             "site": "lab", "environment": "lab", "target_identity": "dns1", "enrollment_digest": "a" * 64,
-            "action_id": "linux_service_start", "dispatch_id": "disp-1",
+            "action_id": "linux_service_start", "dispatch_id": "disp-1", "recovery_episode": "inc-dns:1",
         }
         adaptive_stability_observe(db, "inc-dns", 1, "m5", sample, NOW + 302)
         relapsed = dict(sample, status="unhealthy", sample_time=NOW + 1802)

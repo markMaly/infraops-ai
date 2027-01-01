@@ -13,7 +13,13 @@ def workspace_sqlite(database):
         yield db
 
 
+_SCHEMA_READY = set()
+
+
 def workspace_ensure_schema(database):
+    key = str(database)
+    if key in _SCHEMA_READY:
+        return
     with workspace_sqlite(database) as db, db:
         db.executescript(
             """
@@ -154,6 +160,7 @@ def workspace_ensure_schema(database):
         if "pending_updated_after" not in columns:
             db.execute("ALTER TABLE jira_history_checkpoint ADD COLUMN pending_updated_after TEXT")
             db.execute("UPDATE jira_history_checkpoint SET updated_after=NULL, next_page_token=NULL, last_success=NULL, last_status='legacy_pagination_restart' WHERE next_page_token IS NOT NULL")
+    _SCHEMA_READY.add(key)
 
 
 def workspace_next_sequence(db):
@@ -238,7 +245,11 @@ def workspace_replay_events(database, after_sequence=0, limit=100):
 
 
 from resolver.application.ports.workspace_store import bind_workspace_store
-from resolver.infrastructure.persistence.workspace_event_bus import attach_workspace_event_bus
+from resolver.infrastructure.persistence.workspace_event_bus import (
+    attach_workspace_event_bus,
+    bind_workspace_event_handler,
+    start_workspace_event_consumption,
+)
 
 bind_workspace_store(
     workspace_ensure_schema=workspace_ensure_schema,
@@ -247,4 +258,6 @@ bind_workspace_store(
     workspace_mark_event_processed=workspace_mark_event_processed,
     workspace_replay_events=workspace_replay_events,
     attach_workspace_event_bus=attach_workspace_event_bus,
+    start_workspace_event_consumption=start_workspace_event_consumption,
+    bind_workspace_event_handler=bind_workspace_event_handler,
 )

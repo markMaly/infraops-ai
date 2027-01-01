@@ -20,6 +20,7 @@ def resolver_adaptive_stability_sample(item):
 		'enrollment_digest':item.get('enrollment_digest'),
 		'action_id':item.get('action_id'),
 		'dispatch_id':item.get('dispatch_id') or item.get('action_id'),
+		'recovery_episode':str(item.get('incident'))+':'+str(item.get('generation')),
 		'enrollment_identity':item.get('action_id'),
 		'freshness':'UNKNOWN',
 		'health_classification':'UNKNOWN',
