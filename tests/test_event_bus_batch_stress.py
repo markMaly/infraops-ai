@@ -78,8 +78,9 @@ class EventBusBatchStressTests(unittest.TestCase):
                         "SELECT count(*) FROM bus_outbox WHERE status IN ('pending','retry','processing')"
                     ).fetchone()[0]
                     receipts = conn.execute("SELECT count(*) FROM bus_receipts").fetchone()[0]
-                if unfinished or receipts != 3:
-                    lost += unfinished
+                self.assertEqual(receipts, 3, (index, drained))
+                self.assertEqual(len(seen), 3, (index, drained))
+                lost += unfinished
                 bus.request_shutdown()
         leaks_after = [thread.name for thread in threading.enumerate() if thread.name.startswith("eda-") and thread.ident not in leaks_before and thread.is_alive()]
         report = {
@@ -155,8 +156,9 @@ class EventBusBatchStressTests(unittest.TestCase):
                         "SELECT count(*) FROM bus_outbox WHERE status IN ('pending','retry','processing')"
                     ).fetchone()[0]
                     receipts = conn.execute("SELECT count(*) FROM bus_receipts").fetchone()[0]
-                if unfinished or receipts != 3:
-                    lost += unfinished
+                self.assertEqual(receipts, 3, (index, drained))
+                self.assertEqual(len(seen), 3, (index, drained))
+                lost += unfinished
                 bus.request_shutdown()
         leaks_after = [thread.name for thread in threading.enumerate() if thread.name.startswith("eda-") and thread.ident not in leaks_before and thread.is_alive()]
         report = {

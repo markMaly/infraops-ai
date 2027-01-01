@@ -286,7 +286,7 @@ class SqliteEventBus:
         self._active_delivery_renewals: dict[int, dict[str, Any]] = {}
         # Drain publishes waiting-claim renewal here so the active handler renewer
         # can protect later claims if the batch heartbeat is late.
-        self._renew_waiting_batch_claims: Callable[[], float | None] | None = None
+        self._renew_waiting_batch_claims: Callable[[int | None], float | None] | None = None
         # ARCH-006 test hooks (allow_test_faults only): pre-write and pre-commit.
         self._dlq_resolve_pre_write_hook: Callable[[], None] | None = None
         self._dlq_resolve_pre_commit_hook: Callable[[], None] | None = None
@@ -2533,7 +2533,9 @@ class SqliteEventBus:
                     waiting_renew = self._renew_waiting_batch_claims
                     if waiting_renew is not None and not self._shutdown.is_set():
                         try:
-                            waiting_renew()
+                            # This thread has just renewed its own paired leases.
+                            # The independent heartbeat still covers active claims.
+                            waiting_renew(outbox_id)
                         except Exception:
                             # A waiting-claim renew failure is recorded by the
                             # drain path. It must not cancel the active handler.
@@ -2872,6 +2874,7 @@ class SqliteEventBus:
         # the first renew. EDA-011 still refuses an already-expired lease.
         # Record each result: a failed row must not dispatch. Successful rows
         # continue only while that row's own lease is still owned.
+        pending_deadlines: dict[int, float] = {}
         failed_batch_renew: dict[int, str] = {}
         for claimed_row in claimed:
             claimed_oid = int(claimed_row[0])
@@ -2883,6 +2886,8 @@ class SqliteEventBus:
                     f"renew_exception:{type(exc).__name__}:{exc}"
                 )
                 continue
+            if batch_renew.get("renewed") and batch_renew.get("lease_expires_at") is not None:
+                pending_deadlines[claimed_oid] = float(batch_renew["lease_expires_at"])
             if not batch_renew.get("renewed"):
                 failed_batch_renew[claimed_oid] = str(
                     batch_renew.get("reason") or "outbox_claim_renew_failed"
@@ -2909,9 +2914,9 @@ class SqliteEventBus:
         }
         heartbeat_failed = failed_batch_renew
 
-        pending_deadlines: dict[int, float] = {}
+        fresh_window = renewal_interval_seconds(self.lease_seconds) / 2
 
-        def _renew_pending_claims() -> float | None:
+        def _renew_pending_claims(already_renewed: int | None = None) -> float | None:
             """Renew waiting batch claims. Pending ownership must not depend on handler progress."""
             with self._lock:
                 snapshot = list(pending_claimed.items())
@@ -2922,6 +2927,12 @@ class SqliteEventBus:
                     continue
                 with self._lock:
                     if claimed_oid not in pending_claimed:
+                        continue
+                    # Coalesce redundant writes immediately after a successful
+                    # renewal. A cached deadline never authorizes delivery.
+                    remaining = pending_deadlines.get(claimed_oid, 0.0) - time.time()
+                    if self.lease_seconds - fresh_window < remaining <= self.lease_seconds:
+                        soonest = remaining if soonest is None else min(soonest, remaining)
                         continue
                 try:
                     renewed = self.renew_lease(
@@ -2954,7 +2965,9 @@ class SqliteEventBus:
                 expires = renewed.get("lease_expires_at")
                 if expires is not None:
                     deadline = float(expires)
-                    pending_deadlines[claimed_oid] = deadline
+                    with self._lock:
+                        if claimed_oid in pending_claimed:
+                            pending_deadlines[claimed_oid] = deadline
                     remaining = deadline - time.time()
                     soonest = remaining if soonest is None else min(soonest, remaining)
             # The drain thread is inside the handler, and the batch skip above
@@ -2964,6 +2977,8 @@ class SqliteEventBus:
             with self._lock:
                 active_specs = list(self._active_delivery_renewals.items())
             for active_oid, spec in active_specs:
+                if active_oid == already_renewed:
+                    continue
                 try:
                     active_renewed = self.renew_delivery_leases(
                         consumer_id=spec["consumer_id"],
