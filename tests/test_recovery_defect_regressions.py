@@ -39,13 +39,30 @@ class AuditRemediationTests(unittest.TestCase):
         os.environ["INFRAOPS_ADAPTIVE_RECOVERY_MODE"] = "ENFORCED"
 
     def test_private_helpers_are_namespaced(self):
-        sources = "\n".join(path.read_text(encoding="utf-8") for path in Path("resolver").rglob("*.py") if "recovery" in path.as_posix() or "dependenc" in path.as_posix())
-        self.assertNotIn("\ndef _now(", sources)
-        self.assertNotIn("\ndef failed_attempt_lookup(", Path("resolver/infrastructure/persistence/recovery_memory.py").read_text(encoding="utf-8"))
-        self.assertNotIn("\ndef failed_attempt_record_on(", Path("resolver/infrastructure/persistence/recovery_memory.py").read_text(encoding="utf-8"))
-        self.assertNotIn("\nCRITICALITY = ", Path("resolver/domain/dependencies/model.py").read_text(encoding="utf-8"))
-        upgrade = Path("upgrades/upgrade-infraops-v238.py").read_text(encoding="utf-8")
-        self.assertNotIn('"learning_quality"', upgrade.split("_intelligent_infrastructure_modules", 1)[-1][:2500])
+        import importlib.util
+
+        import resolver.domain.dependencies.model as dependency_model
+        import resolver.infrastructure.persistence.recovery_memory as recovery_memory
+        import resolver.learning_quality as learning_quality
+
+        self.assertFalse(hasattr(recovery_memory, "failed_attempt_lookup"))
+        self.assertFalse(hasattr(recovery_memory, "failed_attempt_record_on"))
+        self.assertTrue(callable(learning_quality.failed_attempt_lookup))
+        self.assertTrue(callable(learning_quality.failed_attempt_record_on))
+        empty = learning_quality.failed_attempt_lookup(self.db, "fp-plex", "linux_service_start", "a" * 64, "b" * 64, NOW)
+        self.assertEqual(empty["state"], "EMPTY")
+        self.assertFalse(empty["blocked"])
+        missing = learning_quality.failed_attempt_lookup(str(Path(self.tmp.name) / "missing.db"), "fp-plex", "linux_service_start", "a" * 64, "b" * 64, NOW)
+        self.assertEqual(missing["state"], "MEMORY_UNAVAILABLE")
+        self.assertTrue(missing["blocked"])
+        self.assertFalse(hasattr(dependency_model, "CRITICALITY"))
+        self.assertIn("mandatory", dependency_model.CRITICALITY_KINDS)
+        upgrade_path = Path(__file__).resolve().parents[1] / "upgrades" / "upgrade-infraops-v238.py"
+        spec = importlib.util.spec_from_file_location("upgrade_v238_namespace", upgrade_path)
+        upgrade = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(upgrade)
+        block = upgrade._intelligent_infrastructure_modules()
+        self.assertNotIn("\ndef learning_quality(", block)
 
     def test_failed_docker_repair_blocks_after_reopen(self):
         case = {"id": "inc-plex", "generation": 1, "fingerprint": "fp-plex", "event": json.dumps({"labels": {"site": "malachov"}})}

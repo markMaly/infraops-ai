@@ -1,5 +1,4 @@
 """Recovery dispatch admission, fencing and quarantine contracts."""
-import ast
 import json
 import os
 import sqlite3
@@ -118,12 +117,34 @@ class ForwardClaimSchemaTests(unittest.TestCase):
 
 class AlloyDispatchPathTests(unittest.TestCase):
     def test_alloy_uses_full_auto_docker_not_incident_runbook(self):
-        src = (Path(__file__).resolve().parents[1] / "resolver" / "runtime.py").read_text(encoding="utf-8")
-        self.assertIn("'_ui':'full_auto_docker_start'", src)
-        self.assertIn("'service':'alloy'", src)
-        self.assertIn("Alloy already attempted", src)
-        text = ast.unparse(ast.parse(src))
-        self.assertIn("full_auto_docker_start", text)
+        import test_upgrade_v232 as legacy
+
+        fixture = legacy.ResolverTests("test_approval_is_pending_and_rejection_never_replayed")
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        fixture.event()
+        fixture.phase("resolving")
+        calls = []
+
+        def rpc(request):
+            calls.append(request)
+            if request.get("_ui") == "runbook_check":
+                return {"running": False, "status": "exited", "id": "a" * 64}
+            if request.get("_ui") == "full_auto_docker_start":
+                self.assertEqual(request.get("service"), "alloy")
+                return {"id": request.get("dispatch_id"), "status": "executed"}
+            if request.get("_ui") == "list":
+                return []
+            raise AssertionError(request)
+
+        fixture.rpc.side_effect = rpc
+        fixture.tick()
+        self.assertEqual(sum(call.get("_ui") == "full_auto_docker_start" for call in calls), 1)
+        self.assertFalse(any(call.get("_ui") == "incident_runbook" for call in calls))
+        fixture.due()
+        fixture.tick()
+        self.assertEqual(sum(call.get("_ui") == "full_auto_docker_start" for call in calls), 1)
+        self.assertEqual(fixture.case()["attempts"], 1)
 
 
 if __name__ == "__main__":

@@ -362,3 +362,70 @@ class GeneratedRecoveryWorkerTests(unittest.TestCase):
         self.assertEqual(self.dispatches, [])
         self.assertNotEqual(stopped["phase"], "verification_review")
         self.assertIsNone(stopped.get("operation"))
+
+    def test_generated_worker_aj_decisions_follow_the_event_bus(self):
+        """A–J decisions come from the materialized agent after the recovery bus drains."""
+        self.assertTrue(callable(self.module.attach_recovery_event_bus))
+        self.assertTrue(callable(self.module.drain_recovery_event_bus))
+        bus = self.module.attach_recovery_event_bus(self.database)
+        self.assertIsNotNone(bus)
+        self.addCleanup(bus.request_shutdown)
+        node = lambda ident, kind="HOST": {"id": ident, "node_type": kind, "site": "malachov", "label": ident}
+        scenarios = (
+            ("plex-a", "plex", [node("plex", "APPLICATION"), node("qnap", "STORAGE")], [_edge("plex-qnap", "plex", "qnap", "STORED_ON")], {"qnap"}, None, "INVESTIGATE_UPSTREAM", "escalated"),
+            ("docker-b", "loki", [node("loki", "CONTAINER"), node("docker-host")], [_edge("loki-host", "loki", "docker-host", "HOSTED_ON")], {"docker-host"}, None, "INVESTIGATE_UPSTREAM", "escalated"),
+            ("ap-c", "ap", [node("ap", "ACCESS_POINT"), node("switch", "SWITCH")], [_edge("ap-switch", "ap", "switch", "REQUIRES_NETWORK")], {"switch"}, None, "INVESTIGATE_UPSTREAM", "escalated"),
+            ("wan-d", "app", [node("app", "APPLICATION"), node("starlink", "INTERNET_PROVIDER"), node("lte", "INTERNET_PROVIDER")], [
+                {**_edge("app-star", "app", "starlink"), "group_id": "wan", "group_op": "ANY_OF", "criticality": "redundant"},
+                {**_edge("app-lte", "app", "lte"), "group_id": "wan", "group_op": "ANY_OF", "criticality": "redundant"},
+            ], {"starlink"}, None, "DIAGNOSE_FIRST", None),
+            ("wan-e", "app", [node("app", "APPLICATION"), node("starlink", "INTERNET_PROVIDER"), node("lte", "INTERNET_PROVIDER")], [
+                {**_edge("app-star", "app", "starlink"), "group_id": "wan", "group_op": "ANY_OF", "criticality": "redundant"},
+                {**_edge("app-lte", "app", "lte"), "group_id": "wan", "group_op": "ANY_OF", "criticality": "redundant"},
+            ], {"starlink", "lte"}, None, "INVESTIGATE_UPSTREAM", "escalated"),
+            ("dns-f", "app", [node("app", "APPLICATION"), node("dns1", "DNS_SERVER"), node("dns2", "DNS_SERVER")], [
+                {**_edge("app-dns1", "app", "dns1", "REQUIRES_DNS"), "group_id": "dns", "group_op": "ANY_OF", "criticality": "redundant"},
+                {**_edge("app-dns2", "app", "dns2", "REQUIRES_DNS"), "group_id": "dns", "group_op": "ANY_OF", "criticality": "redundant"},
+            ], {"dns1"}, None, "DIAGNOSE_FIRST", None),
+            ("db-g", "billing", [node("billing", "APPLICATION"), node("database", "DATABASE")], [_edge("billing-db", "billing", "database", "REQUIRES_DATABASE")], {"database"}, None, "INVESTIGATE_UPSTREAM", "escalated"),
+            ("dns-h", "app", [node("app", "APPLICATION"), node("dns1", "DNS_SERVER")], [_edge("app-dns", "app", "dns1", "REQUIRES_DNS")], set(), {"app"}, "WAIT_FOR_EVIDENCE", "escalated"),
+            ("plex-i", "plex", [node("plex", "APPLICATION"), node("qnap", "STORAGE")], [_edge("plex-qnap", "plex", "qnap", "STORED_ON")], set(), None, "DIAGNOSE_FIRST", None),
+            ("plex-j", "plex", [node("plex", "APPLICATION"), node("qnap", "STORAGE")], [_edge("plex-qnap", "plex", "qnap", "STORED_ON")], {"qnap"}, None, "INVESTIGATE_UPSTREAM", "escalated"),
+        )
+        for ident, device, nodes, edges, failures, observed, decision, phase in scenarios:
+            with self.subTest(ident=ident):
+                now = time.time()
+                with sqlite3.connect(self.database) as db:
+                    db.execute("DELETE FROM di_health")
+                    db.commit()
+                self.enroll(device)
+                self.module.adaptive_recovery_migrate(self.database, now)
+                self.module.dependency_graph_persist(self.database, {"nodes": nodes, "edges": edges}, now)
+                case = self.publish(ident, {
+                    "alertname": "InfraOps Linux service stopped", "site": "malachov",
+                    "instance": device + ":9100", "infraops_action": "recover_linux_service",
+                })
+                self.assertEqual(case["phase"], "diagnosing")
+                assets = {item["id"] for item in nodes} if observed is None else set(observed)
+                projected = self.module.dependency_health_project(self.database, [{
+                    "asset": asset, "site": "malachov", "status": "FAILED" if asset in failures else "HEALTHY",
+                    "source": "monitoring", "sample_time": now, "freshness": "FRESH",
+                } for asset in assets], now)
+                published = projected.get("lifecycle_events") or []
+                self.assertTrue(published, projected)
+                self.assertTrue(all(item.get("published") for item in published), published)
+                drained = self.module.drain_recovery_event_bus(self.database)
+                self.assertGreaterEqual((drained.get("drained") or {}).get("delivered", 0), 1, drained)
+                self.assertFalse(drained.get("execution_authorization"))
+                held = self.tick(ident)
+                with sqlite3.connect(self.database) as db:
+                    row = db.execute("SELECT decision FROM adaptive_decisions WHERE incident=?", (ident,)).fetchone()
+                    events = db.execute("SELECT count(*) FROM infra_events WHERE type='dependency.health_changed'").fetchone()[0]
+                self.assertGreaterEqual(events, 1)
+                self.assertIsNotNone(row)
+                self.assertEqual(row[0], decision, held)
+                if phase is not None:
+                    self.assertEqual(held["phase"], phase, held)
+                else:
+                    self.assertNotEqual(held["phase"], "escalated", held)
+                self.assertEqual(self.dispatches, [])
