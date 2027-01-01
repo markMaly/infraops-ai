@@ -3,6 +3,42 @@
 _BUSES = {}
 _CONSUMERS = set()
 _HANDLERS = {}
+_WORKSPACE_EVENT_TYPES = (
+    "preference.changed",
+    "dashboard.configured",
+    "incident.history_indexed",
+    "jira.knowledge_synced",
+    "resolution.recommended",
+    "resolution.accepted",
+    "resolution.rejected",
+    "resolution.executed",
+    "resolution.verified",
+    "resolution.failed",
+    "problem.recurring_detected",
+    "infrastructure.risk_changed",
+    "recommendation.proactive",
+    "integration.configured",
+    "integration.enabled",
+    "integration.disabled",
+    "connection.verified",
+    "connection.failed",
+    "authentication.failed",
+    "credential.profile_created",
+    "credential.reference_changed",
+    "credential.rotated",
+    "credential.expiration_approaching",
+    "credential.revoked",
+    "capabilities.changed",
+    "integration.health_changed",
+    "credential.provider_unavailable",
+    "credential.provider_restored",
+    "credential.vault_locked",
+    "credential.binding_changed",
+    "credential.validation_failed",
+    "credential.validation_succeeded",
+    "credential.rotation_required",
+    "credential.rotation_completed",
+)
 
 
 def workspace_event_bus(database):
@@ -22,8 +58,8 @@ def _default_workspace_handler(database):
     return handle
 
 
-def start_workspace_event_consumption(database, bus=None):
-    """Register the production workspace consumer once and drain the existing outbox."""
+def register_workspace_event_consumer(database, bus=None):
+    """Register the workspace consumer on the existing bus without draining recovery events."""
     bus = bus or attach_workspace_event_bus(database)
     if bus is None:
         return None
@@ -33,12 +69,20 @@ def start_workspace_event_consumption(database, bus=None):
         bus.register_consumer(
             consumer_id="workspace.projection",
             handler=handler,
-            event_types=None,
+            event_types=_WORKSPACE_EVENT_TYPES,
             mutates=False,
             kind="observational",
             allow_noop=True,
         )
         _CONSUMERS.add(key)
+    return bus
+
+
+def start_workspace_event_consumption(database, bus=None):
+    """Register the production workspace consumer once and drain the existing outbox."""
+    bus = register_workspace_event_consumer(database, bus)
+    if bus is None:
+        return None
     if hasattr(bus, "drain_outbox"):
         for _ in range(50):
             result = bus.drain_outbox(max_batch=50) or {}
@@ -52,19 +96,23 @@ def attach_workspace_event_bus(database, bus=None):
     if current is not None:
         return current
     if bus is None:
-        factory = globals().get("SqliteEventBus")
-        policy = globals().get("BusPolicyContext")
-        if factory is None or policy is None:
-            try:
-                from resolver.domain.contracts.bus_policy import BusPolicyContext as policy
-                from resolver.infrastructure.persistence.sqlite_event_bus import SqliteEventBus as factory
-            except Exception:
-                return None
-        bus = factory(
-            database,
-            auto_recover_on_start=False,
-            policy_context=policy.fail_closed_default(),
-            worker_id="operations-workspace",
-        )
+        existing = globals().get("recovery_event_bus")
+        if callable(existing):
+            bus = existing(database)
+        if bus is None:
+            factory = globals().get("SqliteEventBus")
+            policy = globals().get("BusPolicyContext")
+            if factory is None or policy is None:
+                try:
+                    from resolver.domain.contracts.bus_policy import BusPolicyContext as policy
+                    from resolver.infrastructure.persistence.sqlite_event_bus import SqliteEventBus as factory
+                except Exception:
+                    return None
+            bus = factory(
+                database,
+                auto_recover_on_start=False,
+                policy_context=policy.fail_closed_default(),
+                worker_id="operations-workspace",
+            )
     _BUSES[str(database)] = bus
     return bus

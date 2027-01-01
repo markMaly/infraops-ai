@@ -248,6 +248,7 @@ from resolver.application.ports.workspace_store import bind_workspace_store
 from resolver.infrastructure.persistence.workspace_event_bus import (
     attach_workspace_event_bus,
     bind_workspace_event_handler,
+    register_workspace_event_consumer,
     start_workspace_event_consumption,
 )
 
@@ -259,5 +260,6 @@ bind_workspace_store(
     workspace_replay_events=workspace_replay_events,
     attach_workspace_event_bus=attach_workspace_event_bus,
     start_workspace_event_consumption=start_workspace_event_consumption,
+    register_workspace_event_consumer=register_workspace_event_consumer,
     bind_workspace_event_handler=bind_workspace_event_handler,
 )
