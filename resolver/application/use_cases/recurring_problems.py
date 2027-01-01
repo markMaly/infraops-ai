@@ -129,9 +129,9 @@ def recurring_problem_detect(database, *, now=None, service=None):
     }
 
 
-def recurring_problem_view(database, *, environment=None, user_id=None):
+def recurring_problem_view(database, *, environment=None, user_id=None, detected=None):
     workspace_ensure_schema(database)
-    detected = recurring_problem_detect(database)
+    detected = detected if isinstance(detected, dict) else recurring_problem_detect(database)
     active = sorted(detected["problems"], key=lambda item: (-item["occurrences"], item["id"]))[:50]
     ids = [item["id"] for item in active]
     rows = []

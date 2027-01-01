@@ -129,7 +129,7 @@ def operations_workspace_summary(database, *, user_id, environment="default", no
     top = ranked[0] if ranked else None
     history = incident_similarity_match(database, top) if top else {"matches": [], "classification": "INSUFFICIENT_EVIDENCE"}
     ranking = resolution_ranking_for_incident(database, {**(top or {}), "shared_upstream": bool(root.get("probable_root_cause")), "service": (top or {}).get("service") or ("dns" if root.get("probable_root_cause") else None)}, graph=graph, health=health, now=stamp) if top else {"candidates": []}
-    problems = recurring_problem_view(database, environment=environment, user_id=user_id)
+    problems = recurring_problem_view(database, environment=environment, user_id=user_id, detected=rec)
     insights = proactive_insights_collect(database, now=stamp)
     verified = 0
     similar = len(history.get("matches") or [])

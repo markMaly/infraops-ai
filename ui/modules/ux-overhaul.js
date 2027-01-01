@@ -27,7 +27,7 @@ function pageHeader(root,title,description,{refresh=true}={}){
  copy.append(el('h1',title));
  if(description)copy.append(el('p',description,'muted'));
  n.append(copy);
- if(refresh)n.append(button('Refresh',()=>navigate(view),'ds-btn sm'));
+ if(refresh)n.append(button('Refresh',()=>refreshCurrentView(),'ds-btn sm'));
  root.append(n);
  return n;
 }

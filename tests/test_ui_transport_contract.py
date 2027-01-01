@@ -4,7 +4,10 @@ ROOT=Path(__file__).resolve().parents[1]
 class UiTransportTests(unittest.TestCase):
     def test_api_transport_contract(self):
         ui=(ROOT/'ui/index.html').read_text(encoding='utf-8')
-        request=ui.split('async function request(path,body,token){',1)[1].split('finally{clearTimeout(timeout);}',1)[0]
+        request=ui.split('async function requestUncached(path,body,token){',1)[1].split('finally{clearTimeout(timeout);}',1)[0]
+        self.assertIn('JARVIS_AI_SNAPSHOT_PATHS', ui)
+        self.assertIn('/hybrid-ai', ui)
+        self.assertIn('/daily-briefing', ui)
         self.assertIn("url.origin!==location.origin",request)
         self.assertIn("redirect:'error'",request)
         self.assertIn("credentials:'same-origin'",request)
