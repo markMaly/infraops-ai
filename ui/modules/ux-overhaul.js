@@ -1090,6 +1090,34 @@ function incidentCenterCard(item){
   c.append(jsonDetails('Annotations (untrusted, sanitized)',item.safe_annotations));
  }
  if(item.resolver_journal?.length)c.append(jsonDetails('Evidence & journal',item.resolver_journal.slice(0,20)));
+ const adaptive=item.adaptive_recovery||{};
+ const decision=adaptive.decision||{};
+ const box=card('Ako sa JARVIS rozhodol','Len tvrdenia podložené evidenciou. Návrh, simulácia, vykonanie a overenie ostávajú oddelené.');
+ box.classList.add('adaptive-decision');
+ box.append(el('p',adaptive.explanation_sk||'Rozhodnutie zatiaľ nemá dostatok evidencie.','adaptive-explain'));
+ const stateLabel=decision.decision||'Unknown';
+ const tone=stateLabel==='SUPPRESS_REPEATED_REPAIR'||stateLabel==='ESCALATE_TO_OPERATOR'?'warning':(stateLabel==='REUSE_VERIFIED_RUNBOOK'?'healthy':'unknown');
+ box.append(statusBadge(stateLabel,tone));
+ box.append(el('p','Režim: '+(decision.mode||'DISABLED')+' · autorita: none','muted'));
+ if(adaptive.memory_status)box.append(el('p','Pamäť: '+adaptive.memory_status,'muted'));
+ if(adaptive.last_successful_repair)box.append(el('p','Posledná úspešná oprava: '+String(adaptive.last_successful_repair.action_id||'neznáma')+' · stabilita '+String(adaptive.last_successful_repair.stability_seconds??'neznáma')+' s','muted'));
+ const prev=adaptive.previous_exact||[];
+ if(prev.length){
+  const ul=el('ul',undefined,'claim-list');
+  for(const row of prev.slice(0,5))ul.append(el('li',(row.outcome_state||'Unknown')+' · generácia '+String(row.generation)));
+  box.append(ul);
+ }else box.append(el('p','Žiadne presné historické epizódy pre tento cieľ.','muted'));
+ if(decision.rejected_alternatives?.length)box.append(el('p','Zamietnuté alternatívy: '+decision.rejected_alternatives.map(x=>x.action||x.reason).join(', '),'muted'));
+ box.append(el('p','Ďalšie overenie: '+(decision.next_verification||'collect_live_evidence'),'muted'));
+ const feedback=el('div',undefined,'adaptive-feedback');
+ for(const [verdict,label] of [['helpful','Užitočné'],['incorrect_diagnosis','Nesprávna diagnóza'],['incorrect_recommendation','Nesprávne odporúčanie'],['repair_unsuccessful','Oprava neúspešná'],['repair_successful','Oprava úspešná'],['additional_review_required','Vyžaduje ďalšiu kontrolu']]){
+  feedback.append(button(label,async()=>{
+   try{await request('/adaptive-recovery/feedback',{incident:item.id,generation:item.resolver?.generation||1,verdict,reason:label,site:item.site||item.event?.labels?.site||'legacy',target:item.event?.labels?.device||item.id,fingerprint:item.resolver?.fingerprint,decision:item.adaptive_recovery?.decision?.decision});}
+   catch(err){feedback.append(el('p',err.message||'Feedback sa nepodarilo uložiť.','error'));}
+  }));
+ }
+ box.append(feedback);
+ c.append(box);
  return c;
 }
 resolverIncidents=async function resolverIncidents(root){
@@ -1114,7 +1142,19 @@ resolverIncidents=async function resolverIncidents(root){
  resolvedSec.append(el('h2','Nedávno vyriešené'));
  const resolvedList=el('div');resolvedSec.append(resolvedList);
  const analyticsCard=card('Analytika (iba evidencia)','MTTD/MTTR sa nezobrazia bez dostatočných vzoriek.');
- root.append(activeSec,resolvedSec,analyticsCard);
+ const learned=card('Čo sa JARVIS naučil','Štatistiky zahŕňajú neznáme výsledky. Simulácia nie je dôkaz zabráneného výpadku.');
+ learned.classList.add('adaptive-learning');
+ root.append(activeSec,resolvedSec,analyticsCard,learned);
+ try{
+  const overview=await request('/adaptive-recovery');
+  const stats=overview.overview||{};
+  learned.append(el('p','Vzorka: '+String(stats.sample_size??'—')+' · okno '+String(stats.observation_window_seconds??'—')+' s','muted'));
+  learned.append(el('p','Overené obnovy: '+String(stats.verified_recoveries??'—')+' · relapsy: '+String(stats.relapse_rate??'—')+' · neznáme: '+String(stats.unknown_outcomes??'—'),'muted'));
+  learned.append(el('p','Potlačené opakovania: '+String(stats.suppressed_repeats??'—')+' · medián obnovy: '+String(stats.median_recovery_seconds??'—')+' s','muted'));
+  learned.append(el('p','Režim: '+String((overview.rollout||{}).mode||'DISABLED'),'muted'));
+ }catch(_e){
+  learned.append(el('p','Prehľad učenia je nedostupný. Nuly sa nezobrazujú ako úspech.','warning'));
+ }
  async function draw(){
   activeList.replaceChildren(skeletonPage());
   resolvedList.replaceChildren();
@@ -1369,7 +1409,9 @@ async function adaptiveModelRegistrySettings(parent){
  for(const [label,q] of [
   ['Čo sa stalo v noci?','What happened overnight?'],
   ['Čo je critical?','What is currently broken?'],
-  ['Stav WAN','WAN health evidence']
+  ['Stav WAN','WAN health evidence'],
+  ['Na čom závisí Plex?','Na čom závisí Plex?'],
+  ['Kde mám single point of failure?','Kde mám single point of failure?']
  ]){
   suggest.append(button(label,()=>navigate('jarvis',{q}),'chip'));
  }
@@ -1884,11 +1926,6 @@ resolverSettingsPage=async function resolverSettingsPage(root){
  });
  show(currentNavQuery().section||'general');
 };
-async function topologyCommandPage(root){
- pageHeader(root,'Topology','Observed links and enrolled dependencies — never fabricated.');
- navQuery={...(navQuery||{}),view:'topology'};
- await infrastructurePage(root);
-}
 async function monitoringCommandPage(root){
  pageHeader(root,'Monitoring','Grafana / Prometheus / Loki / platform health evidence.');
  const grid=el('div',undefined,'widget-grid');

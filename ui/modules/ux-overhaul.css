@@ -469,3 +469,13 @@ body.pic-shell .pic-more-search{margin-bottom:12px}
 html[data-theme=light] body.pic-shell{
   --bg:#f3f6fb;--bg2:#e8eef8;--surface:#fff;--raised:#eef3fb;--text:#0f1b2d;--muted:#5b6b86;--line:#c9d6ea;
 }
+.adaptive-decision,.adaptive-learning{margin-top:12px}
+.adaptive-feedback{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.adaptive-feedback button{min-height:44px}
+.topology-map{min-height:280px;border:1px solid var(--line);border-radius:var(--radius-md);overflow:hidden;touch-action:none;background:var(--surface)}
+.topology-svg{width:100%;height:320px;display:block}
+@media(max-width:767px){
+  .topology-toolbar{display:grid;grid-template-columns:1fr;gap:8px}
+  .topology-svg{height:240px}
+  .adaptive-feedback{flex-direction:column}
+}

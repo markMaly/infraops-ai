@@ -29,6 +29,7 @@ OPERATOR_CONFIG_CATALOG = {
     "INFRAOPS_JIRA_ENABLED": {"group": "flags", "type": "flag", "label": "Jira integration"},
     "INFRAOPS_JIRA_OPEN_ON_FIRING": {"group": "flags", "type": "flag", "label": "Jira early-open on firing"},
     "INFRAOPS_REQUIRE_DEVICE_FENCING": {"group": "flags", "type": "flag", "label": "Require device fencing", "restart_required": True, "read_only": True},
+    "INFRAOPS_ADAPTIVE_RECOVERY_MODE": {"group": "flags", "type": "string", "label": "Adaptive recovery mode (DISABLED/SHADOW/ENFORCED)"},
     # Enrollments (JSON)
     "INFRAOPS_FORWARD_RECOVERY_BINDINGS": {"group": "forward", "type": "json", "label": "Forward recovery bindings", "validator": "forward_bindings"},
     "INFRAOPS_SERVICE_RECOVERY_ENROLLMENT": {"group": "dns", "type": "json", "label": "DNS/service recovery enrollment", "validator": "service_recovery"},

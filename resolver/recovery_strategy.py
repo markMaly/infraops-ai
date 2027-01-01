@@ -77,14 +77,35 @@ def recovery_strategy_with_negatives(database,fingerprint,kind,device,operation,
         except Exception:
             checker=None
     blocked=False
-    if callable(checker):
+    unknown=False
+    lookup=globals().get("failed_attempt_lookup")
+    if lookup is None:
+        try:
+            lookup=importlib.import_module("resolver.learning_quality").failed_attempt_lookup
+        except Exception:
+            lookup=None
+    if callable(lookup):
+        try:
+            verdict=lookup(database,fingerprint,operation,target_hash,enrollment_digest,now)
+            if not isinstance(verdict,dict) or verdict.get("state") in ("MEMORY_UNAVAILABLE","INSUFFICIENT_EVIDENCE"):
+                unknown=True
+            blocked=bool(verdict.get("blocked")) if isinstance(verdict,dict) else True
+        except Exception:
+            unknown=True
+            blocked=True
+    elif callable(checker):
         try:
             blocked=checker(database,fingerprint,operation,target_hash,enrollment_digest,now)
         except Exception:
-            blocked=False
+            unknown=True
+            blocked=True
+    else:
+        unknown=True
+        blocked=True
     decision["failed_attempt_blocked"]=bool(blocked)
-    if blocked:
+    decision["failed_attempt_unknown"]=bool(unknown)
+    if blocked or unknown:
         decision["eligible_fast_path"]=False
         decision["strategy"]="diagnose_prior_failure"
-        decision["negative_memory"]="contextual_failed_attempt"
+        decision["negative_memory"]="contextual_failed_attempt" if blocked and not unknown else "unavailable_or_unknown"
     return decision

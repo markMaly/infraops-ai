@@ -27,7 +27,8 @@ def _strip_block(base: str, start: str, end: str) -> str:
 def build() -> Path:
     base = (UI / "index.html").read_text(encoding="utf-8")
     css = (MODULES / "ux-overhaul.css").read_text(encoding="utf-8").strip("\n")
-    js = (MODULES / "ux-overhaul.js").read_text(encoding="utf-8").strip("\n")
+    map_js = (MODULES / "infrastructure-map.js").read_text(encoding="utf-8").strip("\n")
+    js = map_js + "\n" + (MODULES / "ux-overhaul.js").read_text(encoding="utf-8").strip("\n")
 
     # Strip previous overhaul injections if re-run (must stay idempotent — R2).
     base = _strip_block(base, MARKER_CSS, MARKER_CSS_END)

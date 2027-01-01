@@ -282,6 +282,11 @@ class SqliteEventBus:
         self._shutdown = threading.Event()
         # EDA-009: outbox_id → fencing_token for claims with an in-flight handler.
         self._active_handler_claims: dict[int, int] = {}
+        # Active handler leases must not depend on the fence renewer alone.
+        self._active_delivery_renewals: dict[int, dict[str, Any]] = {}
+        # Drain publishes waiting-claim renewal here so the active handler renewer
+        # can protect later claims if the batch heartbeat is late.
+        self._renew_waiting_batch_claims: Callable[[], float | None] | None = None
         # ARCH-006 test hooks (allow_test_faults only): pre-write and pre-commit.
         self._dlq_resolve_pre_write_hook: Callable[[], None] | None = None
         self._dlq_resolve_pre_commit_hook: Callable[[], None] | None = None
@@ -897,6 +902,8 @@ class SqliteEventBus:
         *,
         _fail_after_append: bool = False,
         _admit: Callable[[sqlite3.Connection], None] | None = None,
+        _followups: Sequence[Mapping[str, Any]] | None = None,
+        _admit_duplicate_ok: bool = False,
     ) -> dict[str, Any]:
         """Persist + enqueue atomically when store and bus share one SQLite file.
 
@@ -932,7 +939,7 @@ class SqliteEventBus:
                     sequence = int(store_result["sequence"])
                     appended = bool(store_result.get("appended"))
                     row["sequence"] = sequence
-                    if _admit is not None and not appended:
+                    if _admit is not None and not appended and not _admit_duplicate_ok:
                         raise RuntimeError("incident_event_conflict")
                 if _fail_after_append:
                     raise RuntimeError("injected_crash_after_append")
@@ -950,7 +957,7 @@ class SqliteEventBus:
                     prior = json.loads(dup[1])
                     if not isinstance(prior, dict) or not _event_identity_matches(prior, row):
                         raise ValueError("event_id_identity_conflict")
-                    if _admit is not None:
+                    if _admit is not None and not _admit_duplicate_ok:
                         raise RuntimeError("incident_outbox_conflict")
                     db.execute("COMMIT")
                     return {
@@ -982,6 +989,36 @@ class SqliteEventBus:
                     ),
                 )
                 outbox_id = int(cur.lastrowid)
+                for follow in _followups or ():
+                    follow_row = SqliteEventStore.normalize_event(follow)
+                    follow_store = self.store.append_on_connection(db, follow_row) if self.persist_on_publish else {"row": follow_row, "sequence": follow_row.get("sequence") or 0, "appended": False}
+                    follow_row = dict(follow_store.get("row") or follow_row)
+                    follow_sequence = int(follow_store.get("sequence") or follow_row.get("sequence") or 0)
+                    follow_row["sequence"] = follow_sequence
+                    follow_dup = db.execute(
+                        "SELECT outbox_id FROM bus_outbox WHERE event_id=? ORDER BY outbox_id ASC LIMIT 1",
+                        (str(follow_row["event_id"]),),
+                    ).fetchone()
+                    if follow_dup:
+                        raise RuntimeError("incident_outbox_conflict")
+                    db.execute(
+                        """
+                        INSERT INTO bus_outbox(
+                            event_id, sequence, aggregate_id, body, created_at,
+                            available_at, attempts, status, schema_version,
+                            claimed_by, lease_expires_at, fencing_token
+                        ) VALUES (?,?,?,?,?,?,0,'pending',?,NULL,NULL,0)
+                        """,
+                        (
+                            str(follow_row["event_id"]),
+                            follow_sequence,
+                            str(follow_row.get("subject") or follow_row.get("aggregate_id") or "unknown"),
+                            json.dumps(follow_row, sort_keys=True, default=str),
+                            now,
+                            now,
+                            str(follow_row.get("schema_version") or EVENT_SCHEMA_VERSION),
+                        ),
+                    )
                 db.execute("COMMIT")
             except Exception:
                 db.execute("ROLLBACK")
@@ -2433,6 +2470,15 @@ class SqliteEventBus:
             require_outbox_ownership=outbox_id is not None,
         )
         delivery_holder.append(delivery)
+        if outbox_id is not None:
+            with self._lock:
+                self._active_delivery_renewals[int(outbox_id)] = {
+                    "consumer_id": cid,
+                    "event_id": event_id,
+                    "consumer_fence": claim_token,
+                    "outbox_id": int(outbox_id),
+                    "outbox_fence": int(outbox_fence) if outbox_fence is not None else None,
+                }
         renew_stop = threading.Event()
         renew_ready = threading.Event()
         last_lease_expires_at = float(claimed_delivery.get("lease_expires_at") or 0.0)
@@ -2482,6 +2528,16 @@ class SqliteEventBus:
                     if renewed.get("lease_expires_at") is not None:
                         last_lease_expires_at = float(renewed["lease_expires_at"])
                         delivery.extend_deadline(last_lease_expires_at)
+                    # Waiting batch claims must not depend on the heartbeat thread
+                    # alone. This renewer is already running for the active handler.
+                    waiting_renew = self._renew_waiting_batch_claims
+                    if waiting_renew is not None and not self._shutdown.is_set():
+                        try:
+                            waiting_renew()
+                        except Exception:
+                            # A waiting-claim renew failure is recorded by the
+                            # drain path. It must not cancel the active handler.
+                            pass
                     if first_cycle:
                         renew_ready.set()
                         first_cycle = False
@@ -2561,6 +2617,9 @@ class SqliteEventBus:
                 if renew_thread is not None:
                     with self._lock:
                         self._renewal_threads.discard(renew_thread)
+                if outbox_id is not None:
+                    with self._lock:
+                        self._active_delivery_renewals.pop(int(outbox_id), None)
                 self._semaphore.release()
 
         if handler_error is None:
@@ -2850,50 +2909,106 @@ class SqliteEventBus:
         }
         heartbeat_failed = failed_batch_renew
 
-        def _heartbeat_claimed_outbox() -> None:
-            wait_s = renewal_interval_seconds(self.lease_seconds)
-            next_renew_at = time.monotonic() + wait_s
-            while not heartbeat_stop.is_set() and not self._shutdown.is_set():
-                remaining_wait = next_renew_at - time.monotonic()
-                if remaining_wait > 0:
-                    # Wake promptly on drain teardown; do not busy-poll.
-                    heartbeat_stop.wait(min(remaining_wait, 0.2))
+        pending_deadlines: dict[int, float] = {}
+
+        def _renew_pending_claims() -> float | None:
+            """Renew waiting batch claims. Pending ownership must not depend on handler progress."""
+            with self._lock:
+                snapshot = list(pending_claimed.items())
+                active = set(self._active_handler_claims)
+            soonest = None
+            for claimed_oid, claimed_tok in snapshot:
+                if claimed_oid in active:
                     continue
-                next_renew_at = time.monotonic() + wait_s
                 with self._lock:
-                    snapshot = list(pending_claimed.items())
-                    active = set(self._active_handler_claims)
-                for claimed_oid, claimed_tok in snapshot:
-                    if claimed_oid in active:
+                    if claimed_oid not in pending_claimed:
                         continue
+                try:
+                    renewed = self.renew_lease(
+                        claimed_oid, claimed_tok, record_failure=False
+                    )
+                except Exception as exc:  # noqa: BLE001
                     with self._lock:
-                        if claimed_oid not in pending_claimed:
-                            continue
-                    try:
-                        renewed = self.renew_lease(
-                            claimed_oid, claimed_tok, record_failure=False
+                        heartbeat_failed[claimed_oid] = (
+                            f"renew_exception:{type(exc).__name__}:{exc}"
                         )
-                    except Exception as exc:  # noqa: BLE001
-                        with self._lock:
-                            heartbeat_failed[claimed_oid] = (
-                                f"renew_exception:{type(exc).__name__}:{exc}"
-                            )
-                            pending_claimed.pop(claimed_oid, None)
+                        pending_claimed.pop(claimed_oid, None)
+                        pending_deadlines.pop(claimed_oid, None)
+                        self._metrics.fenced_rejects += 1
+                        self._metrics.lease_renewal_failures += 1
+                    continue
+                if not renewed.get("renewed"):
+                    reason = str(
+                        renewed.get("reason") or "outbox_claim_renew_failed"
+                    )
+                    with self._lock:
+                        pending_claimed.pop(claimed_oid, None)
+                        pending_deadlines.pop(claimed_oid, None)
+                        # A row that already left processing is no longer a
+                        # heartbeat target; do not treat that as lease loss.
+                        if reason not in {"not_processing"}:
+                            heartbeat_failed[claimed_oid] = reason
                             self._metrics.fenced_rejects += 1
                             self._metrics.lease_renewal_failures += 1
-                        continue
-                    if not renewed.get("renewed"):
-                        reason = str(
-                            renewed.get("reason") or "outbox_claim_renew_failed"
-                        )
+                    continue
+                expires = renewed.get("lease_expires_at")
+                if expires is not None:
+                    deadline = float(expires)
+                    pending_deadlines[claimed_oid] = deadline
+                    remaining = deadline - time.time()
+                    soonest = remaining if soonest is None else min(soonest, remaining)
+            # The drain thread is inside the handler, and the batch skip above
+            # leaves the active claim on the fence renewer alone. Renew it here
+            # too so one stalled renewer cannot expire a live handler lease.
+            # An already-expired lease still fails closed inside renew_delivery_leases.
+            with self._lock:
+                active_specs = list(self._active_delivery_renewals.items())
+            for active_oid, spec in active_specs:
+                try:
+                    active_renewed = self.renew_delivery_leases(
+                        consumer_id=spec["consumer_id"],
+                        event_id=spec["event_id"],
+                        consumer_fence=spec["consumer_fence"],
+                        outbox_id=spec["outbox_id"],
+                        outbox_fence=spec["outbox_fence"],
+                    )
+                except Exception:
+                    continue
+                if not active_renewed.get("renewed"):
+                    reason = str(active_renewed.get("reason") or "consumer_claim_renew_failed")
+                    if reason not in {"not_processing", "consumer_claim_renew_failed"}:
                         with self._lock:
-                            pending_claimed.pop(claimed_oid, None)
-                            # A row that already left processing is no longer a
-                            # heartbeat target; do not treat that as lease loss.
-                            if reason not in {"not_processing"}:
-                                heartbeat_failed[claimed_oid] = reason
-                                self._metrics.fenced_rejects += 1
-                                self._metrics.lease_renewal_failures += 1
+                            heartbeat_failed[int(active_oid)] = reason
+                            self._metrics.fenced_rejects += 1
+                            self._metrics.lease_renewal_failures += 1
+                    continue
+                expires = active_renewed.get("lease_expires_at")
+                if expires is not None:
+                    remaining = float(expires) - time.time()
+                    soonest = remaining if soonest is None else min(soonest, remaining)
+            return soonest
+
+        self._renew_waiting_batch_claims = _renew_pending_claims
+
+        def _heartbeat_claimed_outbox() -> None:
+            # Renew immediately. Waiting a full interval first lets a short lease
+            # expire before the heartbeat has protected later claims.
+            while not heartbeat_stop.is_set() and not self._shutdown.is_set():
+                remaining = _renew_pending_claims()
+                wait_s = next_renewal_wait_seconds(
+                    lease_seconds=self.lease_seconds,
+                    remaining_wall_seconds=remaining,
+                )
+                # Wake for drain completion or shutdown. Waiting only on
+                # heartbeat_stop leaves shutdown blocked until the handler's
+                # own timeout, and the active claim is no longer processing.
+                deadline = time.monotonic() + wait_s
+                while not heartbeat_stop.is_set() and not self._shutdown.is_set():
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    if heartbeat_stop.wait(min(0.05, left)):
+                        break
 
         heartbeat_thread: threading.Thread | None = None
         if pending_claimed:
@@ -2908,8 +3023,9 @@ class SqliteEventBus:
 
         try:
                 for outbox_id, event_id, sequence, aggregate_id, body, attempts, fencing_token in claimed:
-                    with self._lock:
-                        pending_claimed.pop(int(outbox_id), None)
+                    # Refresh waiting claims on the drain thread before this row
+                    # starts. Heartbeat remains responsible while the handler runs.
+                    _renew_pending_claims()
                     if self._shutdown.is_set():
                         # EDA-009: requeue idle remaining claims; keep any active handler claims.
                         with self._lock:
@@ -2923,6 +3039,9 @@ class SqliteEventBus:
                     agg = str(aggregate_id)
                     token = int(fencing_token)
                     if int(outbox_id) in failed_batch_renew:
+                        with self._lock:
+                            pending_claimed.pop(int(outbox_id), None)
+                            pending_deadlines.pop(int(outbox_id), None)
                         # Confirmed lease loss / failed batch renew: never dispatch.
                         # Do not renew again here — that would attempt to resurrect.
                         reason = failed_batch_renew[int(outbox_id)]
@@ -2961,6 +3080,9 @@ class SqliteEventBus:
                         )
                         continue
                     if agg in blocked_aggregates:
+                        with self._lock:
+                            pending_claimed.pop(int(outbox_id), None)
+                            pending_deadlines.pop(int(outbox_id), None)
                         # Preserve per-aggregate order under retry: do not leapfrog.
                         self._complete_outbox(
                             outbox_id=int(outbox_id),
@@ -2977,6 +3099,9 @@ class SqliteEventBus:
                         event["sequence"] = sequence
 
                     if not consumers:
+                        with self._lock:
+                            pending_claimed.pop(int(outbox_id), None)
+                            pending_deadlines.pop(int(outbox_id), None)
                         # Do not mark done when no handlers are registered — leave recoverable.
                         self._complete_outbox(
                             outbox_id=int(outbox_id),
@@ -2990,12 +3115,17 @@ class SqliteEventBus:
                         continue
 
                     # Mark claim active before handlers run (EDA-009 retention under shutdown).
+                    # Keep the row in the pending set until this handoff renew succeeds,
+                    # so the heartbeat still covers the gap before the handler renewer starts.
                     with self._lock:
                         self._active_handler_claims[int(outbox_id)] = token
                     # EDA-010: refresh the outbox lease immediately after claim. Delivery
                     # setup must not be the first renew — scheduler delay can exceed a
                     # short lease and EDA-011 then correctly refuses the expired renew.
                     claimed_renew = self.renew_lease(int(outbox_id), token)
+                    with self._lock:
+                        pending_claimed.pop(int(outbox_id), None)
+                        pending_deadlines.pop(int(outbox_id), None)
                     if not claimed_renew.get("renewed"):
                         self._complete_outbox(
                             outbox_id=int(outbox_id),
@@ -3144,6 +3274,7 @@ class SqliteEventBus:
                             self._active_handler_claims.pop(int(outbox_id), None)
 
         finally:
+            self._renew_waiting_batch_claims = None
             heartbeat_stop.set()
             if heartbeat_thread is not None and heartbeat_thread.is_alive():
                 heartbeat_thread.join(

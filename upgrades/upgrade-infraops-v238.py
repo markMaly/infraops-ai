@@ -461,6 +461,24 @@ V238_INTELLIGENT_GET = '''
                 return self.respond(200,json.dumps(report,default=str))
             except Exception:
                 return self.respond(503,json.dumps({'error':'capacity_predictions_unavailable','authority':'none','forecasts':[],'enabled':False}))
+        if self.path.split('?',1)[0]=='/adaptive-recovery':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                stats=adaptive_learning_stats(DB) if 'adaptive_learning_stats' in globals() else {'authority':'none','memory_status':'unavailable'}
+                metrics=adaptive_metrics_snapshot(DB) if 'adaptive_metrics_snapshot' in globals() else {}
+                mode=adaptive_recovery_config() if 'adaptive_recovery_config' in globals() else {'mode':'DISABLED'}
+                return self.respond(200,json.dumps({'overview':stats,'metrics':metrics,'rollout':mode,'section':'Čo sa JARVIS naučil','authority':'none','production_go':False},default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'adaptive_recovery_unavailable','authority':'none'}))
+        if self.path.split('?',1)[0]=='/dependency-intelligence':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                view=dependency_map_view(DB) if 'dependency_map_view' in globals() else {'nodes':[],'edges':[],'authority':'none'}
+                return self.respond(200,json.dumps(view,default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'dependency_intelligence_unavailable','authority':'none','nodes':[],'edges':[]}))
         if self.path.split('?',1)[0]=='/incident-center':
             if not self.application_admin_authorized():
                 return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
@@ -625,6 +643,61 @@ V238_INTELLIGENT_GET = '''
 '''
 
 V238_INTELLIGENT_POST = '''
+        if self.path=='/adaptive-recovery/feedback':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                allowed={'incident','generation','verdict','reason','site','target','decision','fingerprint'}
+                if not isinstance(body,dict) or set(body)-allowed or not {'incident','generation','verdict','site'}<=set(body):
+                    return self.respond(400,json.dumps({'error':'invalid_feedback'}))
+                operator=None
+                if 'application_session_identity' in globals():
+                    operator=application_session_identity(self)
+                operator=operator or 'authenticated-administrator'
+                result=adaptive_feedback_record(DB,body['incident'],body['generation'],body['verdict'],body.get('reason') or '',operator=operator,decision=body.get('decision'),target=body.get('target'),site=body.get('site'),fingerprint=body.get('fingerprint'))
+                return self.respond(200,json.dumps(result,default=str))
+            except ValueError:
+                return self.respond(400,json.dumps({'error':'invalid_feedback','authority':'none'}))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'adaptive_feedback_unavailable','authority':'none'}))
+        if self.path=='/dependency-intelligence/what-if':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                graph=dependency_graph_load(DB) if 'dependency_graph_load' in globals() else {'nodes':[],'edges':[]}
+                result=dependency_what_if(graph,body.get('question') if isinstance(body,dict) else None,body.get('targets') if isinstance(body,dict) else [],body.get('health') if isinstance(body,dict) else None)
+                return self.respond(200,json.dumps(result,default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'what_if_unavailable','simulation_only':True,'physical_changes':False,'authority':'none'}))
+        if self.path=='/dependency-intelligence/ask':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                graph=dependency_graph_load(DB) if 'dependency_graph_load' in globals() else {'nodes':[],'edges':[]}
+                result=dependency_nl_answer(body.get('question') if isinstance(body,dict) else '',graph,body.get('health') if isinstance(body,dict) else None,provider_available=body.get('provider_available') is not False if isinstance(body,dict) else True)
+                return self.respond(200,json.dumps(result,default=str))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'dependency_answer_unavailable','invented':False,'authority':'none'}))
+        if self.path=='/dependency-intelligence/candidate':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                result=dependency_candidate_decide(DB,body.get('candidate_id'),body.get('action'))
+                return self.respond(200,json.dumps(result,default=str))
+            except ValueError:
+                return self.respond(400,json.dumps({'error':'invalid_candidate'}))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'candidate_unavailable'}))
+        if self.path=='/dependency-intelligence/correction':
+            if not self.application_admin_authorized():
+                return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
+            try:
+                result=dependency_correct(DB,body.get('edge_id'),body.get('action'),body.get('payload'))
+                return self.respond(200,json.dumps(result,default=str))
+            except ValueError:
+                return self.respond(400,json.dumps({'error':'invalid_correction'}))
+            except Exception:
+                return self.respond(503,json.dumps({'error':'correction_unavailable'}))
         if self.path=='/model-registry':
             if not self.application_admin_authorized():
                 return self.respond(403,json.dumps({'error':'Administrator authorization required','authority':'none'}))
@@ -768,6 +841,7 @@ def _intelligent_infrastructure_modules() -> str:
         "domain/contracts/catalog",
         # JARVIS 3.0 P2-C: infrastructure event projections + durable identity fields.
         "domain/contracts/events",
+        "domain/contracts/recovery_lifecycle_events",
         # JARVIS 3.0 P2-H / P2-C: EventStorePort must survive flatten for generated runtime.
         "domain/contracts/event_store",
         # JARVIS 3.0 P2-G: EventBusPort (no concrete brokers in flatten).
@@ -805,8 +879,57 @@ def _intelligent_infrastructure_modules() -> str:
         "application/use_cases/unified_infrastructure_context",
         "application/use_cases/hybrid_ai_optimization",
         "application/use_cases/cascade_protection",
+        # JARVIS 3.1: adaptive recovery and dependency intelligence. Flatten-safe;
+        # runtime.py resolves these globals at call time. Default mode DISABLED.
+        "application/ports/recovery_memory",
+        "application/ports/dependency_graph",
+        "domain/contracts/observation_clock",
+        "domain/recovery/identity",
+        "domain/recovery/decisions",
+        "application/services/recovery_settings",
+        "application/ports/recovery_events",
+        "infrastructure/persistence/recovery_memory",
+        "infrastructure/monitoring/recovery_metrics",
+        "domain/dependencies/model",
+        "domain/dependencies/evaluation",
+        "domain/dependencies/language",
+        "infrastructure/persistence/dependency_graph",
+        "infrastructure/adapters/dependency_observations",
+        "application/use_cases/dependency_analysis",
+        "application/use_cases/adaptive_recovery",
+        "application/use_cases/recovery_lifecycle",
+        # Generated runtime flattens package imports away. The existing SQLite
+        # Event Bus and the contracts it needs must be globals before attach.
+        "domain/contracts/bus_policy",
+        "domain/contracts/bus_state_machine",
+        "domain/contracts/protected_uow",
+        "domain/contracts/delivery_fence",
+        "domain/contracts/compensation_evidence",
+        "domain/contracts/projection_effects",
+        "domain/contracts/persistence_outcome",
+        "infrastructure/persistence/event_store",
+        "infrastructure/persistence/lease_renewal",
+        "infrastructure/persistence/bus_test_faults",
+        "infrastructure/persistence/sqlite_event_bus",
+        "infrastructure/persistence/recovery_event_bus",
+        "application/use_cases/recovery_runtime_hooks",
+        "application/use_cases/dependency_conversation",
+        "infrastructure/monitoring/recovery_observations",
     ):
         parts.append(_load(name))
+    # event_store reads DR_EVENT_TYPES. Flattening disaster_recovery.py would
+    # redefine Authority, _SHA256, and _require_nonempty with different bodies.
+    # Read the contract from disk. Generation jobs do not put the repo root on
+    # sys.path, so this module cannot import resolver.
+    dr_source = (ROOT / "resolver" / "domain" / "contracts" / "disaster_recovery.py").read_text(encoding="utf-8")
+    dr_types = None
+    for node in ast.parse(dr_source).body:
+        if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "DR_EVENT_TYPES" for target in node.targets):
+            dr_types = ast.literal_eval(node.value)
+            break
+    if not isinstance(dr_types, tuple) or not dr_types:
+        raise RuntimeError("dr_event_types_missing")
+    parts.append("DR_EVENT_TYPES = " + repr(dr_types))
     parts.append(
         "def migrate_v238_intelligent_infrastructure(database):\n"
         "    hybrid=ensure_hybrid_ai_schema(database)\n"
@@ -1165,6 +1288,11 @@ def patch_agent(source: str) -> str:
         source,
         '"version":"2.37"',
         '"version":"2.38"',
+    )
+    source = once_if_present(
+        source,
+        "with LOCK: answer=chat(msg,sid)",
+        "with LOCK: answer=(dependency_chat_answer(msg,sid) if 'dependency_chat_answer' in globals() else chat(msg,sid))",
     )
     source = once_if_present(source, "'version': '2.37'", "'version': '2.38'")
     # F-01 dual /ready (probe + full) embeds two spaced version literals — bump all.

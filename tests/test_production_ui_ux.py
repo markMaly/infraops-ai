@@ -155,7 +155,11 @@ class ProductionUiUxTests(unittest.TestCase):
 
         # Re-read after possible prior build_ui mutations in this process.
         ui = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
-        modules_js = (ROOT / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="utf-8")
+        modules_js = (
+            (ROOT / "ui" / "modules" / "infrastructure-map.js").read_text(encoding="utf-8").strip()
+            + "\n"
+            + (ROOT / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="utf-8")
+        )
         modules_css = (ROOT / "ui" / "modules" / "ux-overhaul.css").read_text(encoding="utf-8")
         embedded_js = _between(ui, "/* __UX_OVERHAUL_JS__ */", "/* __UX_OVERHAUL_JS_END__ */")
         embedded_css = _between(ui, "/* __UX_OVERHAUL_CSS__ */", "/* __UX_OVERHAUL_CSS_END__ */")

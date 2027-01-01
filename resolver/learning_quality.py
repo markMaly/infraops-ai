@@ -76,6 +76,31 @@ def learning_review_summary(database):
         counts[row["label"]]=counts.get(row["label"],0)+1
     return {"episodes":len(rows),"labels":counts,"training_ready":False,"requires_human_curation":True,"authority":"none"}
 
+def failed_attempt_record_on(db,fingerprint,operation,target_hash,enrollment_digest,reason,now=None):
+    """Write negative memory on an existing connection so the outer transaction stays single-writer."""
+    import re
+    now=time.time() if now is None else now
+    if not isinstance(fingerprint,str) or not fingerprint or len(fingerprint)>256:
+        raise ValueError("Invalid failed attempt fingerprint")
+    if not isinstance(operation,str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}",operation):
+        raise ValueError("Invalid failed attempt operation")
+    if not isinstance(target_hash,str) or not re.fullmatch(r"[a-f0-9]{64}",target_hash):
+        raise ValueError("Invalid failed attempt target")
+    if not isinstance(enrollment_digest,str) or not re.fullmatch(r"[a-f0-9]{64}",enrollment_digest):
+        raise ValueError("Invalid failed attempt enrollment digest")
+    if not isinstance(reason,str) or reason not in ("escalated","verification_failed","degraded","ineffective","incorrect_hypothesis"):
+        raise ValueError("Invalid failed attempt reason")
+    if type(now) not in (int,float) or not math.isfinite(now) or now<0:
+        raise ValueError("Invalid failed attempt time")
+    db.execute("""CREATE TABLE IF NOT EXISTS failed_attempt_memory (
+        seq INTEGER PRIMARY KEY,fingerprint TEXT NOT NULL,operation TEXT NOT NULL,target_hash TEXT NOT NULL,
+        enrollment_digest TEXT NOT NULL,reason TEXT NOT NULL,observed REAL NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS failed_attempt_lookup ON failed_attempt_memory(fingerprint,operation,target_hash,enrollment_digest,observed)")
+    db.execute("INSERT INTO failed_attempt_memory(fingerprint,operation,target_hash,enrollment_digest,reason,observed) VALUES (?,?,?,?,?,?)",
+               (fingerprint,operation,target_hash,enrollment_digest,reason,now))
+    db.execute("DELETE FROM failed_attempt_memory WHERE seq <= (SELECT COALESCE(MAX(seq),0)-5000 FROM failed_attempt_memory)")
+    return True
+
 def failed_attempt_record(database,fingerprint,operation,target_hash,enrollment_digest,reason,now=None):
     """Persist contextual negative knowledge. Fingerprint alone never bans an action."""
     import re
@@ -93,14 +118,31 @@ def failed_attempt_record(database,fingerprint,operation,target_hash,enrollment_
     if type(now) not in (int,float) or not math.isfinite(now) or now<0:
         raise ValueError("Invalid failed attempt time")
     with closing(sqlite3.connect(database)) as db,db:
-        db.execute("""CREATE TABLE IF NOT EXISTS failed_attempt_memory (
-            seq INTEGER PRIMARY KEY,fingerprint TEXT NOT NULL,operation TEXT NOT NULL,target_hash TEXT NOT NULL,
-            enrollment_digest TEXT NOT NULL,reason TEXT NOT NULL,observed REAL NOT NULL)""")
-        db.execute("CREATE INDEX IF NOT EXISTS failed_attempt_lookup ON failed_attempt_memory(fingerprint,operation,target_hash,enrollment_digest,observed)")
-        db.execute("INSERT INTO failed_attempt_memory(fingerprint,operation,target_hash,enrollment_digest,reason,observed) VALUES (?,?,?,?,?,?)",
-                   (fingerprint,operation,target_hash,enrollment_digest,reason,now))
-        db.execute("DELETE FROM failed_attempt_memory WHERE seq <= (SELECT COALESCE(MAX(seq),0)-5000 FROM failed_attempt_memory)")
-    return True
+        return failed_attempt_record_on(db,fingerprint,operation,target_hash,enrollment_digest,reason,now)
+
+def failed_attempt_lookup(database,fingerprint,operation,target_hash,enrollment_digest,now=None,window=7*86400):
+    """Distinguish a verified empty lookup from unavailable history."""
+    import re
+    now=time.time() if now is None else now
+    if not isinstance(fingerprint,str) or not isinstance(operation,str) or not isinstance(target_hash,str) or not isinstance(enrollment_digest,str):
+        return {"state":"INSUFFICIENT_EVIDENCE","blocked":True,"reason":"invalid_identity"}
+    if not re.fullmatch(r"[a-f0-9]{64}",target_hash) or not re.fullmatch(r"[a-f0-9]{64}",enrollment_digest):
+        return {"state":"INSUFFICIENT_EVIDENCE","blocked":True,"reason":"invalid_identity"}
+    if type(now) not in (int,float) or not math.isfinite(now) or type(window) not in (int,float) or not 60<=window<=30*86400:
+        return {"state":"INSUFFICIENT_EVIDENCE","blocked":True,"reason":"invalid_window"}
+    try:
+        with closing(sqlite3.connect(database)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='failed_attempt_memory'").fetchone():
+                return {"state":"MEMORY_UNAVAILABLE","blocked":True,"reason":"failed_attempt_table_absent"}
+            row=db.execute("""SELECT reason,observed FROM failed_attempt_memory
+                WHERE fingerprint=? AND operation=? AND target_hash=? AND enrollment_digest=?
+                  AND observed BETWEEN ? AND ? ORDER BY observed DESC LIMIT 1""",
+                (fingerprint,operation,target_hash,enrollment_digest,now-window,now+5)).fetchone()
+    except sqlite3.Error:
+        return {"state":"MEMORY_UNAVAILABLE","blocked":True,"reason":"memory_unavailable"}
+    if not row:
+        return {"state":"EMPTY","blocked":False,"reason":None}
+    return {"state":"VERIFIED_FAILURE","blocked":True,"reason":row[0],"observed":row[1]}
 
 def failed_attempt_blocks(database,fingerprint,operation,target_hash,enrollment_digest,now=None,window=7*86400):
     """Block only when the same action, target and enrollment digest failed recently."""

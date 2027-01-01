@@ -73,6 +73,14 @@ def resolver_init():
 			quarantine_orphaned_reservations(db,time.time())
 		if 'halt_interrupted_plans' in globals():
 			halt_interrupted_plans(db,time.time())
+		if 'adaptive_recovery_ensure_schema' in globals():
+			adaptive_recovery_ensure_schema(db)
+		if 'dependency_intelligence_ensure_schema' in globals():
+			dependency_intelligence_ensure_schema(db)
+		if 'dependency_ports_ready' in globals():
+			ready=dependency_ports_ready()
+			if not ready.get('ready'):
+				print('Dependency ports missing:', ','.join(ready.get('missing') or []), flush=True)
 
 
 def _resume_completed_forward_dispatch(db,ident,generation,operation):
@@ -393,6 +401,7 @@ def resolver_move(ident, generation, phase, detail, *, expected_phase=None, veri
 	allowed = {'operation', 'attempts', 'attempt_at', 'next_at'}
 	if set(values) - allowed:
 		raise ValueError('Invalid transition field')
+	pending_adaptive_failure=None
 	with resolver_database.connect(DB) as db:
 		db.execute('BEGIN IMMEDIATE')
 		current=db.execute('SELECT generation,phase FROM resolver_cases WHERE id=?',(ident,)).fetchone()
@@ -430,20 +439,21 @@ def resolver_move(ident, generation, phase, detail, *, expected_phase=None, veri
 				if case:
 					db.execute('INSERT OR IGNORE INTO resolver_outcomes VALUES (?,?,?,?,?,?,?,?)',
 						(ident, generation, case[0], 'escalated', case[1], case[2], str(detail)[:1000], time.time()))
-					if case[2] and 'failed_attempt_record' in globals():
+					recorder=globals().get('adaptive_runtime_record_escalation')
+					if case[2] and callable(recorder) and ('failed_attempt_record_on' in globals() or 'failed_attempt_record' in globals()):
 						try:
-							import os
-							row=db.execute("SELECT target FROM recovery_reservation_history WHERE incident=? AND generation=? AND dispatch=? ORDER BY observed DESC LIMIT 1",(ident,generation,case[2])).fetchone() if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recovery_reservation_history'").fetchone() else None
-							target_key=row[0] if row and isinstance(row[0],str) else 'operation:'+str(case[2])[:100]
-							operation_name=target_key.split(':',1)[0] if ':' in target_key else 'dispatched_repair'
-							if re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}',operation_name):
-								failed_attempt_record(DB,case[0],operation_name,hashlib.sha256(target_key.encode()).hexdigest(),hashlib.sha256(json.dumps(json.loads(os.environ.get('INFRAOPS_DEPENDENCIES','{}')),sort_keys=True,separators=(',',':')).encode()).hexdigest(),'escalated',time.time())
+							pending_adaptive_failure=recorder(db,ident,generation,case[2],case[0],globals(),time.time())
 						except Exception:
-							pass
+							resolver_log(db,ident,'failed_attempt_record_error',{'generation':generation,'reason':'negative_memory_write_failed'})
 			if 'settle_recovery_reservation' in globals():
 				settle_recovery_reservation(db,ident,generation,phase,time.time())
 			state = 'resolved' if phase == 'resolved' else 'analysis_incomplete' if phase == 'escalated' else phase
 			db.execute('UPDATE incidents SET state=?,updated=? WHERE id=?', (state, time.time(), ident))
+	if pending_adaptive_failure and 'adaptive_memory_record' in globals():
+		try:
+			adaptive_memory_record(DB,pending_adaptive_failure,time.time())
+		except (ValueError,TypeError,sqlite3.Error):
+			pass
 	return bool(changed) and not plan_denied
 
 
@@ -2029,7 +2039,18 @@ def resolver_service_verified(c,target,observation,*,service_action=None):
 		if 'preventive_mark_verified' in globals() and preventive_mark_verified(db,ident,generation):
 			resolver_log(db,ident,'preventive_lifecycle_verified',{'generation':generation})
 		return True
-	return resolver_move(ident,generation,'verification_review','Independent application health verified.',expected_phase=c['phase'],verification_writer=write_proof,next_at=time.time())
+	moved=resolver_move(ident,generation,'verification_review','Independent application health verified.',expected_phase=c['phase'],verification_writer=write_proof,next_at=time.time())
+	opener=globals().get('adaptive_runtime_open_verified_episode')
+	if moved and c['operation'] and callable(opener):
+		try:
+			opener(DB,c,target,globals(),time.time())
+		except (ValueError,TypeError,KeyError,sqlite3.Error):
+			with resolver_database.connect(DB) as db:
+				resolver_log(db,ident,'adaptive_memory_open_failed',{'generation':generation,'reason':'recovery_memory_not_created'})
+	elif moved and c['operation'] and 'adaptive_recovery_open_episode' in globals():
+		with resolver_database.connect(DB) as db:
+			resolver_log(db,ident,'adaptive_memory_open_failed',{'generation':generation,'reason':'recovery_episode_hook_missing'})
+	return moved
 
 
 def resolver_has_bound_repair_plan(ident,generation):
@@ -2191,6 +2212,11 @@ def resolver_service_tick(c,target,settings):
 	if c['attempts']>=1:
 		resolver_move(ident,generation,'escalated','Service proposal already attempted; no automatic replay.')
 		return
+	if 'adaptive_pre_dispatch_guard' in globals():
+		guard=adaptive_pre_dispatch_guard(DB,c,target,settings)
+		if guard.get('allow') is not True:
+			resolver_move(ident,generation,'escalated' if guard.get('reason')=='emergency_stop' else 'resolving','Adaptive recovery held dispatch: '+str(guard.get('reason') or 'blocked'),next_at=time.time()+30)
+			return
 	dispatch=hashlib.sha256((ident+':service:'+str(generation)).encode()).hexdigest()
 	if not resolver_reserve_target(c,'service',target['device'],dispatch):
 		return
@@ -2408,6 +2434,11 @@ def resolver_docker_tick(c,target,settings):
 	if state.get('status')!='exited' or state.get('running') is not False or probe['status']!='unhealthy' or not isinstance(state.get('id'),str) or not re.fullmatch(r'[a-f0-9]{64}',state['id']):
 		resolver_move(ident,generation,'resolving','Container failure not independently confirmed.',next_at=time.time()+30)
 		return
+	if 'adaptive_pre_dispatch_guard' in globals():
+		guard=adaptive_pre_dispatch_guard(DB,c,{'kind':'docker','device':target['service'],'service':target['service']},settings)
+		if guard.get('allow') is not True:
+			resolver_move(ident,generation,'resolving','Adaptive recovery held container dispatch: '+str(guard.get('reason') or 'blocked'),next_at=time.time()+30)
+			return
 	dispatch=hashlib.sha256((ident+':docker:'+str(generation)).encode()).hexdigest()
 	if not resolver_reserve_target(c,'docker',target['service'],dispatch):
 		return
@@ -3262,11 +3293,42 @@ def resolver_forward_reconciliation_tick():
 
 
 def resolver_tick(*, runtime_ports=None):
+	import os
+	if 'attach_recovery_event_bus' in globals():
+		try:
+			attach_recovery_event_bus(DB)
+		except (ValueError,TypeError,KeyError,sqlite3.Error,RuntimeError,OSError):
+			print('Recovery event bus unavailable',flush=True)
+	if 'adaptive_runtime_maintenance_tick' in globals():
+		maintenance=adaptive_runtime_maintenance_tick(
+			DB,
+			resolver_adaptive_stability_sample if 'resolver_adaptive_stability_sample' in globals() else None,
+			adaptive_recovery_mode if 'adaptive_recovery_mode' in globals() else None,
+			adaptive_recovery_config if 'adaptive_recovery_config' in globals() else None,
+			dependency_refresh if 'dependency_refresh' in globals() else None,
+			None,
+			adaptive_process_stability_due if 'adaptive_process_stability_due' in globals() else None,
+		)
+		for result in maintenance.get('stability') or []:
+			finalized=result.get('finalized') or {}
+			if finalized and finalized.get('updated') is not True:
+				print('Adaptive learning gap:', finalized.get('reason'), flush=True)
+		if maintenance.get('stability_error'):
+			print('Adaptive stability observation unavailable',flush=True)
+		if maintenance.get('refresh_error'):
+			print('Dependency intelligence refresh unavailable',flush=True)
+	elif 'adaptive_process_stability_due' in globals():
+		try:
+			for result in adaptive_process_stability_due(DB,resolver_adaptive_stability_sample if 'resolver_adaptive_stability_sample' in globals() else None,adaptive_recovery_mode if 'adaptive_recovery_mode' in globals() else None):
+				finalized=result.get('finalized') or {}
+				if finalized and finalized.get('updated') is not True:
+					print('Adaptive learning gap:', finalized.get('reason'), flush=True)
+		except (ValueError,TypeError,KeyError,sqlite3.Error):
+			print('Adaptive stability observation unavailable',flush=True)
 	resolver_forward_reconciliation_tick()
 	resolver_executor_ack_tick()
 	resolver_multi_audit_tick()
 	resolver_multi_reconciliation_tick()
-	import os
 	global RESOLVER_BACKFILL_NEXT
 	if time.monotonic()>=RESOLVER_BACKFILL_NEXT:
 		RESOLVER_BACKFILL_NEXT=time.monotonic()+300
@@ -3397,10 +3459,48 @@ def resolver_tick(*, runtime_ports=None):
 	if phase=='diagnosing' and forward_binding is None and multi_binding is None and (service_target is not None or docker_target is not None) and 'recovery_strategy' in globals():
 		target=service_target if service_target is not None else {'kind':'docker','device':docker_target['service']}
 		try:
-			strategy=recovery_strategy(DB,c['fingerprint'],target['kind'],target['device'])
+			if 'adaptive_runtime_select_strategy' in globals():
+				selected=adaptive_runtime_select_strategy(
+					DB,c,target,recovery_strategy,
+					adaptive_recovery_mode if 'adaptive_recovery_mode' in globals() else None,
+					adaptive_identity_from_case if 'adaptive_identity_from_case' in globals() else None,
+					recovery_strategy_with_negatives if 'recovery_strategy_with_negatives' in globals() else None,
+				)
+				strategy=selected.get('strategy') or {}
+				mode=selected.get('mode') or 'DISABLED'
+			else:
+				strategy=recovery_strategy(DB,c['fingerprint'],target['kind'],target['device'])
+				mode='DISABLED'
+			adaptive=None
+			hold=None
+			allow_fast=None
+			if 'adaptive_runtime_diagnosis_gate' in globals():
+				gate=adaptive_runtime_diagnosis_gate(DB,c,target,settings,correlations,strategy,quality,mode,adaptive_apply_runtime_decision if 'adaptive_apply_runtime_decision' in globals() else None,adaptive_enforced_hold if 'adaptive_enforced_hold' in globals() else None,recovery_strategy_fast_path if 'recovery_strategy_fast_path' in globals() else None)
+				adaptive=gate.get('adaptive')
+				hold=gate.get('hold')
+				allow_fast=gate.get('allow_fast')
+				if adaptive:
+					with resolver_database.connect(DB) as db:
+						resolver_log(db,ident,'adaptive_recovery_decision',{'generation':generation,'mode':adaptive.get('mode'),'decision':(adaptive.get('decision') or {}).get('decision'),'shadow':adaptive.get('shadow')})
+			elif 'adaptive_apply_runtime_decision' in globals():
+				adaptive=adaptive_apply_runtime_decision(DB,c,target,settings,correlations,bool(strategy and strategy.get('eligible_fast_path')))
+				with resolver_database.connect(DB) as db:
+					resolver_log(db,ident,'adaptive_recovery_decision',{'generation':generation,'mode':adaptive.get('mode'),'decision':(adaptive.get('decision') or {}).get('decision'),'shadow':adaptive.get('shadow')})
 			with resolver_database.connect(DB) as db:
 				resolver_log(db,ident,'recovery_strategy',{'generation':generation,**strategy})
-			if (quality is None or quality.get('allow_fast_path') is True) and recovery_strategy_fast_path(strategy,c,settings,correlations):
+			if allow_fast is None:
+				allow_fast=(quality is None or quality.get('allow_fast_path') is True) and recovery_strategy_fast_path(strategy,c,settings,correlations)
+				if adaptive and adaptive.get('mode')=='ENFORCED':
+					allow_fast=bool(adaptive.get('allow_fast_path')) and allow_fast
+			blocked=bool(adaptive and adaptive.get('mode')=='ENFORCED' and adaptive.get('block_dispatch') and not allow_fast)
+			if blocked:
+				if hold is None and 'adaptive_enforced_hold' in globals():
+					hold=adaptive_enforced_hold(DB,c,target,adaptive)
+				with resolver_database.connect(DB) as db:
+					resolver_log(db,ident,'adaptive_diagnostics',{'generation':generation,'diagnosis':None if not hold else hold.get('diagnosis'),'decision':(adaptive.get('decision') or {}).get('decision')})
+				resolver_move(ident,generation,'escalated',(hold or {}).get('explanation_sk') or (adaptive or {}).get('explanation_sk') or 'Adaptive recovery requires operator review.')
+				return
+			if allow_fast:
 				resolver_move(ident,generation,'resolving','Exact target and prior independently verified repair; recheck all live prerequisites.',next_at=time.time())
 				return
 		except (ValueError,TypeError,sqlite3.Error,KeyError):
@@ -3413,7 +3513,17 @@ def resolver_tick(*, runtime_ports=None):
 			performance={'eligible_fast_path':False}
 		with resolver_database.connect(DB) as db:
 			resolver_log(db,ident,'runbook_evaluation',performance)
-		if performance['eligible_fast_path'] and (quality is None or quality.get('allow_fast_path') is True) and settings.get('auto_mode')=='full' and settings.get('emergency_stop') is False and not correlations and not c['attempts'] and not c['operation']:
+		alloy_fast=performance['eligible_fast_path'] and (quality is None or quality.get('allow_fast_path') is True) and settings.get('auto_mode')=='full' and settings.get('emergency_stop') is False and not correlations and not c['attempts'] and not c['operation']
+		if 'adaptive_apply_runtime_decision' in globals():
+			adaptive=adaptive_apply_runtime_decision(DB,c,{'kind':'alloy','device':'alloy','service':'alloy'},settings,correlations,alloy_fast)
+			with resolver_database.connect(DB) as db:
+				resolver_log(db,ident,'adaptive_recovery_decision',{'generation':generation,'mode':adaptive.get('mode'),'decision':(adaptive.get('decision') or {}).get('decision'),'shadow':adaptive.get('shadow'),'path':'alloy'})
+			if adaptive.get('mode')=='ENFORCED':
+				alloy_fast=bool(adaptive.get('allow_fast_path')) and alloy_fast
+				if adaptive.get('block_dispatch') and (adaptive.get('decision') or {}).get('decision')=='ESCALATE_TO_OPERATOR':
+					resolver_move(ident,generation,'escalated',adaptive.get('explanation_sk') or 'Adaptive recovery requires operator review.')
+					return
+		if alloy_fast:
 			resolver_move(ident,generation,'resolving','Previously verified runbook; independent live prerequisites still required.',next_at=time.time())
 			return
 	if phase in ('diagnosing', 'planning', 'verification_review'):
@@ -3735,6 +3845,11 @@ def resolver_tick(*, runtime_ports=None):
 	if not isinstance(state.get('id'), str) or not re.fullmatch(r'[a-f0-9]{64}', state['id']):
 		resolver_move(ident, generation, 'resolving', 'Alloy container identity not independently confirmed.', next_at=time.time() + 30)
 		return
+	if 'adaptive_pre_dispatch_guard' in globals():
+		guard=adaptive_pre_dispatch_guard(DB,c,{'kind':'alloy','device':'alloy','service':'alloy'},settings)
+		if guard.get('allow') is not True:
+			resolver_move(ident,generation,'resolving','Adaptive recovery held Alloy dispatch: '+str(guard.get('reason') or 'blocked'),next_at=time.time()+30)
+			return
 	if not resolver_reserve_target(c,'docker','alloy',aid):
 		return
 	if not resolver_move(ident, generation, 'dispatching', 'Persisted before fenced Alloy Docker start; never blindly replay after a crash.', attempts=attempt, attempt_at=time.time()):
@@ -3875,6 +3990,20 @@ def incidents_list():
 				row['change_impact']=resolver_impact_context({**dict(case),'event':json.dumps(row.get('event',{}))})
 				try: row['runbook_performance']=runbook_performance(DB,case['fingerprint'])
 				except (NameError,sqlite3.Error): pass
+				if 'adaptive_incident_view' in globals():
+					try:
+						labels=(row.get('event') or {}).get('labels') if isinstance(row.get('event'),dict) else {}
+						site=(labels or {}).get('site') or (labels or {}).get('location') or 'legacy'
+						device=(labels or {}).get('device') or (labels or {}).get('instance') or 'unknown'
+						identity_fn=globals().get('adaptive_recovery_identity')
+						if identity_fn:
+							identity=identity_fn(site,(labels or {}).get('kind') or 'ubuntu',str(device)[:128],(labels or {}).get('unit') or str(device)[:128])
+							revision=identity['enrollment_digest']
+						else:
+							revision=hashlib.sha256(str(device).encode()).hexdigest()
+						row['adaptive_recovery']=adaptive_incident_view(DB,row['id'],case['generation'],site,str(device)[:128],case['fingerprint'],revision)
+					except (ValueError,TypeError,KeyError,sqlite3.Error):
+						row['adaptive_recovery']={'memory_status':'MEMORY_UNAVAILABLE','authority':'none'}
 				row['episodes'] = [dict(x) for x in db.execute('SELECT generation,started,ended,outcome FROM resolver_episodes WHERE fingerprint=? ORDER BY started DESC LIMIT 50', (case['fingerprint'],))]
 			row['resolver_journal'] = [dict(x) for x in db.execute('SELECT ts,phase,data FROM resolver_journal WHERE incident=? ORDER BY seq DESC LIMIT 100', (row['id'],))]
 	# UX-19: project alert_state ≠ remediation_state for Incident Center (read-only enrichment).

@@ -279,7 +279,7 @@ class DrainBatchRenewFailClosedTests(unittest.TestCase):
         real = self.bus.renew_lease
         seen = {"n": 0}
 
-        def fail_first(outbox_id, fencing_token):
+        def fail_first(outbox_id, fencing_token, record_failure=True):
             seen["n"] += 1
             if seen["n"] == 1:
                 return {
@@ -290,7 +290,7 @@ class DrainBatchRenewFailClosedTests(unittest.TestCase):
                     "reason": "lease_race_lost",
                     "worker_id": self.bus.worker_id,
                 }
-            return real(outbox_id, fencing_token)
+            return real(outbox_id, fencing_token, record_failure=record_failure)
 
         self.bus.renew_lease = fail_first  # type: ignore[method-assign]
         drained = self.bus.drain_outbox()
@@ -307,7 +307,7 @@ class DrainBatchRenewFailClosedTests(unittest.TestCase):
         fail_id = int(second["outbox_id"])
         real = self.bus.renew_lease
 
-        def fail_one(outbox_id, fencing_token):
+        def fail_one(outbox_id, fencing_token, record_failure=True):
             if int(outbox_id) == fail_id:
                 # Fail the batch renew for this row only. Later renews must not
                 # resurrect a skipped dispatch in this drain.
@@ -319,7 +319,7 @@ class DrainBatchRenewFailClosedTests(unittest.TestCase):
                     "reason": "fencing_token_mismatch_or_lost_claim",
                     "worker_id": self.bus.worker_id,
                 }
-            return real(outbox_id, fencing_token)
+            return real(outbox_id, fencing_token, record_failure=record_failure)
 
         self.bus.renew_lease = fail_one  # type: ignore[method-assign]
         drained = self.bus.drain_outbox()
@@ -346,7 +346,7 @@ class DrainBatchRenewFailClosedTests(unittest.TestCase):
         real = self.bus.renew_lease
         seen = {"n": 0}
 
-        def expire_then_renew(outbox_id, fencing_token):
+        def expire_then_renew(outbox_id, fencing_token, record_failure=True):
             seen["n"] += 1
             if seen["n"] == 1 and int(outbox_id) == oid:
                 with closing(sqlite3.connect(self.db)) as db, db:
@@ -355,7 +355,7 @@ class DrainBatchRenewFailClosedTests(unittest.TestCase):
                         (time.time() - 1.0, oid),
                     )
                     db.commit()
-            return real(outbox_id, fencing_token)
+            return real(outbox_id, fencing_token, record_failure=record_failure)
 
         self.bus.renew_lease = expire_then_renew  # type: ignore[method-assign]
         drained = self.bus.drain_outbox()
@@ -375,7 +375,7 @@ class DrainBatchRenewFailClosedTests(unittest.TestCase):
         pub = self._publish("batch-exc", "agg-exc")
         oid = int(pub["outbox_id"])
 
-        def boom(outbox_id, fencing_token):
+        def boom(outbox_id, fencing_token, record_failure=True):
             raise RuntimeError("forced_batch_renew_failure")
 
         self.bus.renew_lease = boom  # type: ignore[method-assign]

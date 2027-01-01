@@ -1,0 +1,65 @@
+{
+  "uid": "infraops-adaptive-recovery",
+  "title": "InfraOps – Adaptive recovery",
+  "tags": ["infraops", "recovery", "learning"],
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "time": {"from": "now-6h", "to": "now"},
+  "templating": {
+    "list": [
+      {
+        "name": "DS_PROMETHEUS",
+        "type": "datasource",
+        "query": "prometheus",
+        "label": "Prometheus",
+        "refresh": 1
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Verified and stable recoveries",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+      "targets": [
+        {"refId": "A", "expr": "infraops_adaptive_verified_recoveries", "legendFormat": "verified"},
+        {"refId": "B", "expr": "infraops_adaptive_stable_recoveries", "legendFormat": "stable"}
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Relapses, suppressions, memory failures",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+      "targets": [
+        {"refId": "A", "expr": "infraops_adaptive_relapses", "legendFormat": "relapses"},
+        {"refId": "B", "expr": "infraops_adaptive_suppressed_repeats", "legendFormat": "suppressed"},
+        {"refId": "C", "expr": "infraops_adaptive_memory_lookup_failures", "legendFormat": "memory_failures"}
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Pending stability observations",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
+      "targets": [
+        {"refId": "A", "expr": "infraops_adaptive_pending_stability", "legendFormat": "pending"}
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Decision counts by type",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8},
+      "targets": [
+        {"refId": "A", "expr": "infraops_adaptive_decisions", "legendFormat": "{{decision}}"}
+      ]
+    }
+  ]
+}

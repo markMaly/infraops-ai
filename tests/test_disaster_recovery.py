@@ -822,7 +822,7 @@ class Phase7Int005TransactionalOutboxTests(unittest.TestCase):
                 super().__init__(database, worker_id="dr-lost-renewal", lease_seconds=0.15)
                 self.renewal_count = 0
 
-            def renew_lease(self, outbox_id, fencing_token):
+            def renew_lease(self, outbox_id, fencing_token, record_failure=True):
                 self.renewal_count += 1
                 return {"ok": self.renewal_count == 1}
 
