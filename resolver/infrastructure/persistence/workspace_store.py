@@ -143,6 +143,11 @@ def workspace_ensure_schema(database):
             CREATE INDEX IF NOT EXISTS idx_recovery_experience_fp ON recovery_experience(fingerprint);
             """
         )
+        db.execute("BEGIN IMMEDIATE")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(jira_history_checkpoint)")}
+        if "pending_updated_after" not in columns:
+            db.execute("ALTER TABLE jira_history_checkpoint ADD COLUMN pending_updated_after TEXT")
+            db.execute("UPDATE jira_history_checkpoint SET updated_after=NULL, next_page_token=NULL, last_success=NULL, last_status='legacy_pagination_restart' WHERE next_page_token IS NOT NULL")
 
 
 def workspace_next_sequence(db):

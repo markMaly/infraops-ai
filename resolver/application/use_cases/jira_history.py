@@ -35,8 +35,9 @@ def _jira_ts(value):
         if len(cleaned) >= 5 and cleaned[-5] in "+-" and cleaned[-3] != ":":
             cleaned = cleaned[:-2] + ":" + cleaned[-2:]
         from datetime import datetime
-        return datetime.fromisoformat(cleaned).timestamp()
-    except Exception:
+        parsed = datetime.fromisoformat(cleaned)
+        return None if parsed.utcoffset() is None else parsed.timestamp()
+    except (ValueError, OverflowError):
         return None
 
 
@@ -206,9 +207,12 @@ def jira_history_checkpoint(database, project):
         return {"project": project, "freshness": "never_synced", "last_success": None, "last_error": None}
     age = None if row["last_success"] is None else time.time() - float(row["last_success"])
     freshness = "never_synced" if row["last_success"] is None else ("fresh" if age is not None and age <= 900 else "stale")
+    if row["next_page_token"]:
+        freshness = "incomplete"
     return {
         "project": project,
         "updated_after": row["updated_after"],
+        "pending_updated_after": row["pending_updated_after"],
         "next_page_token": row["next_page_token"],
         "last_success": row["last_success"],
         "last_error": row["last_error"],
@@ -224,6 +228,7 @@ def _checkpoint_write(database, project, **fields):
     current = jira_history_checkpoint(database, project)
     merged = {
         "updated_after": fields.get("updated_after", current.get("updated_after")),
+        "pending_updated_after": fields.get("pending_updated_after", current.get("pending_updated_after")),
         "next_page_token": fields.get("next_page_token", current.get("next_page_token")),
         "last_success": fields.get("last_success", current.get("last_success")),
         "last_error": fields.get("last_error", current.get("last_error")),
@@ -232,11 +237,11 @@ def _checkpoint_write(database, project, **fields):
     }
     with workspace_sqlite(database) as db, db:
         db.execute(
-            "INSERT INTO jira_history_checkpoint(project,updated_after,next_page_token,last_success,last_error,last_status,pages) "
-            "VALUES (?,?,?,?,?,?,?) ON CONFLICT(project) DO UPDATE SET updated_after=excluded.updated_after,"
+            "INSERT INTO jira_history_checkpoint(project,updated_after,next_page_token,last_success,last_error,last_status,pages,pending_updated_after) "
+            "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(project) DO UPDATE SET updated_after=excluded.updated_after,"
             "next_page_token=excluded.next_page_token,last_success=excluded.last_success,last_error=excluded.last_error,"
-            "last_status=excluded.last_status,pages=excluded.pages",
-            (project, merged["updated_after"], merged["next_page_token"], merged["last_success"], merged["last_error"], merged["last_status"], merged["pages"]),
+            "last_status=excluded.last_status,pages=excluded.pages,pending_updated_after=excluded.pending_updated_after",
+            (project, merged["updated_after"], merged["next_page_token"], merged["last_success"], merged["last_error"], merged["last_status"], merged["pages"], merged["pending_updated_after"]),
         )
 
 
@@ -251,6 +256,7 @@ def jira_history_sync(database, client, project, *, now=None, max_pages=3, sleep
         return {"ok": False, "reason": "jira_unavailable", "read_only": True, "local_resolving_blocked": False}
     checkpoint = jira_history_checkpoint(database, project)
     token = checkpoint.get("next_page_token")
+    latest = checkpoint.get("pending_updated_after") or checkpoint.get("updated_after")
     indexed = 0
     pages = 0
     try:
@@ -260,7 +266,6 @@ def jira_history_sync(database, client, project, *, now=None, max_pages=3, sleep
             issues = page.get("issues") if isinstance(page, dict) else None
             if not isinstance(issues, list):
                 raise ValueError("invalid_jira_page")
-            latest = checkpoint.get("updated_after")
             for issue in issues:
                 try:
                     record = jira_history_normalize_issue(
@@ -273,17 +278,23 @@ def jira_history_sync(database, client, project, *, now=None, max_pages=3, sleep
                 jira_history_upsert(database, project, record, now=stamp)
                 indexed += 1
                 updated = (issue.get("fields") or {}).get("updated")
-                if isinstance(updated, str) and (latest is None or updated > latest):
+                updated_ts = _jira_ts(updated)
+                if updated_ts is None:
+                    raise ValueError("invalid_jira_updated_timestamp")
+                if latest is None or _jira_ts(latest) is None or updated_ts > _jira_ts(latest):
                     latest = updated
             token = page.get("nextPageToken")
+            complete = page.get("isLast") is True or not token
             _checkpoint_write(
                 database, project,
-                updated_after=latest, next_page_token=token,
-                last_success=stamp, last_error=None, last_status="ok",
+                updated_after=latest if complete else checkpoint.get("updated_after"),
+                pending_updated_after=None if complete else latest,
+                next_page_token=None if complete else token,
+                last_success=stamp if complete else checkpoint.get("last_success"),
+                last_error=None, last_status="ok" if complete else "incomplete",
                 pages=(checkpoint.get("pages") or 0) + pages,
             )
-            if page.get("isLast") is True or not token:
-                token = None
+            if complete:
                 break
             if sleeper:
                 sleeper(0)

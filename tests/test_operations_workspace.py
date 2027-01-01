@@ -143,6 +143,45 @@ class OperationsWorkspaceTests(unittest.TestCase):
         found = operations_workspace_search(self.db, "OPS-1")
         self.assertFalse(any(item.get("id") == "OPS-1" for item in found["results"]))
 
+    def test_jira_pagination_resumes_with_original_boundary(self):
+        from unittest.mock import patch
+        class Pages:
+            def __init__(self):
+                self.calls = []
+            def search_updated(self, project, updated_after=None, next_page_token=None, max_results=50):
+                self.calls.append((updated_after, next_page_token))
+                page = int(next_page_token or 0)
+                issues = [_issue("OPS-%d" % i, "DNS", updated="2026-12-30T10:00:00.000+0000") for i in range(page * 50 + 1, page * 50 + 51)]
+                if page == 4:
+                    issues[-1]["fields"]["updated"] = "2026-12-30T12:30:00.000+0200"
+                return {"issues": issues, "isLast": page == 4, "nextPageToken": str(page + 1) if page < 4 else None}
+        client = Pages()
+        with patch.dict(os.environ, {"INFRAOPS_JIRA_ENABLED": "1"}):
+            first = jira_history_sync(self.db, client, "OPS", max_pages=2)
+            self.assertIsNone(first["checkpoint"].get("updated_after"))
+            self.assertEqual(first["checkpoint"]["freshness"], "incomplete")
+            self.assertIsNone(first["checkpoint"]["last_success"])
+            jira_history_sync(self.db, client, "OPS", max_pages=2)
+            last = jira_history_sync(self.db, client, "OPS", max_pages=2)
+        self.assertEqual([x[0] for x in client.calls], [None] * 5)
+        self.assertEqual(last["checkpoint"]["updated_after"], "2026-12-30T12:30:00.000+0200")
+        self.assertIsNone(last["checkpoint"]["next_page_token"])
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM jira_history_issues").fetchone()[0], 250)
+
+    def test_legacy_jira_checkpoint_restarts_incomplete_session(self):
+        from resolver.application.use_cases.jira_history import jira_history_checkpoint
+        dbpath = str(Path(self.tmp.name) / "legacy.db")
+        with sqlite3.connect(dbpath) as db:
+            db.execute("CREATE TABLE jira_history_checkpoint(project TEXT PRIMARY KEY, updated_after TEXT, next_page_token TEXT, last_success REAL, last_error TEXT, last_status TEXT, pages INTEGER NOT NULL DEFAULT 0)")
+            db.execute("INSERT INTO jira_history_checkpoint VALUES ('OPS','2026-01-01T10:00:00+0000','token',1,NULL,'ok',2)")
+        checkpoint = jira_history_checkpoint(dbpath, "OPS")
+        self.assertIsNone(checkpoint["updated_after"])
+        self.assertIsNone(checkpoint["next_page_token"])
+        self.assertIsNone(checkpoint["last_success"])
+        self.assertEqual(checkpoint["last_status"], "legacy_pagination_restart")
+        self.assertEqual(jira_history_checkpoint(dbpath, "OPS"), checkpoint)
+
     def test_jira_issue_transitions_and_out_of_order_observation(self):
         from resolver.application.use_cases.jira_history import jira_history_search_local
         transitions = (("Open", "open"), ("Done", "ticket_closed"), ("Reopened", "open"), ("Done", "ticket_closed"))

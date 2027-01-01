@@ -18,6 +18,8 @@ Incremental Jira synchronization is read-only. Writes remain behind `INFRAOPS_JI
 
 Indexed Jira-derived fields are updated together, including ticket outcome. An older or undated observation cannot replace a record with a known newer update timestamp; equal timestamps are accepted to allow refreshed permissions and detail settings. This ordering does not establish a verified runtime recovery outcome.
 
+Jira pagination retains the committed query boundary until the final page. The pending maximum update timestamp survives restart, and incomplete sessions report incomplete freshness. A legacy checkpoint containing a continuation token has no trustworthy query boundary, so migration clears that checkpoint and restarts the project from the beginning. Older completed checkpoints cannot prove that a previous interrupted sync missed nothing; operators should run a full reindex when completeness matters. Token expiry, concurrent synchronization fencing, Jira query formatting, and bounded retry remain unresolved.
+
 ## Safety
 
 Adaptive recovery stays `DISABLED` by default. Stability checkpoints remain 300 and 1800 seconds. Historical success never authorizes execution. NOC mode is read-only for state-changing actions. `production_go` remains false.
