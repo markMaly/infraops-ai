@@ -135,6 +135,22 @@ class AdaptiveRecoveryTests(unittest.TestCase):
         self.assertEqual(cool["expires"], again["expires"])
         self.assertFalse(again["extended"])
 
+    def test_relapse_survives_unknown_healthy_and_restart(self):
+        from resolver.infrastructure.persistence.recovery_memory import adaptive_memory_finalize
+        self.record(1, outcome="UNVERIFIED", stability=None)
+        incident = "inc-dns1-1"
+        adaptive_stability_schedule(self.db, incident, 1, "malachov", "dns1", "linux_service_start", NOW, NOW)
+        first = adaptive_stability_observe(self.db, incident, 1, "m5", {"status": "unhealthy", "sample_time": NOW + 300}, NOW + 300)
+        self.assertEqual(first["projection"], "relapsed")
+        for checkpoint, sample, stamp in (("m5", {"status": "unknown"}, NOW + 301),
+                                          ("m5", {"status": "healthy", "sample_time": NOW + 302}, NOW + 302),
+                                          ("m30", {"status": "healthy", "sample_time": NOW + 1800}, NOW + 1800)):
+            self.assertEqual(adaptive_stability_observe(self.db, incident, 1, checkpoint, sample, stamp)["projection"], "relapsed")
+        self.assertEqual(adaptive_stability_project(self.db, incident, 1, NOW + 1800)["state"], "RELAPSED")
+        self.assertEqual(adaptive_memory_finalize(self.db, incident, 1, "VERIFIED_SUCCESS", 1800, NOW + 1800)["reason"], "relapse_preserved")
+        self.assertTrue(adaptive_memory_finalize(self.db, incident, 1, "RELAPSED", None, NOW + 1800)["updated"])
+        self.assertEqual(adaptive_memory_finalize(self.db, incident, 1, "UNVERIFIED", None, NOW + 1801)["reason"], "relapse_preserved")
+
     def test_same_device_name_at_another_site(self):
         self.record(1, site="malachov", device="dns1")
         lookup = adaptive_memory_lookup(self.db, site="bernolakovo", device="dns1", fingerprint="fp", enrollment_digest=digest("enroll-dns1"), now=NOW)

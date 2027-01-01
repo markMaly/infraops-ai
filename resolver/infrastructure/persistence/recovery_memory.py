@@ -443,6 +443,9 @@ def adaptive_stability_observe(database, incident, generation, checkpoint, sampl
             "SELECT 1 FROM adaptive_stability WHERE incident=? AND generation=? AND projection='relapsed' LIMIT 1",
             (incident, generation),
         ).fetchone()
+        if prior_relapse:
+            db.commit()
+            return {"projection": "relapsed", "reason": "earlier_relapse_preserved", "authority": "none"}
         reused = None
         if finite_measurement(sample_time):
             reused = db.execute(
@@ -476,10 +479,6 @@ def adaptive_stability_observe(database, incident, generation, checkpoint, sampl
             projection = "unknown"
             status = "unknown"
             reason = "sample_reused"
-        elif prior_relapse:
-            projection = "relapsed"
-            status = "unhealthy" if status != "unhealthy" else status
-            reason = "earlier_relapse_preserved"
         elif status == "unhealthy":
             projection = "relapsed"
         elif checkpoint == "m30" and stamp < verified_at + cfg["checkpoint_m30"]:
@@ -870,7 +869,11 @@ def adaptive_memory_finalize(database, incident, generation, outcome, stability_
             )
             db.commit()
             return {"updated": False, "reason": "record_absent", "inconsistency": True, "learning_applied": False, "authority": "none"}
-        if row[0] == "RELAPSED" and outcome == "VERIFIED_SUCCESS":
+        relapsed = row[0] == "RELAPSED" or db.execute(
+            "SELECT 1 FROM adaptive_stability WHERE incident=? AND generation=? AND projection='relapsed' LIMIT 1",
+            (incident, int(generation)),
+        ).fetchone()
+        if relapsed and outcome != "RELAPSED":
             db.commit()
             return {"updated": False, "reason": "relapse_preserved", "authority": "none"}
         db.execute(
@@ -896,7 +899,11 @@ def adaptive_memory_finalize(database, incident, generation, outcome, stability_
     def writer(db):
         adaptive_recovery_ensure_schema(db)
         current = db.execute("SELECT outcome_state FROM adaptive_incident_memory WHERE incident=? AND generation=?", (incident, int(generation))).fetchone()
-        if not current or (current[0] == "RELAPSED" and outcome == "VERIFIED_SUCCESS"):
+        relapsed = current and (current[0] == "RELAPSED" or db.execute(
+            "SELECT 1 FROM adaptive_stability WHERE incident=? AND generation=? AND projection='relapsed' LIMIT 1",
+            (incident, int(generation)),
+        ).fetchone())
+        if not current or (relapsed and outcome != "RELAPSED"):
             raise RuntimeError("learning_finalize_conflict")
         db.execute(
             "UPDATE adaptive_incident_memory SET outcome_state=?, stability_seconds=COALESCE(?, stability_seconds) WHERE incident=? AND generation=?",
