@@ -182,6 +182,34 @@ class OperationsWorkspaceTests(unittest.TestCase):
         self.assertEqual(checkpoint["last_status"], "legacy_pagination_restart")
         self.assertEqual(jira_history_checkpoint(dbpath, "OPS"), checkpoint)
 
+    def test_recurring_problem_view_hides_revoked_jira_evidence(self):
+        from datetime import datetime, timezone
+        from resolver.application.use_cases.jira_history import jira_history_mark_inaccessible
+        from resolver.application.use_cases.recurring_problems import recurring_problem_bind_jira, recurring_problem_view
+        timestamp = datetime.now(timezone.utc).isoformat()
+        issues = []
+        for number in range(4):
+            issue = _issue("OPS-%d" % (number + 1), "Plex", ["plex"], updated=timestamp)
+            issue["fields"]["created"] = timestamp
+            issue["fields"]["components"] = []
+            issues.append(jira_history_normalize_issue(issue))
+            jira_history_upsert(self.db, "OPS", issues[-1])
+        problem = next(row for row in recurring_problem_view(self.db)["problems"] if row["service"] == "plex")
+        recurring_problem_bind_jira(self.db, problem["id"], "OPS-1")
+        jira_history_mark_inaccessible(self.db, "OPS-1")
+        visible = next(row for row in recurring_problem_view(self.db)["problems"] if row["service"] == "plex")
+        self.assertIsNone(visible["jira_problem_key"])
+        for number in range(1, 4):
+            jira_history_mark_inaccessible(self.db, "OPS-%d" % (number + 1))
+        self.assertFalse(any(row["service"] == "plex" for row in recurring_problem_view(self.db)["problems"]))
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM recurring_problems WHERE service='plex'").fetchone()[0], 1)
+        for issue in issues:
+            jira_history_upsert(self.db, "OPS", issue)
+        restored = next(row for row in recurring_problem_view(self.db)["problems"] if row["service"] == "plex")
+        self.assertEqual(restored["id"], problem["id"])
+        self.assertEqual(restored["jira_problem_key"], "OPS-1")
+
     def test_jira_issue_transitions_and_out_of_order_observation(self):
         from resolver.application.use_cases.jira_history import jira_history_search_local
         transitions = (("Open", "open"), ("Done", "ticket_closed"), ("Reopened", "open"), ("Done", "ticket_closed"))

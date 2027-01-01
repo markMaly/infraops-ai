@@ -113,12 +113,21 @@ def recurring_problem_detect(database, *, now=None, service=None):
 def recurring_problem_view(database):
     workspace_ensure_schema(database)
     detected = recurring_problem_detect(database)
-    with workspace_sqlite(database) as db:
-        rows = db.execute(
-            "SELECT id, fingerprint, service, occurrences, recommendation, jira_problem_key, updated FROM recurring_problems ORDER BY occurrences DESC LIMIT 50"
-        ).fetchall()
+    active = sorted(detected["problems"], key=lambda item: (-item["occurrences"], item["id"]))[:50]
+    ids = [item["id"] for item in active]
+    rows = []
+    if ids:
+        placeholders = ",".join("?" for _ in ids)
+        with workspace_sqlite(database) as db:
+            rows = db.execute(
+                "SELECT p.id,p.fingerprint,p.service,p.occurrences,p.recommendation,"
+                "CASE WHEN j.accessible=1 THEN p.jira_problem_key ELSE NULL END AS jira_problem_key,p.updated "
+                "FROM recurring_problems p LEFT JOIN jira_history_issues j ON j.issue_key=p.jira_problem_key "
+                "WHERE p.id IN (" + placeholders + ") ORDER BY p.occurrences DESC,p.id",
+                ids,
+            ).fetchall()
     return {
-        "problems": [dict(row) for row in rows] or detected["problems"],
+        "problems": [dict(row) for row in rows],
         "duplicate_problem_creation_prevented": True,
         "authority": "none",
     }
