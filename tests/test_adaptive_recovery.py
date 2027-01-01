@@ -283,6 +283,31 @@ class AdaptiveRecoveryTests(unittest.TestCase):
         guard = adaptive_pre_dispatch_guard(self.db, {"id": "inc", "generation": 1, "fingerprint": "fp", "event": "{}"}, {"kind": "ubuntu", "device": "dns1"}, {"emergency_stop": False, "auto_mode": "full"}, NOW)
         self.assertTrue(guard["allow"])
 
+    def test_site_override_uses_canonical_identity_and_rejects_conflicts(self):
+        from resolver.domain.recovery.identity import adaptive_recovery_identity
+        env = {"INFRAOPS_ADAPTIVE_RECOVERY_MODE": "ENFORCED", "INFRAOPS_ADAPTIVE_RECOVERY_SITES": '{"Bernolakovo":"DISABLED","LEGACY":"SHADOW"}'}
+        identity = adaptive_recovery_identity("Bernolakovo", "docker", "plex", "plex")
+        self.assertEqual(identity["site"], "bernolakovo")
+        self.assertEqual(adaptive_recovery_mode(identity["site"], env), "DISABLED")
+        self.assertEqual(adaptive_recovery_mode("BERNOLAKOVO", env), "DISABLED")
+        self.assertEqual(adaptive_recovery_mode("legacy", env), "SHADOW")
+        for raw in ('{"Bernolakovo":"DISABLED","bernolakovo":"ENFORCED"}', '{"lab":"DISABLED","lab":"ENFORCED"}', 'invalid', '[]', ''):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                adaptive_recovery_mode("bernolakovo", {**env, "INFRAOPS_ADAPTIVE_RECOVERY_SITES": raw})
+
+    def test_generated_runtime_site_override_parity(self):
+        import runpy
+        upgrade = Path(__file__).resolve().parents[1] / "upgrades" / "upgrade-infraops-v238.py"
+        load = runpy.run_path(str(upgrade))["_load"]
+        runtime = {}
+        for module in ("domain/recovery/identity", "application/services/recovery_settings"):
+            exec(load(module), runtime)
+        env = {"INFRAOPS_ADAPTIVE_RECOVERY_MODE": "ENFORCED", "INFRAOPS_ADAPTIVE_RECOVERY_SITES": '{"Bernolakovo":"DISABLED"}'}
+        self.assertEqual(runtime["adaptive_recovery_mode"]("bernolakovo", env), "DISABLED")
+        env["INFRAOPS_ADAPTIVE_RECOVERY_SITES"] = '{"lab":"DISABLED","LAB":"ENFORCED"}'
+        with self.assertRaises(ValueError):
+            runtime["adaptive_recovery_mode"]("lab", env)
+
     def test_disabled_mode_regression_compatibility(self):
         os.environ["INFRAOPS_ADAPTIVE_RECOVERY_MODE"] = "DISABLED"
         self.assertEqual(adaptive_recovery_mode("malachov"), "DISABLED")

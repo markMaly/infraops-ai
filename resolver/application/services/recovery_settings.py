@@ -3,6 +3,8 @@ import json
 import os
 import re
 
+from resolver.domain.recovery.identity import adaptive_canonical_site
+
 MODES = ("DISABLED", "SHADOW", "ENFORCED")
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 
@@ -20,16 +22,25 @@ def adaptive_recovery_config(environ=None):
     mode = str(env.get("INFRAOPS_ADAPTIVE_RECOVERY_MODE") or "DISABLED").upper()
     if mode not in MODES:
         mode = "DISABLED"
-    sites = {}
-    raw_sites = env.get("INFRAOPS_ADAPTIVE_RECOVERY_SITES") or "{}"
-    try:
-        parsed = json.loads(raw_sites)
-        if isinstance(parsed, dict):
-            for site, value in parsed.items():
-                if isinstance(site, str) and _ID.fullmatch(site) and str(value).upper() in MODES:
-                    sites[site] = str(value).upper()
-    except (TypeError, ValueError):
+    raw_sites = env.get("INFRAOPS_ADAPTIVE_RECOVERY_SITES", "{}")
+
+    def _site_pairs(pairs):
         sites = {}
+        for site, value in pairs:
+            if not isinstance(site, str) or not _ID.fullmatch(site) or len(site) > 64 or not isinstance(value, str) or value.upper() not in MODES:
+                raise ValueError("invalid_adaptive_site_override")
+            key = adaptive_canonical_site(site)
+            value = value.upper()
+            if key in sites and sites[key] != value:
+                raise ValueError("conflicting_adaptive_site_override")
+            sites[key] = value
+        return sites
+    try:
+        sites = json.loads(raw_sites, object_pairs_hook=_site_pairs)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("invalid_adaptive_site_configuration") from exc
+    if not isinstance(sites, dict):
+        raise ValueError("invalid_adaptive_site_configuration")
     return {
         "mode": mode,
         "sites": sites,
@@ -49,6 +60,6 @@ def adaptive_recovery_config(environ=None):
 
 def adaptive_recovery_mode(site=None, environ=None):
     cfg = adaptive_recovery_config(environ)
-    if isinstance(site, str) and site in cfg["sites"]:
-        return cfg["sites"][site]
+    if isinstance(site, str) and adaptive_canonical_site(site) in cfg["sites"]:
+        return cfg["sites"][adaptive_canonical_site(site)]
     return cfg["mode"]

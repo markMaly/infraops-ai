@@ -33,9 +33,13 @@ def adaptive_enrollment_digest(kind, device, service, enrollment_revision):
     )
     return hashlib.sha256(payload.encode()).hexdigest()
 
+def adaptive_canonical_site(site):
+    return str(site or "legacy")[:64].casefold()
+
+
 def adaptive_recovery_identity(site, kind, device, service, action="start", enrollment=None):
     """Canonical recovery identity. Dispatch ids are never stable target identity."""
-    site = str(site or "legacy")[:64].casefold()
+    site = adaptive_canonical_site(site)
     kind = str(kind or "ubuntu")[:32].casefold()
     device = str(device or "")[:128].casefold()
     service = str(service or device or "")[:128].casefold()
