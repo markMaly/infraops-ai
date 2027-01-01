@@ -898,12 +898,29 @@ def _intelligent_infrastructure_modules() -> str:
         "application/use_cases/dependency_analysis",
         "application/use_cases/adaptive_recovery",
         "application/use_cases/recovery_lifecycle",
+        # Generated runtime flattens package imports away. The existing SQLite
+        # Event Bus and the contracts it needs must be globals before attach.
+        "domain/contracts/bus_policy",
+        "domain/contracts/bus_state_machine",
+        "domain/contracts/protected_uow",
+        "domain/contracts/delivery_fence",
+        "domain/contracts/compensation_evidence",
+        "domain/contracts/projection_effects",
+        "domain/contracts/persistence_outcome",
+        "infrastructure/persistence/event_store",
+        "infrastructure/persistence/lease_renewal",
+        "infrastructure/persistence/bus_test_faults",
+        "infrastructure/persistence/sqlite_event_bus",
         "infrastructure/persistence/recovery_event_bus",
         "application/use_cases/recovery_runtime_hooks",
         "application/use_cases/dependency_conversation",
         "infrastructure/monitoring/recovery_observations",
     ):
         parts.append(_load(name))
+    # event_store reads DR_EVENT_TYPES. Flattening disaster_recovery.py would
+    # redefine Authority, _SHA256, and _require_nonempty with different bodies.
+    from resolver.domain.contracts.disaster_recovery import DR_EVENT_TYPES
+    parts.append("DR_EVENT_TYPES = " + repr(tuple(DR_EVENT_TYPES)))
     parts.append(
         "def migrate_v238_intelligent_infrastructure(database):\n"
         "    hybrid=ensure_hybrid_ai_schema(database)\n"

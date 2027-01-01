@@ -177,6 +177,36 @@ class RecoveryLifecycleEventTests(unittest.TestCase):
         self.assertEqual(health, 0)
         self.assertEqual(events, 0)
 
+    def test_generated_runtime_constructs_its_own_event_bus(self):
+        from resolver.bootstrap.runtime_loader import ensure_runtime_materialized, load_agent_runtime, reset_runtime_caches
+        runtime = Path(__file__).resolve().parents[1] / "build" / "v2381-runtime"
+        if runtime.exists():
+            for child in runtime.iterdir():
+                if child.name in ("app.py", "executor.py"):
+                    child.unlink()
+        ensure_runtime_materialized(runtime)
+        reset_runtime_caches()
+        module = load_agent_runtime()
+        self.assertTrue(callable(module.SqliteEventBus))
+        self._graph()
+        attached = module.attach_recovery_event_bus(self.db)
+        self.assertIsNotNone(attached)
+        self.addCleanup(attached.request_shutdown)
+        now = time.time()
+        module.adaptive_recovery_migrate(self.db, now)
+        module.dependency_health_project(self.db, [{
+            "asset": "qnap", "site": "malachov", "status": "FAILED", "source": "nas_health",
+            "sample_time": now, "freshness": "FRESH",
+        }], now)
+        drained = module.drain_recovery_event_bus(self.db)
+        self.assertGreaterEqual((drained.get("drained") or {}).get("delivered", 0), 1, drained)
+        self.assertFalse(drained.get("execution_authorization"))
+        with sqlite3.connect(self.db) as conn:
+            decision = conn.execute("SELECT decision FROM adaptive_decisions WHERE incident='plex-1'").fetchone()
+            events = conn.execute("SELECT count(*) FROM bus_outbox").fetchone()[0]
+        self.assertEqual(decision[0], "INVESTIGATE_UPSTREAM")
+        self.assertGreaterEqual(events, 1)
+
     def test_generated_runtime_drains_published_health_change(self):
         from resolver.bootstrap.runtime_loader import ensure_runtime_materialized, load_agent_runtime, reset_runtime_caches
         runtime = Path(__file__).resolve().parents[1] / "build" / "v2381-runtime"
