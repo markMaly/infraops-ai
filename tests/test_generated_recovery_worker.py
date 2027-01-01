@@ -392,6 +392,16 @@ class GeneratedRecoveryWorkerTests(unittest.TestCase):
             ("plex-i", "plex", [node("plex", "APPLICATION"), node("qnap", "STORAGE")], [_edge("plex-qnap", "plex", "qnap", "STORED_ON")], set(), None, "DIAGNOSE_FIRST", None),
             ("plex-j", "plex", [node("plex", "APPLICATION"), node("qnap", "STORAGE")], [_edge("plex-qnap", "plex", "qnap", "STORED_ON")], {"qnap"}, None, "INVESTIGATE_UPSTREAM", "escalated"),
         )
+        drain = self.module.drain_recovery_event_bus
+        deliveries = []
+
+        def observe_drain(database):
+            result = drain(database)
+            deliveries.append(result)
+            return result
+
+        self.addCleanup(setattr, self.module, "drain_recovery_event_bus", drain)
+        self.module.drain_recovery_event_bus = observe_drain
         for ident, device, nodes, edges, failures, observed, decision, phase in scenarios:
             with self.subTest(ident=ident):
                 now = time.time()
@@ -414,10 +424,12 @@ class GeneratedRecoveryWorkerTests(unittest.TestCase):
                 published = projected.get("lifecycle_events") or []
                 self.assertTrue(published, projected)
                 self.assertTrue(all(item.get("published") for item in published), published)
-                drained = self.module.drain_recovery_event_bus(self.database)
+                deliveries.clear()
+                held = self.tick(ident)
+                self.assertTrue(deliveries, "resolver tick did not drain the recovery bus")
+                drained = deliveries[0]
                 self.assertGreaterEqual((drained.get("drained") or {}).get("delivered", 0), 1, drained)
                 self.assertFalse(drained.get("execution_authorization"))
-                held = self.tick(ident)
                 with sqlite3.connect(self.database) as db:
                     row = db.execute("SELECT decision FROM adaptive_decisions WHERE incident=?", (ident,)).fetchone()
                     events = db.execute("SELECT count(*) FROM infra_events WHERE type='dependency.health_changed'").fetchone()[0]

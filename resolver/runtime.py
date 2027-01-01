@@ -3294,21 +3294,10 @@ def resolver_forward_reconciliation_tick():
 
 def resolver_tick(*, runtime_ports=None):
 	import os
-	if 'attach_recovery_event_bus' in globals():
-		try:
-			attach_recovery_event_bus(DB)
-		except (ValueError,TypeError,KeyError,sqlite3.Error,RuntimeError,OSError):
+	if 'adaptive_runtime_worker_tick' in globals():
+		maintenance=adaptive_runtime_worker_tick(DB,globals())
+		if maintenance.get('event_bus_error'):
 			print('Recovery event bus unavailable',flush=True)
-	if 'adaptive_runtime_maintenance_tick' in globals():
-		maintenance=adaptive_runtime_maintenance_tick(
-			DB,
-			resolver_adaptive_stability_sample if 'resolver_adaptive_stability_sample' in globals() else None,
-			adaptive_recovery_mode if 'adaptive_recovery_mode' in globals() else None,
-			adaptive_recovery_config if 'adaptive_recovery_config' in globals() else None,
-			dependency_refresh if 'dependency_refresh' in globals() else None,
-			None,
-			adaptive_process_stability_due if 'adaptive_process_stability_due' in globals() else None,
-		)
 		for result in maintenance.get('stability') or []:
 			finalized=result.get('finalized') or {}
 			if finalized and finalized.get('updated') is not True:
@@ -3317,6 +3306,10 @@ def resolver_tick(*, runtime_ports=None):
 			print('Adaptive stability observation unavailable',flush=True)
 		if maintenance.get('refresh_error'):
 			print('Dependency intelligence refresh unavailable',flush=True)
+	elif 'adaptive_runtime_maintenance_tick' in globals():
+		adaptive_runtime_maintenance_tick(DB,globals().get('resolver_adaptive_stability_sample'),
+			globals().get('adaptive_recovery_mode'),globals().get('adaptive_recovery_config'),
+			globals().get('dependency_refresh'),None,globals().get('adaptive_process_stability_due'))
 	elif 'adaptive_process_stability_due' in globals():
 		try:
 			for result in adaptive_process_stability_due(DB,resolver_adaptive_stability_sample if 'resolver_adaptive_stability_sample' in globals() else None,adaptive_recovery_mode if 'adaptive_recovery_mode' in globals() else None):
@@ -3471,34 +3464,29 @@ def resolver_tick(*, runtime_ports=None):
 			else:
 				strategy=recovery_strategy(DB,c['fingerprint'],target['kind'],target['device'])
 				mode='DISABLED'
-			adaptive=None
-			hold=None
-			allow_fast=None
 			if 'adaptive_runtime_diagnosis_gate' in globals():
-				gate=adaptive_runtime_diagnosis_gate(DB,c,target,settings,correlations,strategy,quality,mode,adaptive_apply_runtime_decision if 'adaptive_apply_runtime_decision' in globals() else None,adaptive_enforced_hold if 'adaptive_enforced_hold' in globals() else None,recovery_strategy_fast_path if 'recovery_strategy_fast_path' in globals() else None)
-				adaptive=gate.get('adaptive')
-				hold=gate.get('hold')
-				allow_fast=gate.get('allow_fast')
-				if adaptive:
-					with resolver_database.connect(DB) as db:
-						resolver_log(db,ident,'adaptive_recovery_decision',{'generation':generation,'mode':adaptive.get('mode'),'decision':(adaptive.get('decision') or {}).get('decision'),'shadow':adaptive.get('shadow')})
-			elif 'adaptive_apply_runtime_decision' in globals():
-				adaptive=adaptive_apply_runtime_decision(DB,c,target,settings,correlations,bool(strategy and strategy.get('eligible_fast_path')))
-				with resolver_database.connect(DB) as db:
-					resolver_log(db,ident,'adaptive_recovery_decision',{'generation':generation,'mode':adaptive.get('mode'),'decision':(adaptive.get('decision') or {}).get('decision'),'shadow':adaptive.get('shadow')})
-			with resolver_database.connect(DB) as db:
-				resolver_log(db,ident,'recovery_strategy',{'generation':generation,**strategy})
-			if allow_fast is None:
+				gate=adaptive_runtime_diagnosis_gate(
+					DB,c,target,settings,correlations,strategy,quality,mode,
+					globals().get('adaptive_apply_runtime_decision'),globals().get('adaptive_enforced_hold'),
+					globals().get('recovery_strategy_fast_path'))
+			elif mode=='ENFORCED' or 'adaptive_apply_runtime_decision' in globals():
+				gate={'blocked':True,'allow_fast':False,'reason':'diagnosis_gate_missing'}
+			else:
+				gate={}
+			adaptive=gate.get('adaptive') or {}
+			hold=gate.get('hold') or {}
+			blocked=gate.get('blocked') is True
+			allow_fast=gate.get('allow_fast')
+			if allow_fast is None and not blocked:
 				allow_fast=(quality is None or quality.get('allow_fast_path') is True) and recovery_strategy_fast_path(strategy,c,settings,correlations)
-				if adaptive and adaptive.get('mode')=='ENFORCED':
-					allow_fast=bool(adaptive.get('allow_fast_path')) and allow_fast
-			blocked=bool(adaptive and adaptive.get('mode')=='ENFORCED' and adaptive.get('block_dispatch') and not allow_fast)
+			with resolver_database.connect(DB) as db:
+				if adaptive:
+					resolver_log(db,ident,'adaptive_recovery_decision',{'generation':generation,'mode':adaptive.get('mode'),'decision':(adaptive.get('decision') or {}).get('decision'),'shadow':adaptive.get('shadow')})
+				resolver_log(db,ident,'recovery_strategy',{'generation':generation,**strategy})
+				if blocked:
+					resolver_log(db,ident,'adaptive_diagnostics',{'generation':generation,'diagnosis':hold.get('diagnosis'),'decision':(adaptive.get('decision') or {}).get('decision'),'reason':gate.get('reason')})
 			if blocked:
-				if hold is None and 'adaptive_enforced_hold' in globals():
-					hold=adaptive_enforced_hold(DB,c,target,adaptive)
-				with resolver_database.connect(DB) as db:
-					resolver_log(db,ident,'adaptive_diagnostics',{'generation':generation,'diagnosis':None if not hold else hold.get('diagnosis'),'decision':(adaptive.get('decision') or {}).get('decision')})
-				resolver_move(ident,generation,'escalated',(hold or {}).get('explanation_sk') or (adaptive or {}).get('explanation_sk') or 'Adaptive recovery requires operator review.')
+				resolver_move(ident,generation,'escalated',hold.get('explanation_sk') or adaptive.get('explanation_sk') or 'Adaptive recovery requires operator review.')
 				return
 			if allow_fast:
 				resolver_move(ident,generation,'resolving','Exact target and prior independently verified repair; recheck all live prerequisites.',next_at=time.time())
