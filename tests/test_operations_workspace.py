@@ -344,6 +344,17 @@ class OperationsWorkspaceTests(unittest.TestCase):
         self.assertTrue(found["problems"])
         self.assertFalse(found["jira_created_because_threshold"])
 
+    def test_unrelated_failed_recovery_is_not_attributed_to_problem(self):
+        now = time.time()
+        with sqlite3.connect(self.db) as db:
+            for i in range(3):
+                db.execute("INSERT INTO incidents VALUES (?,?,?,?,?,?,?,?)", (f"plex-recur-{i}", json.dumps({"labels": {"service": "plex"}}), "firing", now, now, "s", None, None))
+        recovery_evidence_record(self.db, {"id": "router-failure", "fingerprint": "mikrotik", "verification_result": "VERIFIED_FAILURE"})
+        problem = next(item for item in recurring_problem_detect(self.db, now=now, service="plex")["problems"] if item["service"] == "plex")
+        self.assertIsNone(problem["repeated_temporary_fixes"])
+        self.assertEqual(problem["recovery_failure_evidence"], "INSUFFICIENT_EVIDENCE")
+        self.assertNotIn("shared upstream dependency", problem["recommendation"])
+
     def test_jira_comment_preview_is_idempotent(self):
         preview = jira_update_preview({"id": "inc-dns", "summary": "DNS"}, {"verification_outcome": "unknown"})
         first = jira_update_record_comment(self.db, "OPS-1", preview["digest"])

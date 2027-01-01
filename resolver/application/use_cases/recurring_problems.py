@@ -67,11 +67,6 @@ def recurring_problem_detect(database, *, now=None, service=None):
                 if service and key != service:
                     continue
                 groups.setdefault(str(key), []).append({"source": "jira", "issue_key": row["issue_key"]})
-        experience_failures = 0
-        if "recovery_experience" in tables:
-            experience_failures = db.execute(
-                "SELECT COUNT(*) FROM recovery_experience WHERE recurrence=1 OR verification_result IN ('VERIFIED_FAILURE','RELAPSED')"
-            ).fetchone()[0]
     findings = []
     for key, items in groups.items():
         if len(items) < cfg["threshold"]:
@@ -79,7 +74,7 @@ def recurring_problem_detect(database, *, now=None, service=None):
         ident = hashlib.sha256(f"{key}:{cfg['window_seconds']}".encode()).hexdigest()
         recommendation = (
             str(key) + " occurred " + str(len(items)) + " times in the configured window. "
-            "Temporary recovery is not a permanent fix. Investigate the shared upstream dependency."
+            "Collect scoped recovery and dependency evidence before identifying a common cause."
         )
         finding = {
             "id": ident,
@@ -88,7 +83,8 @@ def recurring_problem_detect(database, *, now=None, service=None):
             "occurrences": len(items),
             "window_seconds": cfg["window_seconds"],
             "sources": items[:20],
-            "repeated_temporary_fixes": experience_failures > 0,
+            "repeated_temporary_fixes": None,
+            "recovery_failure_evidence": "INSUFFICIENT_EVIDENCE",
             "recommendation": recommendation,
             "jira_problem_created": False,
             "auto_create_jira": cfg["auto_create_jira"],

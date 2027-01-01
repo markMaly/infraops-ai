@@ -20,7 +20,7 @@ Indexed Jira-derived fields are updated together, including ticket outcome. An o
 
 Jira pagination retains the committed query boundary until the final page. The pending maximum update timestamp survives restart, and incomplete sessions report incomplete freshness. A legacy checkpoint containing a continuation token has no trustworthy query boundary, so migration clears that checkpoint and restarts the project from the beginning. Older completed checkpoints cannot prove that a previous interrupted sync missed nothing; operators should run a full reindex when completeness matters. Token expiry, concurrent synchronization fencing, Jira query formatting, and bounded retry remain unresolved.
 
-The recurring-problem view suppresses stored projections no longer supported by the current detection result and hides a bound Jira problem key unless its indexed issue is accessible. Stored projection rows remain for audit. This does not yet provide atomic revocation fencing, site authorization, or redaction across other workspace surfaces and event replays.
+The recurring-problem view suppresses stored projections no longer supported by the current detection result and hides a bound Jira problem key unless its indexed issue is accessible. Stored projection rows remain for audit. This does not yet provide atomic revocation fencing, site authorization, or redaction across other workspace surfaces and event replays. Recurrence alone does not establish a shared upstream cause or an associated failed recovery; attribution is reported as insufficient until scoped recovery and topology evidence is available. Occurrence deduplication and environment/site isolation remain unresolved.
 
 ## Safety
 
