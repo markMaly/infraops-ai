@@ -10,7 +10,7 @@ Supported providers are environment variables, mounted secret files, encrypted l
 
 `LOCAL_SECURE` is the default. Browser secret entry stays disabled unless `INFRAOPS_CREDENTIAL_ENTRY_MODE=MANAGED_UI` and browser entry is not explicitly disabled. CLI commands read secrets from a protected file or hidden input, never from process arguments. `infraops credentials rotate` stages a new secret and does not activate it from client-supplied success flags.
 
-The rotation HTTP endpoint rejects unrecognized fields and fails closed for validation and activation until trusted diagnostics can validate the exact staged version and bind it to authorized targets and configuration. Staging is not activation. The underlying rotation use case is not yet a trusted production activation interface and must not be exposed through another entrypoint.
+The rotation HTTP endpoint rejects unrecognized fields and client-supplied probe evidence. Validation resolves the exact staged secret through the authorized provider, runs trusted read-only diagnostics against every authorized bound integration, and stores evidence bound to credential version, target identity, configuration revision, and validation timestamp. Activation requires fresh evidence, at least one validated target, and a transactional lock. Failure preserves the current active credential. Staging is not activation.
 
 ## Diagnostics
 

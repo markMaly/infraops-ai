@@ -28,6 +28,32 @@ from resolver.learning_quality import failed_attempt_lookup, failed_attempt_reco
 NOW = 1_700_100_000
 
 
+
+def _observe_bound(database, incident, generation, checkpoint, sample, now=None):
+    import sqlite3
+    from contextlib import closing
+    payload = dict(sample or {})
+    with closing(sqlite3.connect(database)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT site,environment,target_identity,enrollment_digest,action_id,dispatch_id,device FROM adaptive_stability WHERE incident=? AND generation=? AND checkpoint=?",
+            (incident, generation, checkpoint),
+        ).fetchone()
+    payload.setdefault("incident", incident)
+    payload.setdefault("generation", generation)
+    if row:
+        payload.setdefault("site", row["site"])
+        payload.setdefault("environment", row["environment"] or "default")
+        payload.setdefault("target_identity", row["target_identity"] or row["device"])
+        payload.setdefault("enrollment_digest", row["enrollment_digest"] or "test-enrollment")
+        payload.setdefault("action_id", row["action_id"])
+        payload.setdefault("dispatch_id", row["dispatch_id"] or row["action_id"])
+    payload.setdefault("source", payload.get("source") or "probe")
+    if payload.get("sample_time") is None and now is not None:
+        payload["sample_time"] = now
+    return adaptive_stability_observe(database, incident, generation, checkpoint, payload, now)
+
+
 class AuditRemediationTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -96,11 +122,11 @@ class AuditRemediationTests(unittest.TestCase):
 
     def test_premature_stability_is_deferred(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "linux_service_start", NOW, NOW)
-        early = adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW + 1}, NOW + 1)
+        early = _observe_bound(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW + 1}, NOW + 1)
         self.assertTrue(early.get("deferred"))
         projected = adaptive_stability_project(self.db, "inc", 1, NOW + 1)
         self.assertNotEqual(projected["state"], "VERIFIED_SUCCESS")
-        adaptive_stability_observe(self.db, "inc", 1, "m30", {"status": "healthy", "sample_time": NOW + 1}, NOW + 1)
+        _observe_bound(self.db, "inc", 1, "m30", {"status": "healthy", "sample_time": NOW + 1}, NOW + 1)
         projected = adaptive_stability_project(self.db, "inc", 1, NOW + 1)
         self.assertNotEqual(projected.get("stability_seconds"), 1)
         self.assertNotEqual(projected["state"], "VERIFIED_SUCCESS")
@@ -108,28 +134,28 @@ class AuditRemediationTests(unittest.TestCase):
     def test_stability_checkpoint_boundaries(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "linux_service_start", NOW, NOW)
         for offset in (299,):
-            result = adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW + offset}, NOW + offset)
+            result = _observe_bound(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW + offset}, NOW + offset)
             self.assertTrue(result.get("deferred"))
-        ok = adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW + 300}, NOW + 300)
+        ok = _observe_bound(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW + 300}, NOW + 300)
         self.assertEqual(ok["projection"], "verified")
-        adaptive_stability_observe(self.db, "inc", 1, "m30", {"status": "healthy", "sample_time": NOW + 1800}, NOW + 1800)
+        _observe_bound(self.db, "inc", 1, "m30", {"status": "healthy", "sample_time": NOW + 1800}, NOW + 1800)
         projected = adaptive_stability_project(self.db, "inc", 1, NOW + 1800)
         self.assertEqual(projected["state"], "VERIFIED_SUCCESS")
         self.assertGreaterEqual(projected["stability_seconds"], 1800)
 
     def test_relapse_is_not_overwritten_by_later_success(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "op", NOW, NOW)
-        adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "unhealthy", "sample_time": NOW + 480}, NOW + 480)
-        later = adaptive_stability_observe(self.db, "inc", 1, "m30", {"status": "healthy", "sample_time": NOW + 1800}, NOW + 1800)
+        _observe_bound(self.db, "inc", 1, "m5", {"status": "unhealthy", "sample_time": NOW + 480}, NOW + 480)
+        later = _observe_bound(self.db, "inc", 1, "m30", {"status": "healthy", "sample_time": NOW + 1800}, NOW + 1800)
         self.assertEqual(later["projection"], "relapsed")
         self.assertEqual(adaptive_stability_project(self.db, "inc", 1, NOW + 1800)["state"], "RELAPSED")
 
     def test_future_and_reused_samples_are_rejected(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "op", NOW, NOW)
-        future = adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW + 400}, NOW + 300)
+        future = _observe_bound(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW + 400}, NOW + 300)
         self.assertEqual(future["projection"], "unknown")
-        adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW + 1800}, NOW + 1800)
-        reused = adaptive_stability_observe(self.db, "inc", 1, "m30", {"status": "healthy", "sample_time": NOW + 1800}, NOW + 1800)
+        _observe_bound(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW + 1800}, NOW + 1800)
+        reused = _observe_bound(self.db, "inc", 1, "m30", {"status": "healthy", "sample_time": NOW + 1800}, NOW + 1800)
         self.assertEqual(reused["reason"], "sample_reused")
 
     def test_runtime_stability_sample_is_not_placeholder(self):

@@ -2,10 +2,12 @@
 import base64
 import hashlib
 import json
+import os
 import re
 import ssl
 import urllib.error
 import urllib.request
+from datetime import datetime
 from urllib.parse import urlsplit
 
 class JiraNoRedirect(urllib.request.HTTPRedirectHandler):
@@ -28,6 +30,14 @@ class JiraHistory:
     def fingerprint_label(fingerprint):
         return "infraops-" + hashlib.sha256(fingerprint.encode()).hexdigest()[:32]
 
+    @staticmethod
+    def _jql_timestamp(value):
+        cleaned = value.replace("Z", "+00:00")
+        if len(cleaned) >= 5 and cleaned[-5] in "+-" and cleaned[-3] != ":":
+            cleaned = cleaned[:-2] + ":" + cleaned[-2:]
+        parsed = datetime.fromisoformat(cleaned)
+        return parsed.strftime("%Y-%m-%d %H:%M")
+
     def search_updated(self, project, updated_after=None, next_page_token=None, max_results=50):
         """Read-only incremental project search. Never writes and never executes issue text."""
         if project != self.project:
@@ -38,11 +48,16 @@ class JiraHistory:
         if isinstance(updated_after, str) and updated_after:
             if not re.fullmatch(r"[0-9T:\.\+\-Z]{10,40}", updated_after):
                 raise ValueError("Invalid Jira checkpoint")
-            jql += f' AND updated >= "{updated_after}"'
+            jql += f' AND updated >= "{self._jql_timestamp(updated_after)}"'
         jql += " ORDER BY updated ASC"
+        fields = ["summary", "status", "resolution", "issuetype", "priority", "components", "labels", "created", "resolutiondate", "updated", "issuelinks", "parent"]
+        if os.environ.get("INFRAOPS_JIRA_READ_DETAILS") == "1" or os.environ.get("INFRAOPS_JIRA_HISTORY_DESCRIPTIONS") == "1":
+            fields.append("description")
+        if os.environ.get("INFRAOPS_JIRA_READ_DETAILS") == "1" or os.environ.get("INFRAOPS_JIRA_HISTORY_COMMENTS") == "1":
+            fields.append("comment")
         body = {
             "jql": jql,
-            "fields": ["summary", "status", "resolution", "issuetype", "priority", "components", "labels", "created", "resolutiondate", "updated", "issuelinks", "parent"],
+            "fields": fields,
             "maxResults": max_results,
         }
         if isinstance(next_page_token, str) and next_page_token:
@@ -60,7 +75,12 @@ class JiraHistory:
             if exc.code in (401, 403):
                 raise PermissionError("jira_permissions_revoked") from exc
             if exc.code == 429:
-                raise RuntimeError("429") from exc
+                retry = exc.headers.get("Retry-After") if exc.headers else None
+                error = RuntimeError("429")
+                error.retry_after = retry
+                raise error from exc
+            if exc.code == 400 and next_page_token:
+                raise RuntimeError("jira_page_token_expired") from exc
             raise
         if len(raw) > 1048576:
             raise ValueError("Jira response too large")

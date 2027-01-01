@@ -132,13 +132,21 @@ def integration_management_test(database, integration_id, *, observed=None, now=
     if record.get("integration_type") == "jira" and isinstance(observed, dict):
         observed = dict(observed)
         observed["created_issue"] = False
+    previous = (store.latest_diagnostic(integration_id) or {}).get("state")
     result = connection_diagnostics_run(database, record, observed=observed, now=now)
     result["jira_issue_created"] = False
     event = "connection.verified" if result["state"] == "HEALTHY" else "connection.failed"
     if result["state"] == "AUTHENTICATION_FAILED":
         event = "authentication.failed"
-    workspace_publish_event(database, event, integration_id, {"state": result["state"]}, now=now)
-    workspace_publish_event(database, "integration.health_changed", integration_id, {"state": result["state"]}, now=now)
+    workspace_publish_event(database, event, integration_id, {"state": result["state"]}, now=now, occurrence=str(now or "") + ":" + str(result["state"]))
+    workspace_publish_event(
+        database,
+        "integration.health_changed",
+        integration_id,
+        {"state": result["state"], "previous": previous},
+        now=now,
+        occurrence=str(now or "") + ":" + str(previous) + ":" + str(result["state"]),
+    )
     return result
 
 

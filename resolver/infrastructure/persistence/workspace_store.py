@@ -139,6 +139,11 @@ def workspace_ensure_schema(database):
                 created REAL NOT NULL,
                 PRIMARY KEY (issue_key, digest)
             );
+            CREATE TABLE IF NOT EXISTS jira_history_sync_leases (
+                project TEXT PRIMARY KEY,
+                owner TEXT NOT NULL,
+                expires REAL NOT NULL
+            );
             CREATE INDEX IF NOT EXISTS idx_workspace_events_seq ON workspace_events(sequence);
             CREATE INDEX IF NOT EXISTS idx_jira_history_service ON jira_history_issues(service, environment);
             CREATE INDEX IF NOT EXISTS idx_recovery_experience_fp ON recovery_experience(fingerprint);
@@ -233,6 +238,7 @@ def workspace_replay_events(database, after_sequence=0, limit=100):
 
 
 from resolver.application.ports.workspace_store import bind_workspace_store
+from resolver.infrastructure.persistence.workspace_event_bus import attach_workspace_event_bus
 
 bind_workspace_store(
     workspace_ensure_schema=workspace_ensure_schema,
@@ -240,4 +246,5 @@ bind_workspace_store(
     workspace_append_event=workspace_append_event,
     workspace_mark_event_processed=workspace_mark_event_processed,
     workspace_replay_events=workspace_replay_events,
+    attach_workspace_event_bus=attach_workspace_event_bus,
 )

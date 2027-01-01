@@ -1,6 +1,8 @@
 """Structured connection diagnostics with bounded, read-only checks."""
 import socket
 import time
+import urllib.error
+import urllib.request
 from urllib.parse import urlsplit
 
 from resolver.application.ports.integration_management import integration_port_store
@@ -9,13 +11,45 @@ from resolver.domain.integrations.health import integration_health_explain
 from resolver.domain.integrations.ssh_identity import ssh_host_identity_decision
 
 
+def _secret_bytes(secret):
+    if secret is None:
+        return None
+    return secret if isinstance(secret, (bytes, bytearray)) else str(secret).encode("utf-8")
+
+
+def _read_only_http_probe(endpoint, secret):
+    parsed = urlsplit(endpoint if "://" in str(endpoint) else "https://" + str(endpoint))
+    host = (parsed.hostname or "").lower()
+    local = host in ("127.0.0.1", "localhost", "::1")
+    if parsed.scheme not in ("http", "https") or not host:
+        return {"connected": False, "auth_ok": False}
+    if parsed.scheme == "http" and not local:
+        return {"connected": False, "auth_ok": False}
+    token = _secret_bytes(secret) or b""
+    request = urllib.request.Request(
+        endpoint if "://" in str(endpoint) else parsed.geturl(),
+        headers={"Authorization": "Bearer " + token.decode("utf-8", "replace"), "Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=3) as response:
+            response.read(4096)
+            return {"connected": True, "auth_ok": 200 <= int(response.status) < 300}
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            return {"connected": True, "auth_ok": False}
+        return {"connected": True, "auth_ok": False, "permission_ok": False}
+    except OSError:
+        return {"connected": False, "auth_ok": False}
+
+
 def connection_diagnostics_store(database):
     return integration_port_store(database)
 
 
-def connection_diagnostics_run(database, integration, *, observed=None, now=None):
+def connection_diagnostics_run(database, integration, *, observed=None, now=None, secret=None):
     stamp = time.time() if now is None else now
-    observed = observed if isinstance(observed, dict) else {}
+    observed = dict(observed) if isinstance(observed, dict) else {}
     store = connection_diagnostics_store(database)
     if not integration:
         return integration_health_explain("DISABLED")
@@ -24,16 +58,20 @@ def connection_diagnostics_run(database, integration, *, observed=None, now=None
     profile_id = integration.get("credential_profile")
     if profile_id and store.auth_locked(profile_id, now=stamp):
         return integration_health_explain("RATE_LIMITED", detail="authentication_retry_lock")
+    resolved = secret
     if profile_id:
         profile = store.get_profile(profile_id)
         if not profile or profile.get("state") in ("disabled", "revoked"):
             return integration_health_explain("CREDENTIAL_UNAVAILABLE")
         if profile.get("expires_at") and float(profile["expires_at"]) <= stamp:
             return integration_health_explain("CREDENTIAL_EXPIRED")
-        try:
-            credential_manager_resolve_secret(database, profile_id)
-        except Exception:
-            return integration_health_explain("CREDENTIAL_UNAVAILABLE")
+        if resolved is None:
+            try:
+                resolved = credential_manager_resolve_secret(database, profile_id)
+            except Exception:
+                return integration_health_explain("CREDENTIAL_UNAVAILABLE")
+        if not observed and integration.get("endpoint"):
+            observed.update(_read_only_http_probe(integration.get("endpoint"), resolved))
     kind = integration.get("integration_type")
     endpoint = integration.get("endpoint") or ""
     steps = []

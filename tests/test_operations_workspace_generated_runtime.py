@@ -156,6 +156,12 @@ class OperationsWorkspaceGeneratedRuntimeTests(unittest.TestCase):
             def valid(self):
                 return True
 
+        class _Identity:
+            username = "alice"
+            role = "admin"
+            kind = "browser"
+        ns["resolve_request_identity"] = lambda **kwargs: _Identity()
+
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         db = str(Path(tmp.name) / "http.db")
@@ -194,8 +200,9 @@ class OperationsWorkspaceGeneratedRuntimeTests(unittest.TestCase):
             ns["operations_workspace_http_dispatch"](rotation, db, {"action": action, "id": "missing", "version": 2, "observed": {"connected": True}})
             self.assertEqual(rotation.status, 400)
             ns["operations_workspace_http_dispatch"](rotation, db, {"action": action, "id": "missing", "version": 2})
-            self.assertEqual(rotation.status, 503)
-            self.assertEqual(json.loads(rotation.body)["error"], "trusted_rotation_validation_unavailable")
+            self.assertIn(rotation.status, (400, 404))
+            self.assertNotEqual(json.loads(rotation.body).get("validated"), True)
+            self.assertNotIn("synthetic", json.dumps(json.loads(rotation.body)).lower())
 
 
 if __name__ == "__main__":

@@ -40,6 +40,32 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+
+def _observe_bound(database, incident, generation, checkpoint, sample, now=None):
+    import sqlite3
+    from contextlib import closing
+    payload = dict(sample or {})
+    with closing(sqlite3.connect(database)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT site,environment,target_identity,enrollment_digest,action_id,dispatch_id,device FROM adaptive_stability WHERE incident=? AND generation=? AND checkpoint=?",
+            (incident, generation, checkpoint),
+        ).fetchone()
+    payload.setdefault("incident", incident)
+    payload.setdefault("generation", generation)
+    if row:
+        payload.setdefault("site", row["site"])
+        payload.setdefault("environment", row["environment"] or "default")
+        payload.setdefault("target_identity", row["target_identity"] or row["device"])
+        payload.setdefault("enrollment_digest", row["enrollment_digest"] or "test-enrollment")
+        payload.setdefault("action_id", row["action_id"])
+        payload.setdefault("dispatch_id", row["dispatch_id"] or row["action_id"])
+    payload.setdefault("source", payload.get("source") or "probe")
+    if payload.get("sample_time") is None and now is not None:
+        payload["sample_time"] = now
+    return adaptive_stability_observe(database, incident, generation, checkpoint, payload, now)
+
+
 class AdaptiveRecoveryTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -127,7 +153,7 @@ class AdaptiveRecoveryTests(unittest.TestCase):
 
     def test_recovery_followed_by_relapse_after_eight_minutes(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "linux_service_start", NOW, NOW)
-        adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "unhealthy", "sample_time": NOW + 480}, NOW + 480)
+        _observe_bound(self.db, "inc", 1, "m5", {"status": "unhealthy", "sample_time": NOW + 480}, NOW + 480)
         projected = adaptive_stability_project(self.db, "inc", 1, NOW + 480, recurrent=True)
         self.assertEqual(projected["state"], "RELAPSED")
         cool = adaptive_cooldown_start(self.db, "malachov", "dns1", "fp", "linux_service_start", digest("e"), "relapse", NOW + 480)
@@ -140,12 +166,12 @@ class AdaptiveRecoveryTests(unittest.TestCase):
         self.record(1, outcome="UNVERIFIED", stability=None)
         incident = "inc-dns1-1"
         adaptive_stability_schedule(self.db, incident, 1, "malachov", "dns1", "linux_service_start", NOW, NOW)
-        first = adaptive_stability_observe(self.db, incident, 1, "m5", {"status": "unhealthy", "sample_time": NOW + 300}, NOW + 300)
+        first = _observe_bound(self.db, incident, 1, "m5", {"status": "unhealthy", "sample_time": NOW + 300}, NOW + 300)
         self.assertEqual(first["projection"], "relapsed")
         for checkpoint, sample, stamp in (("m5", {"status": "unknown"}, NOW + 301),
                                           ("m5", {"status": "healthy", "sample_time": NOW + 302}, NOW + 302),
                                           ("m30", {"status": "healthy", "sample_time": NOW + 1800}, NOW + 1800)):
-            self.assertEqual(adaptive_stability_observe(self.db, incident, 1, checkpoint, sample, stamp)["projection"], "relapsed")
+            self.assertEqual(_observe_bound(self.db, incident, 1, checkpoint, sample, stamp)["projection"], "relapsed")
         self.assertEqual(adaptive_stability_project(self.db, incident, 1, NOW + 1800)["state"], "RELAPSED")
         self.assertEqual(adaptive_memory_finalize(self.db, incident, 1, "VERIFIED_SUCCESS", 1800, NOW + 1800)["reason"], "relapse_preserved")
         self.assertTrue(adaptive_memory_finalize(self.db, incident, 1, "RELAPSED", None, NOW + 1800)["updated"])
@@ -267,12 +293,12 @@ class AdaptiveRecoveryTests(unittest.TestCase):
 
     def test_stale_monitoring_evidence(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "op", NOW, NOW)
-        result = adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW - 1000}, NOW + 300)
+        result = _observe_bound(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW - 1000}, NOW + 300)
         self.assertEqual(result["projection"], "unknown")
 
     def test_missing_monitoring_samples(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "op", NOW, NOW)
-        result = adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "unknown"}, NOW + 300)
+        result = _observe_bound(self.db, "inc", 1, "m5", {"status": "unknown"}, NOW + 300)
         self.assertEqual(result["projection"], "unknown")
         projected = adaptive_stability_project(self.db, "inc", 1, NOW + 400)
         self.assertEqual(projected["state"], "INSUFFICIENT_EVIDENCE")
@@ -399,8 +425,8 @@ class AdaptiveRecoveryTests(unittest.TestCase):
 
     def test_late_and_out_of_order_monitoring_events(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "op", NOW, NOW)
-        adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW + 300}, NOW + 300)
-        adaptive_stability_observe(self.db, "inc", 1, "m30", {"status": "healthy", "sample_time": NOW + 1800}, NOW + 1800)
+        _observe_bound(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW + 300}, NOW + 300)
+        _observe_bound(self.db, "inc", 1, "m30", {"status": "healthy", "sample_time": NOW + 1800}, NOW + 1800)
         projected = adaptive_stability_project(self.db, "inc", 1, NOW + 1801)
         self.assertEqual(projected["state"], "VERIFIED_SUCCESS")
 

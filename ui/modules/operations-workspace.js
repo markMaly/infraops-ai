@@ -68,6 +68,18 @@
    workspaceSource.addEventListener('heartbeat',ev=>{
     try{const data=JSON.parse(ev.data);if(data&&data.cursor)workspaceCursor=data.cursor;}catch(_e){}
    });
+   workspaceSource.addEventListener('revoked',()=>{
+    try{workspaceSource.close();}catch(_e){}
+   });
+   const refreshWorkspace=()=>{
+    if(typeof view==='string'&&typeof navigate==='function'&&['home','overview','dashboard','jira','problems','timeline','resolutions'].includes(view))navigate(view);
+   };
+   for(const name of ['preference.changed','dashboard.configured','jira.knowledge_synced','incident.history_indexed','problem.recurring_detected','integration.health_changed','resolution.verified','resolution.failed','credential.rotated']){
+    workspaceSource.addEventListener(name,ev=>{
+     try{const data=JSON.parse(ev.data);if(data&&data.sequence)workspaceCursor=data.sequence;}catch(_e){}
+     refreshWorkspace();
+    });
+   }
    workspaceSource.onerror=()=>{
     try{workspaceSource.close();}catch(_e){}
     setTimeout(connectWorkspaceEvents,4000);

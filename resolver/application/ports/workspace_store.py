@@ -34,3 +34,12 @@ def workspace_port_mark_event_processed(*args, **kwargs):
 
 def workspace_port_replay_events(*args, **kwargs):
     return invoke_workspace_store("workspace_replay_events", *args, **kwargs)
+
+
+def workspace_port_event_bus(database):
+    fn = _WORKSPACE_STORE_IMPL.get("attach_workspace_event_bus")
+    if not callable(fn):
+        fn = globals().get("attach_workspace_event_bus")
+    if not callable(fn):
+        return None
+    return fn(database)

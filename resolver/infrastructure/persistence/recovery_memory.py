@@ -76,6 +76,8 @@ def adaptive_recovery_ensure_schema(db):
         ("enrollment_digest", "TEXT"), ("retry_count", "INTEGER"), ("target_kind", "TEXT"),
         ("service", "TEXT"), ("fingerprint", "TEXT"), ("enrollment_revision", "TEXT"),
         ("target_hash", "TEXT"), ("dispatch_id", "TEXT"), ("action", "TEXT"),
+        ("environment", "TEXT"), ("claim_owner", "TEXT"), ("claim_expires", "REAL"),
+        ("next_attempt_at", "REAL"), ("last_error", "TEXT"),
     ):
         if name not in cols:
             db.execute("ALTER TABLE adaptive_stability ADD COLUMN %s %s" % (name, decl))
@@ -379,14 +381,15 @@ def adaptive_stability_schedule(database, incident, generation, site, device, ac
             db.execute(
                 """INSERT OR IGNORE INTO adaptive_stability(
                     incident,generation,site,device,action_id,verified_at,checkpoint,due_at,observed_at,sample_status,projection,
-                    target_identity,enrollment_digest,target_kind,service,fingerprint,enrollment_revision,target_hash,dispatch_id,action)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    target_identity,enrollment_digest,target_kind,service,fingerprint,enrollment_revision,target_hash,dispatch_id,action,environment)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     incident, generation, site, device, action_id, verified_at, name, verified_at + delay,
                     stamp if delay == 0 else None, "healthy" if delay == 0 else None, "verified" if delay == 0 else "pending",
-                    identity.get("target_identity"), identity.get("enrollment_digest"), identity.get("kind"),
+                    identity.get("target_identity") or device, identity.get("enrollment_digest") or hashlib.sha256(("%s:%s:%s" % (site, device, action_id)).encode()).hexdigest(), identity.get("kind"),
                     identity.get("service") or device, identity.get("fingerprint"), identity.get("enrollment_revision"),
-                    identity.get("target_hash"), identity.get("dispatch_id"), identity.get("action"),
+                    identity.get("target_hash"), identity.get("dispatch_id") or action_id, identity.get("action") or action_id,
+                    identity.get("environment") or "default",
                 ),
             )
         db.commit()
@@ -415,6 +418,38 @@ def adaptive_recovery_open_episode(database, record, identity, verified_at, now=
     )
     return {"memory": stored, "stability": scheduled, "lifecycle": "STABILITY_PENDING", "authority": "none"}
 
+def _observation_identity_error(sample, row):
+    required = (
+        "incident", "generation", "site", "environment", "target_identity",
+        "enrollment_digest", "action_id", "dispatch_id", "source", "sample_time",
+    )
+    if not isinstance(sample, dict):
+        return "observation_identity_missing"
+    for field in required:
+        if sample.get(field) in (None, ""):
+            return "observation_identity_missing"
+    stored = {
+        "incident": row["incident"] if not isinstance(row, tuple) else None,
+    }
+    mapping = {
+        "incident": row[4] if isinstance(row, tuple) else row["incident"],
+        "generation": row[5] if isinstance(row, tuple) else row["generation"],
+        "site": row[6] if isinstance(row, tuple) else row["site"],
+        "environment": row[7] if isinstance(row, tuple) else row["environment"],
+        "target_identity": row[8] if isinstance(row, tuple) else row["target_identity"],
+        "enrollment_digest": row[9] if isinstance(row, tuple) else row["enrollment_digest"],
+        "action_id": row[10] if isinstance(row, tuple) else row["action_id"],
+        "dispatch_id": row[11] if isinstance(row, tuple) else row["dispatch_id"],
+    }
+    if str(sample.get("incident")) != str(mapping["incident"]) or int(sample.get("generation")) != int(mapping["generation"]):
+        return "observation_wrong_incident"
+    for field in ("site", "environment", "target_identity", "enrollment_digest", "action_id", "dispatch_id"):
+        expected = mapping.get(field)
+        if expected not in (None, "") and str(sample.get(field)) != str(expected):
+            return "observation_identity_mismatch"
+    return None
+
+
 def adaptive_stability_observe(database, incident, generation, checkpoint, sample, now=None):
     stamp = observation_time(now)
     cfg = adaptive_recovery_config()
@@ -428,17 +463,19 @@ def adaptive_stability_observe(database, incident, generation, checkpoint, sampl
         source = sample.get("source")
         reason = sample.get("reason") or sample.get("verification_reason")
     with closing(_adaptive_sqlite(database)) as db:
+        db.row_factory = sqlite3.Row
         db.execute("BEGIN IMMEDIATE")
         adaptive_recovery_ensure_schema(db)
         row = db.execute(
-            """SELECT verified_at,due_at,projection,sample_time FROM adaptive_stability
+            """SELECT verified_at,due_at,projection,sample_time,incident,generation,site,environment,target_identity,
+                      enrollment_digest,action_id,dispatch_id FROM adaptive_stability
                WHERE incident=? AND generation=? AND checkpoint=?""",
             (incident, generation, checkpoint),
         ).fetchone()
         if not row:
             db.commit()
             return {"projection": "INSUFFICIENT_EVIDENCE", "authority": "none"}
-        verified_at, due_at, previous, previous_sample = row
+        verified_at, due_at, previous, previous_sample = row["verified_at"], row["due_at"], row["projection"], row["sample_time"]
         prior_relapse = db.execute(
             "SELECT 1 FROM adaptive_stability WHERE incident=? AND generation=? AND projection='relapsed' LIMIT 1",
             (incident, generation),
@@ -446,6 +483,13 @@ def adaptive_stability_observe(database, incident, generation, checkpoint, sampl
         if prior_relapse:
             db.commit()
             return {"projection": "relapsed", "reason": "earlier_relapse_preserved", "authority": "none"}
+        identity_error = _observation_identity_error(sample, row)
+        if identity_error:
+            db.commit()
+            return {"projection": "unknown", "reason": identity_error, "authority": "none"}
+        if finite_measurement(sample_time) and float(sample_time) + cfg["clock_skew"] < float(verified_at):
+            db.commit()
+            return {"projection": "unknown", "reason": "observation_before_recovery_action", "authority": "none"}
         reused = None
         if finite_measurement(sample_time):
             reused = db.execute(
@@ -550,21 +594,103 @@ def adaptive_process_stability_due(database, sample_fn, mode_fn=None, now=None):
         site_mode = mode_fn(item.get("site"))
         if site_mode == "DISABLED":
             continue
+        claimed = adaptive_stability_claim(database, item, now)
+        if not claimed.get("claimed"):
+            results.append({"item": item, "observed": {"projection": "pending", "reason": claimed.get("reason")}, "finalized": None})
+            continue
         sample = sample_fn(item) if callable(sample_fn) else {"status": "unknown", "reason": "sample_collector_missing"}
-        observed = adaptive_stability_observe(database, item["incident"], item["generation"], item["checkpoint"], sample, now)
+        if isinstance(sample, dict):
+            sample = {
+                **sample,
+                "incident": sample.get("incident") or item.get("incident"),
+                "generation": sample.get("generation") if sample.get("generation") is not None else item.get("generation"),
+                "site": sample.get("site") or item.get("site"),
+                "environment": sample.get("environment") or item.get("environment") or "default",
+                "target_identity": sample.get("target_identity") or item.get("target_identity") or item.get("device"),
+                "enrollment_digest": sample.get("enrollment_digest") or item.get("enrollment_digest"),
+                "action_id": sample.get("action_id") or item.get("action_id"),
+                "dispatch_id": sample.get("dispatch_id") or item.get("dispatch_id") or item.get("action_id"),
+                "source": sample.get("source") or "unavailable",
+                "sample_time": sample.get("sample_time") if sample.get("sample_time") is not None else now,
+            }
+        try:
+            observed = adaptive_stability_observe(database, item["incident"], item["generation"], item["checkpoint"], sample, now)
+        except Exception as exc:
+            adaptive_stability_release_claim(database, item, error=type(exc).__name__, now=now)
+            results.append({"item": item, "observed": {"projection": "unknown", "reason": type(exc).__name__}, "finalized": None})
+            continue
         finalized = None
         if observed.get("projection") == "relapsed":
             digest = item.get("enrollment_digest")
             fingerprint = item.get("fingerprint")
             if digest and fingerprint and item.get("action_id"):
                 adaptive_cooldown_start(database, item.get("site"), item.get("device"), fingerprint, item.get("action_id"), digest, "relapse", now)
-            finalized = adaptive_memory_finalize(database, item["incident"], item["generation"], "RELAPSED", None, now)
+            finalized = adaptive_recovery_finalize_relapse(database, item, now)
         else:
             projected = adaptive_stability_project(database, item["incident"], item["generation"], now)
             if projected.get("state") == "VERIFIED_SUCCESS":
                 finalized = adaptive_memory_finalize(database, item["incident"], item["generation"], "VERIFIED_SUCCESS", projected.get("stability_seconds"), now)
+        adaptive_stability_release_claim(database, item, now=now, success=True)
         results.append({"item": item, "observed": observed, "finalized": finalized})
     return results
+
+
+def adaptive_stability_claim(database, item, now=None, owner=None, lease_seconds=30):
+    stamp = observation_time(now)
+    owner = owner or "stability-worker"
+    with closing(_adaptive_sqlite(database)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        adaptive_recovery_ensure_schema(db)
+        row = db.execute(
+            """SELECT claim_owner,claim_expires,next_attempt_at,projection FROM adaptive_stability
+               WHERE incident=? AND generation=? AND checkpoint=?""",
+            (item["incident"], item["generation"], item["checkpoint"]),
+        ).fetchone()
+        if not row or row[3] != "pending":
+            db.commit()
+            return {"claimed": False, "reason": "not_pending"}
+        if row[2] is not None and stamp < float(row[2]):
+            db.commit()
+            return {"claimed": False, "reason": "backoff"}
+        if row[0] and row[1] is not None and float(row[1]) > stamp and row[0] != owner:
+            db.commit()
+            return {"claimed": False, "reason": "already_claimed"}
+        db.execute(
+            "UPDATE adaptive_stability SET claim_owner=?, claim_expires=? WHERE incident=? AND generation=? AND checkpoint=?",
+            (owner, stamp + lease_seconds, item["incident"], item["generation"], item["checkpoint"]),
+        )
+        db.commit()
+    return {"claimed": True, "owner": owner}
+
+
+def adaptive_stability_release_claim(database, item, *, error=None, now=None, success=False):
+    stamp = observation_time(now)
+    with closing(_adaptive_sqlite(database)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        adaptive_recovery_ensure_schema(db)
+        retry = db.execute(
+            "SELECT COALESCE(retry_count,0) FROM adaptive_stability WHERE incident=? AND generation=? AND checkpoint=?",
+            (item["incident"], item["generation"], item["checkpoint"]),
+        ).fetchone()
+        delay = 0 if success or not error else min(60, 2 ** min(int(retry[0] if retry else 0) + 1, 5))
+        db.execute(
+            """UPDATE adaptive_stability SET claim_owner=NULL, claim_expires=NULL, last_error=?,
+                      next_attempt_at=?, retry_count=COALESCE(retry_count,0)+?
+               WHERE incident=? AND generation=? AND checkpoint=?""",
+            (None if not error else str(error)[:200], None if not delay else stamp + delay, 0 if success else 1,
+             item["incident"], item["generation"], item["checkpoint"]),
+        )
+        db.commit()
+    return {"released": True, "backoff_seconds": delay}
+
+
+def adaptive_recovery_finalize_relapse(database, item, now=None):
+    stamp = observation_time(now)
+    digest = item.get("enrollment_digest")
+    fingerprint = item.get("fingerprint")
+    if digest and fingerprint and item.get("action_id"):
+        adaptive_cooldown_start(database, item.get("site"), item.get("device"), fingerprint, item.get("action_id"), digest, "relapse", stamp)
+    return adaptive_memory_finalize(database, item["incident"], item["generation"], "RELAPSED", None, stamp)
 
 
 def adaptive_stability_due(database, now=None, mode_fn=None):
@@ -577,9 +703,11 @@ def adaptive_stability_due(database, now=None, mode_fn=None):
             adaptive_recovery_ensure_schema(db)
             while len(rows) < 50:
                 sql = """SELECT incident,generation,site,device,action_id,checkpoint,due_at,target_kind,service,fingerprint,
-                                enrollment_digest,enrollment_revision,target_hash,dispatch_id,action,target_identity
-                         FROM adaptive_stability WHERE projection='pending' AND due_at<=?"""
-                params = [stamp]
+                                enrollment_digest,enrollment_revision,target_hash,dispatch_id,action,target_identity,environment
+                         FROM adaptive_stability WHERE projection='pending' AND due_at<=?
+                         AND (claim_expires IS NULL OR claim_expires<=?)
+                         AND (next_attempt_at IS NULL OR next_attempt_at<=?)"""
+                params = [stamp, stamp, stamp]
                 if cursor is not None:
                     sql += " AND (due_at,incident,generation,checkpoint) > (?,?,?,?)"
                     params.extend(cursor)
@@ -608,6 +736,7 @@ def adaptive_stability_due(database, now=None, mode_fn=None):
             "checkpoint": r[5], "due_at": r[6], "kind": r[7], "service": r[8], "fingerprint": r[9],
             "enrollment_digest": r[10], "enrollment_revision": r[11], "target_hash": r[12],
             "dispatch_id": r[13], "action": r[14], "target_identity": r[15],
+            "environment": r[16] if len(r) > 16 else "default",
         }
         for r in rows
     ]

@@ -186,7 +186,7 @@ def operations_workspace_summary(database, *, user_id, environment="default", no
     }
 
 
-def operations_workspace_search(database, query, *, limit=20):
+def operations_workspace_search(database, query, *, limit=20, user_id=None, environment=None):
     workspace_ensure_schema(database)
     q = (query or "").strip().lower()
     results = []
@@ -210,7 +210,7 @@ def operations_workspace_search(database, query, *, limit=20):
     for action in action_catalog_build([{"id": "dns", "kind": "technitium"}, {"id": "docker", "kind": "docker"}]).get("actions") or []:
         if q in (action.get("purpose") or "").lower() or q in (action.get("id") or ""):
             results.append({"kind": "action", "id": action.get("id"), "title": action.get("purpose")})
-    return {"results": results[:limit], "authority": "none"}
+    return {"results": results[:limit], "user_id": user_id, "environment": environment, "authority": "none"}
 
 
 def operations_workspace_simulate_restart(database, target, action="restart"):

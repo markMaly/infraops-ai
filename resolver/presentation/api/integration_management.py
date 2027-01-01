@@ -12,9 +12,11 @@ from resolver.application.use_cases.credential_manager import (
 )
 from resolver.application.use_cases.credential_recommendations import credential_recommendations
 from resolver.application.use_cases.credential_rotation import (
+    credential_rotation_activate,
     credential_rotation_impact,
     credential_rotation_rollback,
     credential_rotation_stage,
+    credential_rotation_validate,
 )
 from resolver.application.use_cases.integration_management import (
     integration_management_catalog,
@@ -80,11 +82,17 @@ def integration_management_http_query(path):
 
 
 def integration_management_identity(handler):
-    if "operations_workspace_identity_from_handler" in globals():
-        ident = operations_workspace_identity_from_handler(handler)
+    ident_fn = globals().get("operations_workspace_identity_from_handler")
+    if ident_fn is None:
+        try:
+            from resolver.presentation.api.operations_workspace import operations_workspace_identity_from_handler as ident_fn
+        except Exception:
+            ident_fn = None
+    if callable(ident_fn):
+        ident = ident_fn(handler)
         if ident:
             return ident
-    return {"user_id": "authenticated-administrator", "role": "admin"}
+    return None
 
 
 def integration_management_http_dispatch(handler, database, body=None):
@@ -100,6 +108,9 @@ def integration_management_http_dispatch(handler, database, body=None):
         handler.respond(403, json.dumps({"error": "Administrator authorization required", "authority": "none"}))
         return True
     ident = integration_management_identity(handler)
+    if not ident or not ident.get("user_id"):
+        handler.respond(403, json.dumps({"error": "verified_identity_required", "authority": "none", "secrets_returned": False}))
+        return True
     actor, role = ident["user_id"], ident.get("role") or "admin"
     body = body if isinstance(body, dict) else {}
     try:
@@ -181,9 +192,6 @@ def integration_management_http_dispatch(handler, database, body=None):
             allowed_fields = {"action", "id", "version", "secret"} if action == "stage" else {"action", "id", "version"}
             if set(body) - allowed_fields:
                 raise ValueError("unexpected_rotation_field")
-            if action in ("validate", "activate"):
-                handler.respond(503, json.dumps({"error": "trusted_rotation_validation_unavailable", "secrets_returned": False}))
-                return True
             if action == "impact":
                 result = credential_rotation_impact(database, body.get("id"))
             elif action == "stage":
@@ -191,6 +199,10 @@ def integration_management_http_dispatch(handler, database, body=None):
                     handler.respond(403, json.dumps({"error": "browser_secret_entry_disabled"}))
                     return True
                 result = credential_rotation_stage(database, body.get("id"), body.get("secret") or "", actor=actor, role=role)
+            elif action == "validate":
+                result = credential_rotation_validate(database, body.get("id"), body.get("version"))
+            elif action == "activate":
+                result = credential_rotation_activate(database, body.get("id"), body.get("version"), actor=actor, role=role)
             elif action == "rollback":
                 result = credential_rotation_rollback(database, body.get("id"), actor=actor, role=role)
             else:

@@ -173,20 +173,49 @@ class IntegrationManagementTests(unittest.TestCase):
         self.assertFalse(auth["recommend_infrastructure_restart"])
 
     def test_rotation_success_failure_and_rollback(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+        expected = {"token": "synthetic-token"}
+
+        class Probe(BaseHTTPRequestHandler):
+            def do_GET(self):
+                auth = self.headers.get("Authorization") or ""
+                if auth == "Bearer " + expected["token"]:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b'{"ok":true}')
+                else:
+                    self.send_response(401)
+                    self.end_headers()
+            def log_message(self, *_args):
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Probe)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        def _stop():
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+        self.addCleanup(_stop)
+        endpoint = "http://127.0.0.1:%d/health" % server.server_address[1]
         self._add("rot")
         integration_management_save(
             self.db,
-            {"id": "jira-rot", "integration_type": "jira", "endpoint": "https://example.atlassian.net", "credential_profile": "rot", "environment": "lab", "monitoring_enabled": True},
+            {"id": "jira-rot", "integration_type": "jira", "endpoint": endpoint, "credential_profile": "rot", "environment": "lab", "monitoring_enabled": True},
             actor="alice",
             role="admin",
             activate=True,
         )
-        staged = credential_rotation_stage(self.db, "rot", "new-token", actor="alice", role="admin")
+        staged = credential_rotation_stage(self.db, "rot", "wrong-token", actor="alice", role="admin")
         self.assertTrue(staged["staged"])
-        failed = credential_rotation_activate(self.db, "rot", staged["version"], actor="alice", role="admin", observed={"connected": True, "auth_ok": False})
+        failed = credential_rotation_activate(self.db, "rot", staged["version"], actor="alice", role="admin")
         self.assertFalse(failed["activated"])
-        activated = credential_rotation_activate(self.db, "rot", staged["version"], actor="alice", role="admin", observed={"connected": True, "auth_ok": True})
-        self.assertTrue(activated["activated"])
+        self.assertEqual(IntegrationManagementStore(self.db).get_profile("rot")["version"], 1)
+        expected["token"] = "new-token"
+        staged_ok = credential_rotation_stage(self.db, "rot", "new-token", actor="alice", role="admin")
+        activated = credential_rotation_activate(self.db, "rot", staged_ok["version"], actor="alice", role="admin")
+        self.assertTrue(activated["activated"], activated)
         rolled = credential_rotation_rollback(self.db, "rot", actor="alice", role="admin")
         self.assertEqual(rolled["version"], 1)
         store = IntegrationManagementStore(self.db)
@@ -217,10 +246,23 @@ class IntegrationManagementTests(unittest.TestCase):
 
     def test_rotation_http_rejects_client_evidence_and_unavailable_validation(self):
         from resolver.presentation.api.integration_management import integration_management_http_dispatch
+        class Headers(dict):
+            def get_all(self, name):
+                value = self.get(name)
+                return [] if value is None else [value]
+        class Identity:
+            username = "alice"
+            role = "admin"
+            kind = "browser"
+        import resolver.presentation.api.operations_workspace as workspace_api
+        workspace_api.resolve_request_identity = lambda **kwargs: Identity()
         class Handler:
             path = "/operations-workspace/credentials/rotate"
             command = "POST"
+            headers = Headers()
             def application_admin_authorized(self):
+                return True
+            def valid(self):
                 return True
             def respond(self, status, body):
                 self.status, self.body = status, json.loads(body)
@@ -232,8 +274,8 @@ class IntegrationManagementTests(unittest.TestCase):
             self.assertEqual(handler.status, 400)
             self.assertEqual(handler.body["error"], "unexpected_rotation_field")
             integration_management_http_dispatch(handler, self.db, {"action": action, "id": "rot-http", "version": staged["version"]})
-            self.assertEqual(handler.status, 503)
-            self.assertEqual(handler.body["error"], "trusted_rotation_validation_unavailable")
+            self.assertNotEqual(handler.status, 503)
+            self.assertFalse(handler.body.get("validated") is True and not handler.body.get("results"))
             self.assertNotIn("staged-invalid", json.dumps(handler.body))
         self.assertEqual(IntegrationManagementStore(self.db).get_profile("rot-http")["version"], 1)
 

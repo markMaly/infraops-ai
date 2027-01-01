@@ -8,6 +8,7 @@ from resolver.domain.contracts.events import infrastructure_event
 from resolver.application.ports.workspace_store import (
     workspace_port_append_event as workspace_append_event,
     workspace_port_ensure_schema as workspace_ensure_schema,
+    workspace_port_event_bus,
     workspace_port_mark_event_processed as workspace_mark_event_processed,
     workspace_port_replay_events as workspace_replay_events,
     workspace_port_sqlite as workspace_sqlite,
@@ -51,17 +52,27 @@ WORKSPACE_EVENT_TYPES = (
 )
 
 
-def workspace_event_identity(event_type, subject, payload):
-    raw = json.dumps({"type": event_type, "subject": subject, "payload": payload or {}}, sort_keys=True, default=str)
+def workspace_event_identity(event_type, subject, payload, occurrence=None):
+    raw = json.dumps({"type": event_type, "subject": subject, "payload": payload or {}, "occurrence": occurrence}, sort_keys=True, default=str)
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def workspace_publish_event(database, event_type, subject, payload=None, *, correlation_id=None, causation_id=None, now=None, bus=None):
+def _workspace_event_bus(database, bus=None):
+    if bus is not None:
+        return bus
+    try:
+        return workspace_port_event_bus(database)
+    except Exception:
+        return None
+
+
+def workspace_publish_event(database, event_type, subject, payload=None, *, correlation_id=None, causation_id=None, now=None, bus=None, occurrence=None):
     if event_type not in WORKSPACE_EVENT_TYPES:
         raise ValueError("unknown_workspace_event")
     stamp = time.time() if now is None else now
     body = payload if isinstance(payload, dict) else {}
-    idempotency = workspace_event_identity(event_type, subject, body)
+    occurrence_key = occurrence if occurrence is not None else body.get("occurrence")
+    idempotency = workspace_event_identity(event_type, subject, body, occurrence_key)
     event_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "workspace:" + idempotency))
     contract = infrastructure_event(
         type=event_type,
@@ -93,14 +104,17 @@ def workspace_publish_event(database, event_type, subject, payload=None, *, corr
     )
     if stored.get("duplicate"):
         return {**stored, "event": contract, "authority": "none"}
-    if bus is not None and hasattr(bus, "publish"):
+    target = _workspace_event_bus(database, bus)
+    published = False
+    if target is not None and hasattr(target, "publish"):
         try:
-            bus.publish(contract)
+            result = target.publish(contract)
+            published = bool(result.get("published") or result.get("ok") or result.get("status") in ("appended", "duplicate", "accepted") or result.get("duplicate"))
         except Exception as exc:
             workspace_mark_event_processed(database, stored["event_id"], ok=False, error=type(exc).__name__, now=stamp)
             return {**stored, "event": contract, "bus_published": False, "authority": "none"}
     workspace_consume_pending(database, now=stamp)
-    return {**stored, "event": contract, "bus_published": bus is not None, "authority": "none"}
+    return {**stored, "event": contract, "bus_published": published, "authority": "none"}
 
 
 def workspace_consume_pending(database, now=None):

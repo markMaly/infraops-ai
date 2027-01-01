@@ -59,9 +59,15 @@ def _query(path):
 
 def operations_workspace_identity_from_handler(handler):
     identity = None
-    if "resolve_request_identity" in globals():
+    resolver = globals().get("resolve_request_identity")
+    if resolver is None:
         try:
-            identity = resolve_request_identity(
+            from resolver.admin_browser_auth import resolve_request_identity as resolver
+        except Exception:
+            resolver = None
+    if callable(resolver):
+        try:
+            identity = resolver(
                 host_valid=handler.valid() if hasattr(handler, "valid") else True,
                 authorization_values=handler.headers.get_all("Authorization") or [],
                 cookie_header=handler.headers.get("Cookie"),
@@ -89,13 +95,16 @@ def operations_workspace_http_dispatch(handler, database, body=None):
     if not handler.application_admin_authorized():
         handler.respond(403, json.dumps({"error": "Administrator authorization required", "authority": "none"}))
         return True
-    ident = operations_workspace_identity_from_handler(handler) or {"user_id": "authenticated-administrator", "role": "admin"}
+    ident = operations_workspace_identity_from_handler(handler)
+    if not ident or not ident.get("user_id"):
+        handler.respond(403, json.dumps({"error": "verified_identity_required", "authority": "none"}))
+        return True
     user_id = ident["user_id"]
     role = ident.get("role") or "admin"
     env = query.get("environment") or (body or {}).get("environment") or "default"
     try:
         if handler.command == "GET" and path == "/operations-workspace/events":
-            return _sse(handler, database, query)
+            return _sse(handler, database, query, user_id=user_id, environment=env)
         if handler.command == "GET" and path in ("/operations-workspace", "/operations-workspace/snapshot"):
             payload = operations_workspace_summary(database, user_id=user_id, environment=env, role=role)
             handler.respond(200, json.dumps(payload, default=str))
@@ -104,10 +113,10 @@ def operations_workspace_http_dispatch(handler, database, body=None):
             handler.respond(200, json.dumps(user_preferences_get(database, user_id, env), default=str))
             return True
         if handler.command == "GET" and path == "/operations-workspace/search":
-            handler.respond(200, json.dumps(operations_workspace_search(database, query.get("q") or ""), default=str))
+            handler.respond(200, json.dumps(operations_workspace_search(database, query.get("q") or "", user_id=user_id, environment=env), default=str))
             return True
         if handler.command == "GET" and path == "/operations-workspace/timeline":
-            handler.respond(200, json.dumps(operations_workspace_timeline(database, incident=query.get("incident"), kind=query.get("kind")), default=str))
+            handler.respond(200, json.dumps(operations_workspace_timeline(database, incident=query.get("incident"), kind=query.get("kind"), user_id=user_id, environment=env), default=str))
             return True
         if handler.command == "GET" and path == "/operations-workspace/problems":
             handler.respond(200, json.dumps(recurring_problem_view(database), default=str))
@@ -216,14 +225,15 @@ def operations_workspace_http_dispatch(handler, database, body=None):
     return True
 
 
-def _sse(handler, database, query):
+def _sse(handler, database, query, *, user_id, environment="default"):
+    import time
     cursor = 0
     try:
         cursor = int(query.get("cursor") or handler.headers.get("Last-Event-ID") or 0)
     except (TypeError, ValueError):
         cursor = 0
     workspace_consume_pending(database)
-    snapshot = operations_workspace_summary(database, user_id="authenticated-administrator")
+    snapshot = operations_workspace_summary(database, user_id=user_id, environment=environment)
     events = operations_workspace_events(database, cursor=cursor)
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream")
@@ -236,8 +246,27 @@ def _sse(handler, database, query):
         handler.wfile.write(("event: " + event_name + "\n").encode())
         handler.wfile.write(("data: " + json.dumps(data, default=str) + "\n\n").encode())
         handler.wfile.flush()
-    emit("snapshot", {"summary": snapshot, "cursor": events.get("cursor")}, event_id=events.get("cursor") or cursor)
+    emit("snapshot", {"summary": snapshot, "cursor": events.get("cursor"), "user_id": user_id, "environment": environment}, event_id=events.get("cursor") or cursor)
     for event in events.get("events") or []:
         emit(event.get("type") or "message", event, event_id=event.get("sequence"))
-    emit("heartbeat", {"ok": True, "cursor": events.get("cursor")}, event_id=events.get("cursor") or cursor)
+    last = events.get("cursor") or cursor
+    try:
+        hold = float(query.get("hold_seconds") if query.get("hold_seconds") not in (None, "") else 25)
+    except (TypeError, ValueError):
+        hold = 25
+    deadline = time.time() + max(0, min(hold, 25))
+    while time.time() < deadline:
+        current = operations_workspace_identity_from_handler(handler)
+        if not current or current.get("user_id") != user_id:
+            emit("revoked", {"error": "permission_revoked", "authority": "none"}, event_id=last)
+            break
+        workspace_consume_pending(database)
+        nxt = operations_workspace_events(database, cursor=last)
+        for event in nxt.get("events") or []:
+            emit(event.get("type") or "message", event, event_id=event.get("sequence"))
+            last = event.get("sequence") or last
+        emit("heartbeat", {"ok": True, "cursor": last, "user_id": user_id}, event_id=last)
+        time.sleep(1)
+        if getattr(handler, "close_connection", False):
+            break
     return True

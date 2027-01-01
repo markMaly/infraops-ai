@@ -55,31 +55,47 @@ def recurring_problem_detect(database, *, now=None, service=None):
                     event = {}
                 labels = event.get("labels") if isinstance(event.get("labels"), dict) else {}
                 key = labels.get("service") or labels.get("alertname") or (row["id"] if not isinstance(row, tuple) else row[0])
+                site = labels.get("site") or "default"
+                environment = labels.get("environment") or "default"
+                scoped = str(key) + "|" + str(site) + "|" + str(environment)
                 if service and key != service:
                     continue
-                groups.setdefault(str(key), []).append({"source": "local", "incident": row["id"] if not isinstance(row, tuple) else row[0]})
+                incident_id = row["id"] if not isinstance(row, tuple) else row[0]
+                bucket = groups.setdefault(scoped, [])
+                if any(item.get("incident") == incident_id for item in bucket):
+                    continue
+                bucket.append({"source": "local", "incident": incident_id, "site": site, "environment": environment, "service": key})
         if "jira_history_issues" in tables:
-            for row in db.execute("SELECT issue_key, service, summary, created FROM jira_history_issues WHERE accessible=1"):
+            for row in db.execute("SELECT issue_key, service, summary, created, site, environment FROM jira_history_issues WHERE accessible=1"):
                 created = row["created"]
                 if created is not None and float(created) < window_start:
                     continue
                 key = row["service"] or row["summary"] or row["issue_key"]
+                site = row["site"] if "site" in row.keys() else "default"
+                environment = row["environment"] if "environment" in row.keys() else "default"
+                scoped = str(key) + "|" + str(site or "default") + "|" + str(environment or "default")
                 if service and key != service:
                     continue
-                groups.setdefault(str(key), []).append({"source": "jira", "issue_key": row["issue_key"]})
+                bucket = groups.setdefault(scoped, [])
+                if any(item.get("issue_key") == row["issue_key"] for item in bucket):
+                    continue
+                bucket.append({"source": "jira", "issue_key": row["issue_key"], "site": site, "environment": environment, "service": key})
     findings = []
     for key, items in groups.items():
         if len(items) < cfg["threshold"]:
             continue
+        service_name = items[0].get("service") or str(key).split("|")[0]
         ident = hashlib.sha256(f"{key}:{cfg['window_seconds']}".encode()).hexdigest()
         recommendation = (
-            str(key) + " occurred " + str(len(items)) + " times in the configured window. "
+            str(service_name) + " occurred " + str(len(items)) + " times in the configured window. "
             "Collect scoped recovery and dependency evidence before identifying a common cause."
         )
         finding = {
             "id": ident,
             "fingerprint": key,
-            "service": key,
+            "service": service_name,
+            "site": items[0].get("site"),
+            "environment": items[0].get("environment"),
             "occurrences": len(items),
             "window_seconds": cfg["window_seconds"],
             "sources": items[:20],
@@ -94,7 +110,7 @@ def recurring_problem_detect(database, *, now=None, service=None):
             db.execute(
                 "INSERT INTO recurring_problems(id,fingerprint,service,window_seconds,occurrences,recommendation,jira_problem_key,created,updated) "
                 "VALUES (?,?,?,?,?,?,NULL,?,?) ON CONFLICT(id) DO UPDATE SET occurrences=excluded.occurrences,recommendation=excluded.recommendation,updated=excluded.updated",
-                (ident, key, key, cfg["window_seconds"], len(items), recommendation, stamp, stamp),
+                (ident, key, service_name, cfg["window_seconds"], len(items), recommendation, stamp, stamp),
             )
         workspace_publish_event(database, "problem.recurring_detected", ident, {"service": key, "occurrences": len(items)}, now=stamp)
     return {

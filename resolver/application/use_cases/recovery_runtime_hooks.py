@@ -123,6 +123,12 @@ def adaptive_runtime_worker_tick(database, host):
             unavailable = attach(database) is None
         except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError, OSError):
             unavailable = True
+    workspace_attach = host.get("attach_workspace_event_bus")
+    if callable(workspace_attach):
+        try:
+            workspace_attach(database)
+        except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError, OSError):
+            unavailable = True
     result = host["adaptive_runtime_maintenance_tick"](
         database, host.get("resolver_adaptive_stability_sample"), host.get("adaptive_recovery_mode"),
         host.get("adaptive_recovery_config"), host.get("dependency_refresh"), None,
