@@ -16,6 +16,8 @@ Workspace changes append durable projection rows with correlation, causation, an
 
 Incremental Jira synchronization is read-only. Writes remain behind `INFRAOPS_JIRA_WRITE_ENABLED`. Issue text is untrusted, redacted, and never executed. A closed ticket is not treated as verified recovery. If Jira is unavailable, local resolving continues.
 
+Indexed Jira-derived fields are updated together, including ticket outcome. An older or undated observation cannot replace a record with a known newer update timestamp; equal timestamps are accepted to allow refreshed permissions and detail settings. This ordering does not establish a verified runtime recovery outcome.
+
 ## Safety
 
 Adaptive recovery stays `DISABLED` by default. Stability checkpoints remain 300 and 1800 seconds. Historical success never authorizes execution. NOC mode is read-only for state-changing actions. `production_go` remains false.

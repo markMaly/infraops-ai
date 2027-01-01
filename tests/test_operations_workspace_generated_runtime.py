@@ -95,6 +95,23 @@ class OperationsWorkspaceGeneratedRuntimeTests(unittest.TestCase):
         reply = ns["workspace_chat_answer"]("Čo sa pokazilo?", "s", database=db, user_id="alice")
         self.assertIsInstance(reply, str)
 
+    def test_flattened_jira_state_does_not_regress(self):
+        ns = {}
+        for name in (
+            "rbac", "event_timeline", "domain/contracts/events",
+            "domain/contracts/observation_clock", "domain/dependencies/model", "domain/dependencies/evaluation",
+        ):
+            exec(self.upgrade._load(name), ns)
+        exec(self.block, ns)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db = str(Path(tmp.name) / "jira.db")
+        for status, updated in (("Open", "2026-01-01T10:00:00+0000"), ("Done", "2026-01-02T10:00:00+0000"), ("Open", "2026-01-01T10:00:00+0000")):
+            issue = {"key": "OPS-1", "fields": {"summary": "DNS", "status": {"name": status}, "updated": updated}}
+            ns["jira_history_upsert"](db, "OPS", ns["jira_history_normalize_issue"](issue))
+        with sqlite3.connect(db) as conn:
+            self.assertEqual(conn.execute("SELECT status,outcome_state FROM jira_history_issues").fetchone(), ("Done", "ticket_closed"))
+
     def test_http_dispatch_requires_auth_and_ignores_client_authorization(self):
         ns = {}
         for name in (

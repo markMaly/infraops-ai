@@ -120,7 +120,7 @@ def jira_history_upsert(database, project, record, *, accessible=True, permissio
     workspace_ensure_schema(database)
     stamp = time.time() if now is None else now
     with workspace_sqlite(database) as db, db:
-        db.execute(
+        result = db.execute(
             """INSERT INTO jira_history_issues(
                 issue_key,project,summary,status,resolution,issue_type,priority,components,labels,created,resolved,updated,
                 fingerprint,service,environment,site,root_cause,error_signature,recovery_action,outcome_state,description,comments,
@@ -130,8 +130,12 @@ def jira_history_upsert(database, project, record, *, accessible=True, permissio
                 summary=excluded.summary,status=excluded.status,resolution=excluded.resolution,issue_type=excluded.issue_type,
                 priority=excluded.priority,components=excluded.components,labels=excluded.labels,created=excluded.created,
                 resolved=excluded.resolved,updated=excluded.updated,fingerprint=excluded.fingerprint,service=excluded.service,
-                environment=excluded.environment,site=excluded.site,description=excluded.description,comments=excluded.comments,
-                accessible=excluded.accessible,permission_scope=excluded.permission_scope,indexed_at=excluded.indexed_at
+                environment=excluded.environment,site=excluded.site,root_cause=excluded.root_cause,
+                error_signature=excluded.error_signature,recovery_action=excluded.recovery_action,outcome_state=excluded.outcome_state,
+                description=excluded.description,comments=excluded.comments,accessible=excluded.accessible,
+                permission_scope=excluded.permission_scope,indexed_at=excluded.indexed_at
+            WHERE jira_history_issues.updated IS NULL OR
+                (excluded.updated IS NOT NULL AND excluded.updated >= jira_history_issues.updated)
             """,
             (
                 record["issue_key"], project, record.get("summary"), record.get("status"), record.get("resolution"),
@@ -143,7 +147,9 @@ def jira_history_upsert(database, project, record, *, accessible=True, permissio
                 1 if accessible else 0, permission_scope, stamp,
             ),
         )
-    workspace_publish_event(database, "incident.history_indexed", record["issue_key"], {"project": project}, now=stamp)
+        changed = result.rowcount > 0
+    if changed:
+        workspace_publish_event(database, "incident.history_indexed", record["issue_key"], {"project": project}, now=stamp)
     return record["issue_key"]
 
 
