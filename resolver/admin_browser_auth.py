@@ -1199,6 +1199,23 @@ def bootstrap_access_sso_session(
     else:
         username = access_display_identity(claims)
     cfg = config or load_auth_config()
+    cookie = None
+    if hasattr(headers_get, "get"):
+        cookie = headers_get.get("Cookie")
+    existing_id = parse_cookie_header(cookie, COOKIE_NAME) if cookie else None
+    existing = validate_session(existing_id, csrf=None, require_csrf=False, config=cfg) if existing_id else None
+    if (
+        existing
+        and hmac.compare_digest(str(existing.get("username") or ""), str(username))
+        and normalize_role(existing.get("role"), default="") == role
+    ):
+        return {
+            "session_id": existing_id,
+            "username": existing["username"],
+            "role": existing.get("role") or role,
+            "csrf": existing["csrf"],
+            "session_ttl_seconds": int(getattr(cfg, "session_ttl_seconds", 0) or 0),
+        }
     session = create_session(username, role=role, remote=remote, config=cfg)
     audit(
         "admin_access_sso_session",

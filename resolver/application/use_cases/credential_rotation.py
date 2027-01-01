@@ -68,7 +68,7 @@ def credential_rotation_stage(database, profile_id, new_secret, *, actor, role, 
         raise PermissionError("unauthorized")
     store = credential_rotation_store(database)
     profile = store.get_profile(profile_id)
-    if not profile or profile.get("state") == "revoked":
+    if not profile or profile.get("state") in ("revoked", "disabled"):
         raise ValueError("credential_not_rotatable")
     if profile.get("secret_provider") == "nordpass":
         from resolver.application.use_cases.nordpass_credentials import nordpass_credentials_status
@@ -194,7 +194,7 @@ def credential_rotation_activate(database, profile_id, version, *, actor, role, 
         return {"activated": False, "reason": "activation_in_progress", "secrets_returned": False}
     try:
         profile = store.get_profile(profile_id)
-        if not profile or profile.get("state") == "revoked":
+        if not profile or profile.get("state") in ("revoked", "disabled"):
             raise ValueError("credential_not_rotatable")
         row = store.get_secret_version(profile_id, version)
         if not row or row["state"] not in ("staged", "active"):
@@ -244,7 +244,7 @@ def credential_rotation_rollback(database, profile_id, *, actor, role):
         raise PermissionError("unauthorized")
     store = credential_rotation_store(database)
     profile = store.get_profile(profile_id)
-    if not profile or profile.get("state") == "revoked":
+    if not profile or profile.get("state") in ("revoked", "disabled"):
         raise ValueError("revoked_credential_not_restored")
     previous = int(profile["version"]) - 1
     if previous < 1:

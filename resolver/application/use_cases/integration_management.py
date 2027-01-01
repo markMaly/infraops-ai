@@ -65,6 +65,18 @@ def json_hay(row):
     return " ".join(str(row.get(key) or "") for key in ("id", "display_name", "integration_type", "endpoint", "site")).lower()
 
 
+def _next_config_version(previous, payload):
+    requested = int(payload.get("config_version") or 1)
+    if not previous:
+        return requested
+    changed = any(
+        (previous.get(field) or None) != (payload.get(field) or previous.get(field) or None)
+        for field in ("endpoint", "credential_profile", "environment", "site")
+    )
+    current = int(previous.get("config_version") or 1)
+    return current + 1 if changed else max(current, requested)
+
+
 def integration_management_save(database, payload, *, actor, role, activate=False, now=None):
     if role not in ("admin", "machine", "operator"):
         raise PermissionError("unauthorized")
@@ -86,6 +98,7 @@ def integration_management_save(database, payload, *, actor, role, activate=Fals
             raise PermissionError("credential_scope_mismatch")
         if profile.get("environment") not in (None, "default", payload.get("environment") or "default"):
             raise PermissionError("credential_scope_mismatch")
+    previous = store.get_integration(ident) if ident else None
     draft = not activate
     if activate:
         if not payload.get("endpoint") or not profile_id:
@@ -99,7 +112,7 @@ def integration_management_save(database, payload, *, actor, role, activate=Fals
         "owner": actor,
         "enabled": bool(activate),
         "draft": draft,
-        "config_version": int(payload.get("config_version") or 1),
+        "config_version": _next_config_version(previous, payload),
         "updated": stamp,
         "payload": {
             "display_name": payload.get("display_name") or ident,
@@ -114,6 +127,7 @@ def integration_management_save(database, payload, *, actor, role, activate=Fals
             "recovery_enabled": payload.get("recovery_enabled") is True and payload.get("recovery_confirmed") is True,
             "dependent_services": payload.get("dependent_services") or [],
             "expected_host_fingerprint": payload.get("expected_host_fingerprint"),
+            "expected_identity": payload.get("expected_identity"),
             "jira": payload.get("jira") or {},
         },
     }

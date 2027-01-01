@@ -49,6 +49,16 @@ WORKSPACE_EVENT_TYPES = (
     "credential.validation_succeeded",
     "credential.rotation_required",
     "credential.rotation_completed",
+    "credential.sync_requested",
+    "credential.sync_started",
+    "credential.sync_completed",
+    "credential.sync_failed",
+    "credential.provider_rate_limited",
+    "credential.circuit_opened",
+    "credential.circuit_recovered",
+    "credential.update_available",
+    "credential.provisioned",
+    "credential.expired",
 )
 
 
@@ -130,14 +140,19 @@ def workspace_consume_pending(database, now=None):
         pending = db.execute(
             "SELECT event_id, sequence, type FROM workspace_events WHERE processed=0 ORDER BY sequence ASC LIMIT 50"
         ).fetchall()
+    ready = []
     for row in pending:
         sequence = int(row["sequence"])
         if sequence != last + 1:
             break
-        workspace_mark_event_processed(database, row["event_id"], ok=True, now=stamp)
+        ready.append(row)
         last = sequence
-        processed.append(row["event_id"])
+    if ready:
         with workspace_sqlite(database) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            for row in ready:
+                db.execute("UPDATE workspace_events SET processed=1 WHERE event_id=?", (row["event_id"],))
+                processed.append(row["event_id"])
             db.execute(
                 "INSERT INTO workspace_event_cursors(consumer,last_sequence,updated) VALUES (?,?,?) "
                 "ON CONFLICT(consumer) DO UPDATE SET last_sequence=excluded.last_sequence,updated=excluded.updated",

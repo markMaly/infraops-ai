@@ -135,7 +135,7 @@ class IntegrationManagementTests(unittest.TestCase):
         self.assertEqual(other["profiles"], [])
 
     def test_ssh_host_change_and_auth_failure(self):
-        self._add("ssh-key", allowed_integrations=["ssh"])
+        self._add("ssh-key", allowed_integrations=["ssh"], credential_type="ssh_private_key")
         integration_management_save(
             self.db,
             {"id": "ssh-1", "integration_type": "ssh", "endpoint": "ssh://dns1", "credential_profile": "ssh-key", "environment": "lab", "monitoring_enabled": True},
@@ -180,10 +180,17 @@ class IntegrationManagementTests(unittest.TestCase):
         class Probe(BaseHTTPRequestHandler):
             def do_GET(self):
                 auth = self.headers.get("Authorization") or ""
-                if auth == "Bearer " + expected["token"]:
-                    self.send_response(200)
+                if self.path != "/rest/api/2/myself":
+                    self.send_response(404)
                     self.end_headers()
-                    self.wfile.write(b'{"ok":true}')
+                    return
+                if auth == "Bearer " + expected["token"]:
+                    body = b'{"accountId":"acct-rot","displayName":"rotator"}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
                 else:
                     self.send_response(401)
                     self.end_headers()
@@ -191,14 +198,14 @@ class IntegrationManagementTests(unittest.TestCase):
                 return
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Probe)
-        thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.05), daemon=True)
+        thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
         thread.start()
         def _stop():
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
         self.addCleanup(_stop)
-        endpoint = "http://127.0.0.1:%d/health" % server.server_address[1]
+        endpoint = "http://127.0.0.1:%d" % server.server_address[1]
         self._add("rot")
         integration_management_save(
             self.db,

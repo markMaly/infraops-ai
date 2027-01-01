@@ -42,8 +42,15 @@
   const started=await request('/operations-workspace/integrations/onboarding',{action:'start',integration_type:'jira'});
   const card=el('section',undefined,'im-card');
   card.append(el('h3','Guided onboarding'),el('p','Step '+started.step+' of 9. Recovery permissions are not granted automatically.'));
-  card.append(button('Save Jira draft',async()=>{
-   await request('/operations-workspace/integrations/onboarding',{step:3,id:'jira-draft',integration_type:'jira',display_name:'Jira',endpoint:'https://example.atlassian.net',credential_profile:null,monitoring_enabled:true});
+  const endpoint=el('input');
+  endpoint.placeholder='https://jira.example';
+  endpoint.setAttribute('aria-label','Jira endpoint');
+  const profile=el('input');
+  profile.placeholder='Credential profile';
+  profile.setAttribute('aria-label','Credential profile');
+  card.append(endpoint,profile,button('Save Jira draft',async()=>{
+   if(!endpoint.value)return toast('Enter the enrolled Jira endpoint.');
+   await request('/operations-workspace/integrations/onboarding',{step:3,id:'jira-draft',integration_type:'jira',display_name:'Jira',endpoint:endpoint.value,credential_profile:profile.value||null,monitoring_enabled:true});
    toast('Draft saved disabled until validation succeeds.');
   }));
   root.append(card);
@@ -58,10 +65,22 @@
    box.append(el('p','Provider: '+(nordpass.provider||'nordpass')+' · mode: '+(nordpass.runtime_mode||'NORDPASS_PROVISIONED')));
    box.append(el('p','CLI: '+(nordpass.cli_available?'available':'unavailable')+' · authentication: '+(nordpass.authenticated?'signed in':'not signed in')+' · vault: '+(nordpass.vault_locked===true?'locked':nordpass.vault_locked===false?'unlocked':'unknown')));
    box.append(el('p','Enrolled credentials: '+String(nordpass.enrolled_credentials||0)+' · active bindings: '+String(nordpass.active_bindings||0)));
-   box.append(el('p','Last synchronization: '+(nordpass.last_sync||'never')+' · unattended direct mode: unsupported'));
+   box.append(el('p','Last synchronization: '+(nordpass.last_sync||'never')+' · last validation: '+(nordpass.last_validation||'never')+' · unattended direct mode: unsupported'));
+   box.append(el('p','Provisioned locally: '+String(nordpass.credentials_provisioned||0)+' · unavailable locally: '+String(nordpass.credentials_unavailable||0)+' · managed profiles: '+String(nordpass.managed_profiles||nordpass.enrolled_credentials||0)+' · expiring: '+String((nordpass.expiring_credentials||[]).length)));
+   box.append(el('p','Circuit: '+(nordpass.circuit_breaker_state||'CLOSED')+' · requests last minute: '+String(nordpass.requests_last_minute||0)+' · local reads: '+String(nordpass.local_reads_total||0)+' · coalesced: '+String(nordpass.requests_coalesced_total||0)+' · next retry: '+(nordpass.next_retry_at||'none')));
+   box.append(el('p','Pending rotations: '+((nordpass.pending_rotations||[]).join(', ')||'none')+' · synchronization delayed: '+(nordpass.synchronization_delayed?'yes':'no')+'. Automatic change detection is unavailable from the provider.','muted'));
+   box.append(el('p','Verification source: '+(nordpass.status_source||'unverified')+'. Application request limits are internal defaults, not official NordPass limits.','muted'));
+   if(nordpass.operator_action_required)box.append(el('p','NordPass needs an attended sign-in or vault unlock outside JARVIS. JARVIS never asks for the Master Password.','ows-stale'));
    box.append(el('p','Affected integrations: '+((nordpass.affected_integrations||[]).join(', ')||'none'),'muted'));
-   box.append(button('Validate provider',()=>request('/operations-workspace/credentials/nordpass/validate',{}).then(()=>navigate('settings')).catch(err=>toast(err.message))));
+   box.append(el('p','Dependent services: '+((nordpass.dependent_services||[]).join(', ')||'none'),'muted'));
+   box.append(el('p','Synchronization history: '+((nordpass.synchronization_history||[]).map(item=>item.action).join(', ')||'none'),'muted'));
+   box.append(button('Test provider',()=>request('/operations-workspace/credentials/nordpass/validate',{}).then(()=>navigate('settings')).catch(err=>toast(err.message))));
    box.append(button('Refresh metadata',()=>request('/operations-workspace/credentials/nordpass/refresh',{}).then(()=>navigate('settings')).catch(err=>toast(err.message))));
+   box.append(button('Synchronize authorized profiles',()=>request('/operations-workspace/credentials/nordpass/provision-selected',{ids:nordpass.managed_profile_ids||[]}).then(()=>navigate('settings')).catch(err=>toast(err.message))));
+   box.append(button('Synchronize selected profiles',()=>request('/operations-workspace/credentials/nordpass/provision-selected',{ids:nordpass.profiles_needing_provision||[]}).then(()=>navigate('settings')).catch(err=>toast(err.message))));
+   box.append(button('Validate local credentials',()=>request('/operations-workspace/credentials/failures').then(data=>toast('Correlated credential groups: '+String((data.groups||[]).length))).catch(err=>toast(err.message))));
+   box.append(button('Review pending rotations',()=>toast('Pending rotations: '+((nordpass.pending_rotations||[]).join(', ')||'none'))));
+   box.append(button('Show dependent services',()=>toast('Dependent services: '+((nordpass.dependent_services||[]).join(', ')||'none'))));
    root.append(box);
   }catch(err){
    root.append(el('p','NordPass status unavailable: '+err.message,'muted'));

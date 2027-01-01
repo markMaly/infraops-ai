@@ -38,6 +38,16 @@ _WORKSPACE_EVENT_TYPES = (
     "credential.validation_succeeded",
     "credential.rotation_required",
     "credential.rotation_completed",
+    "credential.sync_requested",
+    "credential.sync_started",
+    "credential.sync_completed",
+    "credential.sync_failed",
+    "credential.provider_rate_limited",
+    "credential.circuit_opened",
+    "credential.circuit_recovered",
+    "credential.update_available",
+    "credential.provisioned",
+    "credential.expired",
 )
 
 

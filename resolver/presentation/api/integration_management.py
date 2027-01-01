@@ -37,6 +37,7 @@ from resolver.application.use_cases.nordpass_credentials import (
     nordpass_credentials_enroll,
     nordpass_credentials_failure_group,
     nordpass_credentials_provision,
+    nordpass_credentials_provision_selected,
     nordpass_credentials_refresh_metadata,
     nordpass_credentials_status,
     nordpass_credentials_validate,
@@ -72,6 +73,7 @@ INTEGRATION_POST_PATHS = frozenset({
     "/operations-workspace/credentials/nordpass/refresh",
     "/operations-workspace/credentials/nordpass/enroll",
     "/operations-workspace/credentials/nordpass/provision",
+    "/operations-workspace/credentials/nordpass/provision-selected",
     "/operations-workspace/credentials/nordpass/bind",
 })
 
@@ -172,6 +174,9 @@ def integration_management_http_dispatch(handler, database, body=None):
             return True
         if path == "/operations-workspace/credentials/nordpass/provision":
             handler.respond(200, json.dumps(nordpass_credentials_provision(database, body.get("id"), actor=actor, role=role, field=body.get("field") or "password"), default=str))
+            return True
+        if path == "/operations-workspace/credentials/nordpass/provision-selected":
+            handler.respond(200, json.dumps(nordpass_credentials_provision_selected(database, body.get("ids") or [], actor=actor, role=role), default=str))
             return True
         if path == "/operations-workspace/credentials/nordpass/bind":
             handler.respond(200, json.dumps(nordpass_credentials_bind(database, body, actor=actor, role=role), default=str))

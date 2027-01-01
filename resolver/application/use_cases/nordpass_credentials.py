@@ -13,6 +13,7 @@ from resolver.domain.credentials.profiles import nordpass_item_id_valid
 def nordpass_credentials_status(database):
     store = integration_port_store(database)
     status = integration_port_nordpass("nordpass_provider_status")
+    status["dashboard_cli_invoked"] = False
     profiles = [row for row in store.list_profiles() if row.get("secret_provider") == "nordpass"]
     integrations = store.list_integrations()
     bindings = [item for item in integrations if item.get("credential_profile") in {row["id"] for row in profiles}]
@@ -28,16 +29,70 @@ def nordpass_credentials_status(database):
         "expiring_credentials": expiring,
         "affected_integrations": affected,
         "last_sync": store.nordpass_last_sync(),
+        "last_successful_sync": store.nordpass_last_sync(),
         "folder": os.environ.get("INFRAOPS_NORDPASS_FOLDER") or "InfraOps",
         "folder_is_not_access_control": True,
         "secrets_returned": False,
         "browser_secret_entry": False,
+        "local_availability_is_not_sync_freshness": True,
+        "operator_action_required": bool(status.get("vault_locked") or status.get("session_expired") or status.get("runtime_mode") == "NORDPASS_DIRECT" and not status.get("authenticated")),
+        "master_password_requested": False,
     })
+    provisioned = 0
+    unavailable = 0
+    needing = []
+    secret_root = Path(os.environ.get("INFRAOPS_SECRET_DIR") or "/run/secrets")
+    for row in profiles:
+        candidate = secret_root / str(row.get("secret_ref") or "")
+        if candidate.is_file() and not candidate.is_symlink():
+            provisioned += 1
+        else:
+            needing.append(row["id"])
+            if status.get("runtime_mode") == "NORDPASS_PROVISIONED":
+                unavailable += 1
+    status["credentials_provisioned"] = provisioned
+    status["credentials_unavailable"] = unavailable
+    status["managed_profiles"] = len(profiles)
+    status["managed_profile_ids"] = [row["id"] for row in profiles]
+    status["profiles_needing_provision"] = needing
+    status["dependent_integrations"] = len(bindings)
+    status["dependent_services"] = [item["id"] for item in bindings]
+    status["pending_rotations"] = [row["id"] for row in profiles if row.get("state") == "rotating"]
+    validated = [float(row["last_validated"]) for row in profiles if row.get("last_validated")]
+    rotated = [float(row["last_rotated"]) for row in profiles if row.get("last_rotated")]
+    status["last_validation"] = max(validated) if validated else None
+    status["last_rotation"] = max(rotated) if rotated else None
+    last_sync = status.get("last_successful_sync")
+    minimum = int(os.environ.get("INFRAOPS_NORDPASS_MIN_SYNC_INTERVAL_SECONDS") or 900)
+    status["synchronization_delayed"] = bool(profiles) and (not last_sync or time.time() - float(last_sync) > minimum)
+    status["automatic_change_detection"] = False
+    status["pending_updates"] = []
+    status["synchronization_history"] = [
+        {"action": row["action"], "subject": row["subject"], "observed": row["observed"]}
+        for row in store.list_audit(20)
+        if str(row.get("action") or "").startswith("nordpass_")
+    ]
+    integration_port_nordpass("nordpass_metric_set", "credentials_provisioned", provisioned)
+    integration_port_nordpass("nordpass_metric_set", "credentials_expiring", len(expiring))
+    integration_port_nordpass("nordpass_metric_set", "credentials_unavailable", unavailable)
     return status
 
 
+def _publish_provider_signals(database, before, after):
+    if before.get("circuit_breaker_state") != "OPEN" and after.get("circuit_breaker_state") == "OPEN":
+        workspace_publish_event(database, "credential.circuit_opened", "nordpass", {"circuit_breaker_state": "OPEN"})
+    if before.get("circuit_breaker_state") == "OPEN" and after.get("circuit_breaker_state") == "CLOSED":
+        workspace_publish_event(database, "credential.circuit_recovered", "nordpass", {"circuit_breaker_state": "CLOSED"})
+    if int(after.get("rate_limited_total") or 0) > int(before.get("rate_limited_total") or 0):
+        workspace_publish_event(database, "credential.provider_rate_limited", "nordpass", {"rate_limited": True})
+
+
 def nordpass_credentials_validate(database, *, actor):
+    before = integration_port_nordpass("nordpass_provider_status")
+    live = integration_port_nordpass("nordpass_provider_probe")
     status = nordpass_credentials_status(database)
+    _publish_provider_signals(database, before, status)
+    status.update({key: live.get(key) for key in ("cli_available", "authenticated", "vault_locked", "session_expired", "account", "reason") if key in live or True})
     store = integration_port_store(database)
     store.audit(actor, "nordpass_validated", "nordpass", {"cli_available": status["cli_available"], "mode": status["runtime_mode"]})
     event = "credential.provider_restored" if status.get("authenticated") and status.get("vault_locked") is False else "credential.provider_unavailable"
@@ -47,8 +102,13 @@ def nordpass_credentials_validate(database, *, actor):
     return status
 
 
-def nordpass_credentials_refresh_metadata(database, *, actor):
+def nordpass_credentials_refresh_metadata(database, *, actor, force=False):
     store = integration_port_store(database)
+    last = store.nordpass_last_sync()
+    minimum = int(os.environ.get("INFRAOPS_NORDPASS_MIN_SYNC_INTERVAL_SECONDS") or 900)
+    if last and not force and time.time() - float(last) < minimum:
+        return {"items": [], "skipped": True, "reason": "sync_interval", "unrelated_items_omitted": True, "secrets_returned": False, "automatic_change_detection": False}
+    workspace_publish_event(database, "credential.sync_requested", "nordpass", {"secrets_returned": False})
     folder = os.environ.get("INFRAOPS_NORDPASS_FOLDER") or "InfraOps"
     enrolled = {row.get("secret_ref"): row for row in store.list_profiles() if row.get("secret_provider") == "nordpass"}
     refreshed = []
@@ -56,6 +116,7 @@ def nordpass_credentials_refresh_metadata(database, *, actor):
         listed = integration_port_nordpass("nordpass_folder_metadata", folder)
     except RuntimeError as exc:
         health = credential_health_classify(str(exc))
+        workspace_publish_event(database, "credential.sync_failed", "nordpass", {"state": health["state"], "secrets_returned": False})
         workspace_publish_event(database, "credential.provider_unavailable", "nordpass", {"state": health["state"]})
         raise
     for item in listed:
@@ -65,7 +126,8 @@ def nordpass_credentials_refresh_metadata(database, *, actor):
         refreshed.append({"profile_id": profile["id"], "item_id": item.get("id"), "title": item.get("title"), "type": item.get("type")})
     store.nordpass_mark_sync(time.time())
     store.audit(actor, "nordpass_metadata_refreshed", "nordpass", {"count": len(refreshed)})
-    return {"items": refreshed, "unrelated_items_omitted": True, "secrets_returned": False}
+    workspace_publish_event(database, "credential.sync_completed", "nordpass", {"count": len(refreshed), "secrets_returned": False})
+    return {"items": refreshed, "unrelated_items_omitted": True, "secrets_returned": False, "automatic_change_detection": False}
 
 
 def nordpass_credentials_enroll(database, payload, *, actor, role):
@@ -121,14 +183,35 @@ def nordpass_credentials_provision(database, profile_id, *, actor, role, field="
     profile = store.get_profile(profile_id)
     if not profile or profile.get("secret_provider") != "nordpass":
         raise KeyError("unknown_credential")
+    workspace_publish_event(database, "credential.sync_started", profile_id, {"secrets_returned": False})
+    integration_port_nordpass("nordpass_invalidate_read_cache", profile["secret_ref"])
     secret = integration_port_nordpass("nordpass_read_field", profile["secret_ref"], field, account=profile.get("nordpass_account"))
-    root = Path(os.environ.get("INFRAOPS_SECRET_DIR") or "/run/secrets")
-    root.mkdir(parents=True, exist_ok=True)
-    target = root / profile["secret_ref"]
-    target.write_bytes(secret)
-    os.chmod(target, 0o600)
+    secret_root = Path(os.environ.get("INFRAOPS_SECRET_DIR") or "/run/secrets")
+    current = secret_root / str(profile["secret_ref"])
+    previous = current.read_bytes() if current.is_file() and not current.is_symlink() else None
+    bound = [item for item in store.list_integrations() if item.get("credential_profile") == profile_id]
+    if previous is not None and bound:
+        from resolver.application.use_cases.connection_diagnostics import connection_diagnostics_run
+        failed = []
+        for item in bound:
+            diagnostic = connection_diagnostics_run(database, item, secret=secret)
+            if diagnostic.get("state") != "HEALTHY":
+                failed.append(item["id"])
+        if failed:
+            workspace_publish_event(database, "credential.validation_failed", profile_id, {"integrations": failed, "secrets_returned": False})
+            workspace_publish_event(database, "credential.sync_failed", profile_id, {"reason": "validation_failed", "secrets_returned": False})
+            return {
+                "profile_id": profile_id,
+                "runtime_mode": "NORDPASS_PROVISIONED",
+                "provisioned": False,
+                "previous_credential_preserved": current.read_bytes() == previous,
+                "reason": "validation_failed",
+                "secrets_returned": False,
+            }
+    integration_port_nordpass("nordpass_write_provisioned_secret", profile["secret_ref"], secret)
     store.audit(actor, "nordpass_provisioned", profile_id, {"runtime_mode": "NORDPASS_PROVISIONED", "bytes_written": True})
-    workspace_publish_event(database, "credential.reference_changed", profile_id, {"runtime_mode": "NORDPASS_PROVISIONED"})
+    workspace_publish_event(database, "credential.provisioned", profile_id, {"runtime_mode": "NORDPASS_PROVISIONED", "secrets_returned": False})
+    workspace_publish_event(database, "credential.sync_completed", profile_id, {"secrets_returned": False})
     return {
         "profile_id": profile_id,
         "runtime_mode": "NORDPASS_PROVISIONED",
@@ -187,6 +270,15 @@ def nordpass_credentials_failure_group(database):
             "separate_outage_incidents": False,
         })
     return {"groups": findings, "secrets_returned": False}
+
+
+def nordpass_credentials_provision_selected(database, profile_ids, *, actor, role):
+    if role not in ("admin", "machine"):
+        raise PermissionError("unauthorized")
+    results = []
+    for profile_id in profile_ids or []:
+        results.append(nordpass_credentials_provision(database, profile_id, actor=actor, role=role))
+    return {"results": results, "secrets_returned": False}
 
 
 def nordpass_compatible_profiles(database, *, integration_type, environment="default", site="default", actor=None, role="admin"):

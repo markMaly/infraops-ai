@@ -289,6 +289,41 @@ def _apply_phase10_premium_ux(source: str) -> str:
     return mod.patch_source(source)
 
 
+_POST_GATE_OLD = (
+    "        if not self.valid() or self.headers.get('Origin') not in "
+    "('http://localhost:8090','http://127.0.0.1:8090','https://infraops.krekynator.com') or self.path not in "
+    "('/chat','/decision','/device-decision','/policy','/budget','/knowledge','/resolver','/intelligent-discovery',"
+    "'/infrastructure-assistant','/cascade-protection','/integrations','/operator-config','/resolver-local-test',"
+    "'/topology-simulate','/ai-feedback','/rca-review','/knowledge-review','/model-registry','/remote-site-observations'): "
+    "return self.respond(403,'{}')"
+)
+_POST_GATE_NEW = """        _post_path=self.path.split('?',1)[0]
+        _trusted=[item.strip() for item in (os.environ.get('JARVIS_TRUSTED_HOSTS') or '').split(',') if item.strip()]
+        if 'origin_matches_host' in globals():
+            _origin_ok=origin_matches_host(origin_header=self.headers.get('Origin'),host_header=self.headers.get('Host'),trusted_hosts=_trusted)
+        else:
+            _origin_ok=self.headers.get('Origin') in ('http://localhost:8090','http://127.0.0.1:8090','https://infraops.krekynator.com')
+        _post_ok=_post_path in ('/chat','/decision','/device-decision','/policy','/budget','/knowledge','/resolver','/intelligent-discovery','/infrastructure-assistant','/cascade-protection','/integrations','/operator-config','/resolver-local-test','/topology-simulate','/ai-feedback','/rca-review','/knowledge-review','/model-registry','/remote-site-observations') or _post_path.startswith('/operations-workspace') or _post_path=='/adaptive-recovery/feedback' or _post_path.startswith('/dependency-intelligence/')
+        if not self.valid() or not _origin_ok or not _post_ok: return self.respond(403,'{}')"""
+_POST_GATE_MARKER = "_post_path=self.path.split('?',1)[0]"
+
+
+def _fix_browser_mutation_gate(source: str) -> str:
+    """Allow same-origin workspace mutations on the serving host.
+
+    The generated handler previously accepted only loopback port 8090 and an
+    allowlist that omitted operations-workspace paths and query strings.
+    Signed-in browser POSTs then failed closed with an empty 403.
+    """
+    if _POST_GATE_MARKER in source:
+        return source
+    if _POST_GATE_OLD not in source:
+        if "https://infraops.krekynator.com" in source and "def do_POST" in source:
+            raise ValueError("browser_mutation_gate_anchor_missing")
+        return source
+    return once(source, _POST_GATE_OLD, _POST_GATE_NEW)
+
+
 def patch_agent(source: str) -> str:
     if '"version":"2.38.1"' in source or "'version': '2.38.1'" in source:
         # Idempotent re-entry.
@@ -296,6 +331,7 @@ def patch_agent(source: str) -> str:
         source = _qualify_connect_collisions(source)
         source = _inject_infraops_main_startup(source)
         source = _apply_phase10_premium_ux(source)
+        source = _fix_browser_mutation_gate(source)
         compile(source, "app.py", "exec")
         return source
     source = _fix_import_time_http(source)
@@ -303,6 +339,7 @@ def patch_agent(source: str) -> str:
     source = _bump_version(source)
     source = _inject_infraops_main_startup(source)
     source = _apply_phase10_premium_ux(source)
+    source = _fix_browser_mutation_gate(source)
     compile(source, "app.py", "exec")
     return source
 

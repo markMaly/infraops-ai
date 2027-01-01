@@ -15,8 +15,8 @@
  }
  async function ensureWorkspaceCsrf(){
   try{
-   const sess=await fetch('/auth/session',{credentials:'same-origin',cache:'no-store'});
-   const body=await sess.json().catch(()=>({}));
+   const session=typeof fetchJarvisSession==='function'?await fetchJarvisSession():null;
+   const body=session?session.body:await (await fetch('/auth/session',{credentials:'same-origin',cache:'no-store'})).json().catch(()=>({}));
    if(body&&body.csrf&&typeof jarvisCsrf!=='undefined')jarvisCsrf=body.csrf;
    if(typeof syncCsrfFromCookie==='function')syncCsrfFromCookie();
   }catch(_e){}
@@ -57,8 +57,10 @@
    }
   }catch(_e){}
  }
+ let workspaceReconnect=null;
  function connectWorkspaceEvents(){
   if(typeof EventSource==='undefined')return;
+  if(workspaceReconnect){clearTimeout(workspaceReconnect);workspaceReconnect=null;}
   if(workspaceSource){try{workspaceSource.close();}catch(_e){}}
   try{
    workspaceSource=new EventSource('/operations-workspace/events?cursor='+encodeURIComponent(String(workspaceCursor))+'&environment='+encodeURIComponent(String((workspaceContext&&workspaceContext.environment)||'default')));
@@ -82,7 +84,8 @@
    }
    workspaceSource.onerror=()=>{
     try{workspaceSource.close();}catch(_e){}
-    setTimeout(connectWorkspaceEvents,4000);
+    workspaceSource=null;
+    if(!workspaceReconnect)workspaceReconnect=setTimeout(()=>{workspaceReconnect=null;connectWorkspaceEvents();},4000);
    };
   }catch(_e){}
  }
@@ -96,6 +99,20 @@
    row.append(b);
   }
   root.append(row);
+  const env=el('select');
+  env.setAttribute('aria-label','Workspace environment');
+  for(const name of ['default','lab','prod']){
+   const option=el('option',name);
+   option.value=name;
+   if(name===(workspaceContext.environment||'default'))option.selected=true;
+   env.append(option);
+  }
+  env.addEventListener('change',()=>{
+   workspaceContext.environment=env.value;
+   connectWorkspaceEvents();
+   if(typeof navigate==='function')navigate(typeof view==='string'?view:'home');
+  });
+  root.append(env);
  }
  function kpi(label,value){
   const n=el('div',undefined,'ows-kpi');
@@ -159,6 +176,20 @@
   fav.append(el('h3','Favorites'));
   const favorites=((summary.preferences||{}).preferences||{}).favorite_services||[];
   fav.append(el('p',favorites.length?favorites.join(', '):'No favorite services yet.','muted'));
+  const favInput=el('input');
+  favInput.placeholder='Service name';
+  favInput.setAttribute('aria-label','Favorite service');
+  fav.append(favInput,button('Save favorite',async()=>{
+   const name=String(favInput.value||'').trim();
+   if(!name)return toast('Enter a service name.');
+   await ensureWorkspaceCsrf();
+   const current=await request('/operations-workspace/preferences?environment='+encodeURIComponent(workspaceContext.environment||'default'));
+   const next=Object.assign({},current.preferences||{});
+   next.favorite_services=[...new Set([...(next.favorite_services||[]),name])];
+   next.revision=current.revision;
+   await request('/operations-workspace/preferences?environment='+encodeURIComponent(workspaceContext.environment||'default'),next);
+   navigate('home');
+  }));
   wrap.append(fav);
   root.append(wrap);
  }

@@ -16,6 +16,8 @@ The rotation HTTP endpoint rejects unrecognized fields and client-supplied probe
 
 Connection health uses the shared state model. Authentication failure does not mark monitored infrastructure unavailable and does not recommend an infrastructure restart. SSH host-key changes stay blocked until independently reviewed. Jira connection tests never create an issue.
 
+Diagnostics select the integration type and credential binding before any secret is read. SSH checks use TCP, the SSH handshake, enrolled host identity, and a read-only command. SSH credentials are never sent over HTTP. HTTP checks call an integration-specific authenticated endpoint and require identity evidence that an unauthenticated request cannot obtain. HTTP 200, a public health page, HTML, or a redirect is not authentication. Redirects are rejected, TLS certificates are verified, and an endpoint change increments the configuration revision so earlier rotation evidence cannot be reused. Private addresses remain valid when the operator enrolled that destination.
+
 ## Compatibility
 
 Existing `integration_credentials` rows remain. Migration creates profile references without returning legacy secret material.

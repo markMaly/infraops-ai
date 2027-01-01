@@ -30,6 +30,7 @@ def recurring_problem_detect(database, *, now=None, service=None):
     cfg = recurring_problem_config()
     window_start = stamp - cfg["window_seconds"]
     groups = {}
+    seen = {}
     with workspace_sqlite(database) as db:
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "resolver_episodes" in tables:
@@ -62,8 +63,11 @@ def recurring_problem_detect(database, *, now=None, service=None):
                     continue
                 incident_id = row["id"] if not isinstance(row, tuple) else row[0]
                 bucket = groups.setdefault(scoped, [])
-                if any(item.get("incident") == incident_id for item in bucket):
+                known = seen.setdefault(scoped, set())
+                marker = "incident:" + str(incident_id)
+                if marker in known:
                     continue
+                known.add(marker)
                 bucket.append({"source": "local", "incident": incident_id, "site": site, "environment": environment, "service": key})
         if "jira_history_issues" in tables:
             for row in db.execute("SELECT issue_key, service, summary, created, site, environment FROM jira_history_issues WHERE accessible=1"):
@@ -77,8 +81,11 @@ def recurring_problem_detect(database, *, now=None, service=None):
                 if service and key != service:
                     continue
                 bucket = groups.setdefault(scoped, [])
-                if any(item.get("issue_key") == row["issue_key"] for item in bucket):
+                known = seen.setdefault(scoped, set())
+                marker = "jira:" + str(row["issue_key"])
+                if marker in known:
                     continue
+                known.add(marker)
                 bucket.append({"source": "jira", "issue_key": row["issue_key"], "site": site, "environment": environment, "service": key})
     findings = []
     for key, items in groups.items():

@@ -234,7 +234,12 @@ class OperationsWorkspaceAcceptanceTests(unittest.TestCase):
             include_comments=True,
         )
         self.assertEqual(record["description"], "resolver down")
+        self.assertEqual(len(record["comments"]), 1)
         self.assertEqual(record["comments"][0]["text"], "checked")
+        self.assertTrue(record["comments"][0]["untrusted"])
+        self.assertFalse(record["comments"][0]["executable"])
+        self.assertEqual(record["comments"][0]["authority"], "none")
+        self.assertIn("contains_command_like_text", record["comments"][0])
 
         class Slow:
             def __init__(self):

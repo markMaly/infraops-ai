@@ -344,6 +344,10 @@ from resolver.infrastructure.secrets.nordpass_provider import (
     nordpass_provider_status,
     nordpass_read_field,
     nordpass_runtime_mode,
+    nordpass_metrics_snapshot,
+    nordpass_write_provisioned_secret,
+    nordpass_metric_set,
+    nordpass_invalidate_read_cache,
 )
 from resolver.infrastructure.secrets.secret_providers import secret_provider_for
 
@@ -355,4 +359,9 @@ bind_integration_management(
     nordpass_folder_metadata=nordpass_folder_metadata,
     nordpass_read_field=nordpass_read_field,
     nordpass_runtime_mode=nordpass_runtime_mode,
+    nordpass_metrics_snapshot=nordpass_metrics_snapshot,
+    nordpass_provider_probe=lambda: nordpass_provider_status(live=True),
+    nordpass_write_provisioned_secret=nordpass_write_provisioned_secret,
+    nordpass_metric_set=nordpass_metric_set,
+    nordpass_invalidate_read_cache=nordpass_invalidate_read_cache,
 )
