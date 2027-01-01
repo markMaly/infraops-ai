@@ -7,7 +7,7 @@ import re
 import ssl
 import urllib.error
 import urllib.request
-from datetime import datetime
+import datetime
 from urllib.parse import urlsplit
 
 class JiraNoRedirect(urllib.request.HTTPRedirectHandler):
@@ -35,7 +35,7 @@ class JiraHistory:
         cleaned = value.replace("Z", "+00:00")
         if len(cleaned) >= 5 and cleaned[-5] in "+-" and cleaned[-3] != ":":
             cleaned = cleaned[:-2] + ":" + cleaned[-2:]
-        parsed = datetime.fromisoformat(cleaned)
+        parsed = datetime.datetime.fromisoformat(cleaned)
         return parsed.strftime("%Y-%m-%d %H:%M")
 
     def search_updated(self, project, updated_after=None, next_page_token=None, max_results=50):
