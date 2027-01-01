@@ -16,6 +16,8 @@ Failed-attempt memory has one implementation in `resolver/learning_quality.py`. 
 
 A repair is not stable until the configured 5-minute and 30-minute checkpoints have elapsed and each checkpoint has its own fresh observation. Premature observations are deferred. Future timestamps, stale samples, missing samples, and reuse of one sample for two checkpoints are rejected. A confirmed relapse is not overwritten by a later healthy sample. The runtime scheduler collects observations through existing service, DNS, Docker, and application-health integrations. Unavailable monitoring stays `unknown` with the real reason.
 
+Due checkpoints are ordered by deadline and stable checkpoint identity; disabled sites are skipped before the 50-item processing limit. This does not yet provide checkpoint claims, retry backoff, or crash-safe reconciliation. Observation identity and finalization evidence validation remain open safety issues; checkpoint projection alone must not be treated as proof of a verified recovery.
+
 ## Runtime connection
 
 The incident worker calls the adaptive decision during diagnosis and again at pre-dispatch. Pre-dispatch reloads correlations and dependency state. The decision trace records which components participated. Mode `DISABLED` leaves legacy dispatch unchanged.

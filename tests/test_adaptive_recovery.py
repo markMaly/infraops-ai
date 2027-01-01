@@ -225,6 +225,28 @@ class AdaptiveRecoveryTests(unittest.TestCase):
         self.assertTrue(loaded["active"])
         self.assertEqual(loaded["expires"], started["expires"])
 
+    def test_disabled_sites_do_not_starve_due_checkpoints(self):
+        import runpy
+        from resolver.infrastructure.persistence.recovery_memory import adaptive_process_stability_due
+        for index in range(55):
+            adaptive_stability_schedule(self.db, "disabled-%03d" % index, 1, "disabled", "dns1", "op", NOW, NOW)
+            adaptive_stability_schedule(self.db, "enabled-%03d" % index, 1, "enabled", "dns1", "op", NOW, NOW)
+        observed = []
+        sample = lambda item: observed.append(item["incident"]) or {"status": "unknown"}
+        mode = lambda site: "DISABLED" if site == "disabled" else "ENFORCED"
+        upgrade = Path(__file__).resolve().parents[1] / "upgrades" / "upgrade-infraops-v238.py"
+        load = runpy.run_path(str(upgrade))["_load"]
+        runtime = {}
+        for module in ("domain/contracts/observation_clock", "application/ports/recovery_memory", "infrastructure/persistence/recovery_memory"):
+            exec(load(module), runtime)
+        generated_due = runtime["adaptive_stability_due"](self.db, NOW + 300, mode)
+        self.assertEqual([item["incident"] for item in generated_due], ["enabled-%03d" % index for index in range(50)])
+        first = adaptive_process_stability_due(self.db, sample, mode, NOW + 300)
+        second = adaptive_process_stability_due(self.db, sample, mode, NOW + 300)
+        self.assertEqual(len(first), 50)
+        self.assertEqual(len(second), 5)
+        self.assertEqual(observed, ["enabled-%03d" % index for index in range(55)])
+
     def test_emergency_stop_during_planning(self):
         decision = adaptive_recovery_decide({"emergency_stop": True, "mode": "ENFORCED"}, NOW)
         self.assertEqual(decision["decision"], "ESCALATE_TO_OPERATOR")

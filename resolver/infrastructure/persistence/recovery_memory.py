@@ -544,8 +544,10 @@ def adaptive_stability_project(database, incident, generation, now=None, recurre
 def adaptive_process_stability_due(database, sample_fn, mode_fn=None, now=None):
     """Observe due stability checkpoints and finalize learning from stored identity."""
     results = []
-    for item in adaptive_stability_due(database, now):
-        site_mode = mode_fn(item.get("site")) if callable(mode_fn) else "DISABLED"
+    if not callable(mode_fn):
+        return results
+    for item in adaptive_stability_due(database, now, mode_fn):
+        site_mode = mode_fn(item.get("site"))
         if site_mode == "DISABLED":
             continue
         sample = sample_fn(item) if callable(sample_fn) else {"status": "unknown", "reason": "sample_collector_missing"}
@@ -565,17 +567,38 @@ def adaptive_process_stability_due(database, sample_fn, mode_fn=None, now=None):
     return results
 
 
-def adaptive_stability_due(database, now=None):
+def adaptive_stability_due(database, now=None, mode_fn=None):
     stamp = observation_time(now)
+    rows = []
+    cursor = None
+    modes = {}
     try:
         with closing(_adaptive_sqlite(database)) as db:
             adaptive_recovery_ensure_schema(db)
-            rows = db.execute(
-                """SELECT incident,generation,site,device,action_id,checkpoint,due_at,target_kind,service,fingerprint,
-                          enrollment_digest,enrollment_revision,target_hash,dispatch_id,action,target_identity
-                   FROM adaptive_stability WHERE projection='pending' AND due_at<=? LIMIT 50""",
-                (stamp,),
-            ).fetchall()
+            while len(rows) < 50:
+                sql = """SELECT incident,generation,site,device,action_id,checkpoint,due_at,target_kind,service,fingerprint,
+                                enrollment_digest,enrollment_revision,target_hash,dispatch_id,action,target_identity
+                         FROM adaptive_stability WHERE projection='pending' AND due_at<=?"""
+                params = [stamp]
+                if cursor is not None:
+                    sql += " AND (due_at,incident,generation,checkpoint) > (?,?,?,?)"
+                    params.extend(cursor)
+                sql += " ORDER BY due_at,incident,generation,checkpoint LIMIT 50"
+                page = db.execute(sql, params).fetchall()
+                if not page:
+                    break
+                for row in page:
+                    cursor = (row[6], row[0], row[1], row[5])
+                    if callable(mode_fn):
+                        if row[2] not in modes:
+                            modes[row[2]] = mode_fn(row[2])
+                        if modes[row[2]] == "DISABLED":
+                            continue
+                    rows.append(row)
+                    if len(rows) == 50:
+                        break
+                if len(page) < 50:
+                    break
             db.commit()
     except sqlite3.Error:
         return []
