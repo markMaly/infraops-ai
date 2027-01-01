@@ -98,6 +98,33 @@ class AdaptiveRecoveryTests(unittest.TestCase):
         decision = adaptive_recovery_decide({"mode": "ENFORCED", "emergency_stop": False, "failed_attempt_blocked": True, "memory_status": "OK"}, NOW)
         self.assertEqual(decision["decision"], "SUPPRESS_REPEATED_REPAIR")
 
+    def test_negative_memory_precedes_all_feedback(self):
+        from resolver.infrastructure.persistence.recovery_memory import FEEDBACK_VERDICTS
+        for verdict in FEEDBACK_VERDICTS:
+            for restriction in ({"failed_attempt_blocked": True}, {"cooldown": {"active": True}}):
+                with self.subTest(verdict=verdict, restriction=restriction):
+                    decision = adaptive_recovery_decide({"mode": "ENFORCED", "emergency_stop": False, "memory_status": "OK", "operator_feedback": verdict, **restriction}, NOW)
+                    self.assertEqual(decision["decision"], "SUPPRESS_REPEATED_REPAIR")
+
+    def test_feedback_cannot_bypass_runtime_guard_for_each_target_kind(self):
+        from resolver.adaptive_recovery import adaptive_runtime_context_from_case
+        from resolver.infrastructure.persistence.recovery_memory import FEEDBACK_VERDICTS
+        settings = {"emergency_stop": False, "auto_mode": "full"}
+        targets = ({"kind": "ubuntu", "device": "dns1", "unit": "dns1"},
+                   {"kind": "docker", "device": "plex", "service": "plex"},
+                   {"kind": "alloy", "device": "alloy", "service": "alloy"})
+        for target in targets:
+            for verdict in FEEDBACK_VERDICTS:
+                with self.subTest(target=target, verdict=verdict):
+                    fingerprint = "fp-" + target["device"] + "-" + verdict
+                    case = {"id": fingerprint, "generation": 1, "fingerprint": fingerprint, "event": json.dumps({"labels": {"site": "malachov"}})}
+                    context = adaptive_runtime_context_from_case(case, target, settings, [], self.db, NOW)
+                    failed_attempt_record(self.db, fingerprint, context["action_id"], context["target_hash"], context["enrollment_digest"], "verification_failed", NOW)
+                    adaptive_feedback_record(self.db, case["id"], 1, verdict, "", NOW, operator="operator-1", site="malachov", target=target["device"], fingerprint=fingerprint)
+                    guard = adaptive_pre_dispatch_guard(self.db, case, target, settings, NOW)
+                    self.assertFalse(guard["allow"])
+                    self.assertEqual(guard["reason"], "same_action_failed_or_relapsed")
+
     def test_recovery_followed_by_relapse_after_eight_minutes(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "linux_service_start", NOW, NOW)
         adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "unhealthy", "sample_time": NOW + 480}, NOW + 480)
@@ -256,7 +283,8 @@ class AdaptiveRecoveryTests(unittest.TestCase):
         for module in ("domain/contracts/observation_clock", "domain/recovery/decisions"):
             exec(load(module), runtime)
         for override in ({}, {"mode": "SHADOW"}, {"mode": "DISABLED"}, {"emergency_stop": True},
-                         {"memory_status": "MEMORY_UNAVAILABLE"}, {"failed_attempt_blocked": False}):
+                         {"memory_status": "MEMORY_UNAVAILABLE"}, {"failed_attempt_blocked": False},
+                         {"operator_feedback": "repair_unsuccessful"}):
             with self.subTest(override=override):
                 case = {**context, **override}
                 package = adaptive_recovery_decide(case, NOW)
