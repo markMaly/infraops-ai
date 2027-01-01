@@ -586,6 +586,31 @@ html[data-theme=light] body.pic-shell{
   .topology-svg{height:240px}
   .adaptive-feedback{flex-direction:column}
 }
+/* Operations workspace surfaces */
+.ows-home{padding-bottom:88px}
+.ows-summary{display:grid;gap:12px}
+.ows-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}
+.ows-kpi{background:var(--raised,#1a2438);border-radius:12px;padding:12px}
+.ows-kpi strong{display:block;font-size:1.4rem}
+.ows-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.ows-mode{display:flex;gap:6px;flex-wrap:wrap}
+.ows-mode button[aria-pressed="true"]{outline:2px solid var(--accent,#38bdf8)}
+.ows-stale,.ows-degraded{border-left:3px solid #f59e0b;padding-left:8px}
+.ows-empty{opacity:.85}
+.ows-noc{font-size:1.15rem}
+.ows-card{border:1px solid rgba(148,163,184,.25);border-radius:12px;padding:12px;margin:8px 0}
+@media (max-width:430px){
+  .ows-kpis{grid-template-columns:1fr 1fr}
+  .ows-actions button{min-height:44px}
+}
+@media (prefers-reduced-motion:reduce){
+  .ows-summary *{animation:none!important;transition:none!important}
+}
+.im-layout{display:grid;gap:12px}
+.im-card{border:1px solid rgba(148,163,184,.25);border-radius:12px;padding:12px}
+.im-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.im-secret-note{opacity:.85}
+@media (max-width:430px){.im-row button{min-height:44px}}
 /* __UX_OVERHAUL_CSS_END__ */
 </style>
 </head>
@@ -718,7 +743,7 @@ async function aiPage(root){head(root,'AI Control Center','Local and cloud avail
 async function integrationsPage(root){head(root,'Integrations','Configure credentials without revealing stored secrets.');await integrationSettings(root);}
 
 
-const PAGES={home:'Home',infrastructure:'Infrastructure',jarvis:'Jarvis',incidents:'Incidents',approvals:'Approvals',more:'More',knowledge:'Knowledge',budget:'Budget & usage',settings:'Settings',internet:'Internet',dns:'DNS',ai:'AI Control',integrations:'Integrations',operations:'Approvals',diagnostics:'Advanced Diagnostics',packetpath:'Packet Path Explorer',dnsresolve:'DNS Resolution Explorer',simulation:'Infrastructure Simulation Lab',replay:'Historical Incident Replay',opmemory:'Operational Memory',offline:'Offline Emergency Mode',watchdog:'Control Plane Watchdog',recpackage:'Emergency Recovery Package',automation:'Automation Builder',profiles:'Infrastructure Profiles',maintprep:'Maintenance Preparation',plathealth:'Platform Health',readiness:'Production Readiness'};
+const PAGES={home:'Home',infrastructure:'Infrastructure',jarvis:'Jarvis',incidents:'Incidents',approvals:'Approvals',more:'More',knowledge:'Knowledge',budget:'Budget & usage',settings:'Settings',internet:'Internet',dns:'DNS',ai:'AI Control',integrations:'Integrations',operations:'Approvals',diagnostics:'Advanced Diagnostics',packetpath:'Packet Path Explorer',dnsresolve:'DNS Resolution Explorer',simulation:'Infrastructure Simulation Lab',replay:'Historical Incident Replay',opmemory:'Operational Memory',offline:'Offline Emergency Mode',watchdog:'Control Plane Watchdog',recpackage:'Emergency Recovery Package',automation:'Automation Builder',profiles:'Infrastructure Profiles',maintprep:'Maintenance Preparation',plathealth:'Platform Health',readiness:'Production Readiness',resolutions:'Resolutions',problems:'Problems',jira:'Jira Knowledge',timeline:'Timeline',topology:'Dependency Map'};
 const ACTIONS={overview:{title:'Infrastructure overview',description:'Gather a concise, read-only view of known infrastructure.',prompt:'Give me a concise read-only infrastructure overview. Use actual diagnostics and distinguish verified facts from missing data.'},dns:{title:'Check DNS',description:'Inspect DNS records, resolver responses and evidence.',prompt:'Perform a read-only DNS diagnostic using available Technitium reads and DNS probes. Do not propose or execute changes.'},network:{title:'Check networking',description:'Read enrolled router and switch diagnostics.',prompt:'Perform a read-only network diagnostic on the specified enrolled target. Do not propose or execute changes.'},ubuntu:{title:'Check an Ubuntu host',description:'Use an enrolled read command, never an arbitrary write.',prompt:'Check the specified Ubuntu target using only enrolled read operations. Do not propose or execute changes.'},storage:{title:'Check storage',description:'Inspect available storage evidence without modifying files.',prompt:'Check storage using available enrolled read operations. Report unavailable evidence; do not propose or execute changes.'}};
 const STORE='infraops.workspace.v1', defaults={name:'',workspace:'JARVIS',theme:'system',density:'comfortable',accent:'teal',lang:'en',landing:'home',favorites:['overview','dns'],widgets:['status','incidents','approvals','quick','activity','budget'],quick:['overview','dns','network','storage']};
 let prefs={...defaults}, storageAvailable=true;
@@ -3848,6 +3873,408 @@ async function refreshHealthChip(){
   if(!(t instanceof HTMLElement))return;
   if(t.tagName==='BUTTON'&&/^Refresh$/i.test((t.textContent||'').trim()))toast('Refreshing…');
  });
+})();
+/* Intelligent operations workspace: personalized home, modes, search, SSE. */
+(function(){
+ const MODE_KEY='operations.workspace.mode';
+ let workspaceCursor=0;
+ let workspaceSource=null;
+ let workspaceContext={incident:null,service:null,node:null,environment:'default',jira:null,plan:null};
+
+ function workspaceMode(){
+  const pref=(typeof prefs==='object'&&prefs.mode)?String(prefs.mode).toUpperCase():'SIMPLE';
+  return ['SIMPLE','ADVANCED','NOC'].includes(pref)?pref:'SIMPLE';
+ }
+ function setWorkspaceMode(mode){
+  if(typeof prefs==='object'){prefs.mode=mode;if(typeof savePrefs==='function')savePrefs();}
+  persistWorkspacePreferences({mode:mode});
+ }
+ async function ensureWorkspaceCsrf(){
+  try{
+   const sess=await fetch('/auth/session',{credentials:'same-origin',cache:'no-store'});
+   const body=await sess.json().catch(()=>({}));
+   if(body&&body.csrf&&typeof jarvisCsrf!=='undefined')jarvisCsrf=body.csrf;
+   if(typeof syncCsrfFromCookie==='function')syncCsrfFromCookie();
+  }catch(_e){}
+ }
+ async function persistWorkspacePreferences(patch){
+  try{
+   await ensureWorkspaceCsrf();
+   const current=await request('/operations-workspace/preferences');
+   const next=Object.assign({},current.preferences||{},typeof prefs==='object'?prefs:{},patch||{});
+   next.revision=current.revision;
+   const saved=await request('/operations-workspace/preferences',next);
+   if(saved&&saved.preferences&&typeof prefs==='object'){
+    prefs.mode=saved.preferences.mode||prefs.mode;
+    prefs.theme=saved.preferences.theme||prefs.theme;
+    prefs.lang=saved.preferences.lang||prefs.lang;
+    prefs.density=saved.preferences.density||prefs.density;
+    if(typeof applyPrefs==='function')applyPrefs();
+   }
+   return saved;
+  }catch(_e){return null;}
+ }
+ async function migrateLocalPreferences(){
+  try{
+   const local=JSON.parse(localStorage.getItem(typeof STORE==='string'?STORE:'infraops.workspace.v1')||'{}');
+   await ensureWorkspaceCsrf();
+   await request('/operations-workspace/migrate-preferences',{local:local});
+   const remote=await request('/operations-workspace/preferences');
+   if(remote&&remote.preferences&&typeof prefs==='object'){
+    Object.assign(prefs,{
+     name:remote.preferences.name||prefs.name,
+     theme:remote.preferences.theme||prefs.theme,
+     lang:remote.preferences.lang||prefs.lang,
+     density:remote.preferences.density||prefs.density,
+     landing:remote.preferences.landing||prefs.landing,
+     mode:remote.preferences.mode||'SIMPLE'
+    });
+    if(typeof applyPrefs==='function')applyPrefs();
+   }
+  }catch(_e){}
+ }
+ function connectWorkspaceEvents(){
+  if(typeof EventSource==='undefined')return;
+  if(workspaceSource){try{workspaceSource.close();}catch(_e){}}
+  try{
+   workspaceSource=new EventSource('/operations-workspace/events?cursor='+encodeURIComponent(String(workspaceCursor)));
+   workspaceSource.addEventListener('snapshot',ev=>{
+    try{const data=JSON.parse(ev.data);if(data&&data.cursor)workspaceCursor=data.cursor;}catch(_e){}
+   });
+   workspaceSource.addEventListener('heartbeat',ev=>{
+    try{const data=JSON.parse(ev.data);if(data&&data.cursor)workspaceCursor=data.cursor;}catch(_e){}
+   });
+   workspaceSource.onerror=()=>{
+    try{workspaceSource.close();}catch(_e){}
+    setTimeout(connectWorkspaceEvents,4000);
+   };
+  }catch(_e){}
+ }
+ function modeSwitcher(root){
+  const row=el('div',undefined,'ows-mode');
+  row.setAttribute('role','group');
+  row.setAttribute('aria-label','Workspace mode');
+  for(const mode of ['SIMPLE','ADVANCED','NOC']){
+   const b=button(mode,()=>{setWorkspaceMode(mode);navigate(mode==='NOC'?'home':view);});
+   b.setAttribute('aria-pressed',String(workspaceMode()===mode));
+   row.append(b);
+  }
+  root.append(row);
+ }
+ function kpi(label,value){
+  const n=el('div',undefined,'ows-kpi');
+  n.append(el('strong',value==null?'Unavailable':String(value)),el('span',label,'muted'));
+  return n;
+ }
+ async function renderWorkspaceHome(root){
+  root.classList.add('ows-home');
+  if(workspaceMode()==='NOC')root.classList.add('ows-noc');
+  head(root,'Operations workspace','Live operational summary from runtime evidence. Missing data stays unknown.');
+  modeSwitcher(root);
+  let summary=null;
+  try{summary=await request('/operations-workspace');}
+  catch(err){
+   root.append(el('p','Workspace summary unavailable: '+err.message,'ows-stale'));
+   return;
+  }
+  const wrap=el('div',undefined,'ows-summary');
+  wrap.append(el('h2',(summary.greeting_name?('Good day, '+summary.greeting_name+'.'):'Operations summary')));
+  const kpis=el('div',undefined,'ows-kpis');
+  kpis.append(
+   kpi('Health',summary.health_statement),
+   kpi('Active incidents',summary.active_incidents),
+   kpi('Probable root causes',summary.probable_root_causes),
+   kpi('Affected services',summary.affected_services),
+   kpi('Recommended actions',summary.recommended_actions),
+   kpi('Recurring problems',summary.recurring_problems)
+  );
+  wrap.append(kpis);
+  const top=summary.highest_priority;
+  const card=el('section',undefined,'ows-card');
+  if(!top){
+   card.append(el('p',summary.healthy?'No open incidents in current evidence.':'Priority incident unavailable.','ows-empty'));
+  }else{
+   card.append(el('h3','Highest priority: '+(top.title||top.id)));
+   card.append(el('p','Affected: '+((top.affected||[]).join(', ')||'unknown')));
+   card.append(el('p','Probable cause: '+(top.probable_cause||'unknown')));
+   const hist=top.historical_evidence||{};
+   card.append(el('p','Historical evidence: '+(hist.similar_incidents||0)+' similar incidents, '+(hist.verified_recoveries||0)+' independently verified recoveries. Classification: '+(hist.classification||'INSUFFICIENT_EVIDENCE')));
+   if(top.ranking&&top.ranking.reasons)card.append(el('p','Why this is prioritized: '+top.ranking.reasons.join('; '),'muted'));
+   card.append(el('p','Recommended action: '+(top.recommended_action||'diagnose')));
+   const actions=el('div',undefined,'ows-actions');
+   actions.append(button('Diagnose',()=>runWorkspaceAction({id:'diagnose_dns',state_changing:false,available:true,target:top.probable_cause||'dns'}),'primary'));
+   actions.append(button('View impact',()=>navigate('topology')));
+   actions.append(button('Show history',()=>navigate('jira')));
+   actions.append(button('Ask JARVIS',()=>{workspaceContext.incident=top.id;navigate('jarvis');}));
+   card.append(actions);
+  }
+  wrap.append(card);
+  if(workspaceMode()!=='SIMPLE'){
+   const adv=el('section',undefined,'ows-card');
+   adv.append(el('h3','Resolution evidence'));
+   const cand=((summary.resolution||{}).candidates||[])[0];
+   adv.append(el('p',cand?((cand.action||'')+': '+(cand.reasoning||'')+' ['+(cand.confidence_classification||'UNKNOWN')+']'):'No ranked candidate.'));
+   wrap.append(adv);
+  }
+  if((summary.jira||{}).freshness==='stale'||(summary.jira||{}).last_status==='unavailable'){
+   wrap.append(el('p','Jira knowledge is stale or unavailable. Local resolving continues.','ows-stale'));
+  }
+  const fav=el('section',undefined,'ows-card');
+  fav.append(el('h3','Favorites'));
+  const favorites=((summary.preferences||{}).preferences||{}).favorite_services||[];
+  fav.append(el('p',favorites.length?favorites.join(', '):'No favorite services yet.','muted'));
+  wrap.append(fav);
+  root.append(wrap);
+ }
+ async function runWorkspaceAction(action){
+  try{
+   const result=await request('/operations-workspace/diagnose?id='+encodeURIComponent(action.id||'diagnose_dns')+'&kind='+encodeURIComponent(action.target_kind||'technitium')+'&mode='+encodeURIComponent(workspaceMode()));
+   toast(result.allowed?'Read-only diagnostic accepted.':'Action refused: '+(result.reason||'denied'));
+  }catch(err){toast(err.message);}
+ }
+ async function simpleListPage(root,title,lede,loader){
+  head(root,title,lede);
+  modeSwitcher(root);
+  try{
+   const data=await loader();
+   const card=el('section',undefined,'ows-card');
+   card.append(el('pre',JSON.stringify(data,null,2)));
+   root.append(card);
+  }catch(err){root.append(el('p',err.message,'ows-stale'));}
+ }
+ async function resolutionsPage(root){
+  await simpleListPage(root,'Resolutions','Ranked evidence-based candidates. Historical success never authorizes execution.',()=>request('/operations-workspace'));
+ }
+ async function problemsPage(root){
+  await simpleListPage(root,'Problems','Recurring incidents from local history and Jira. Thresholds do not auto-create tickets.',()=>request('/operations-workspace/problems'));
+ }
+ async function jiraKnowledgePage(root){
+  head(root,'Jira Knowledge','Read-only historical index. Closed tickets are not verified recoveries.');
+  modeSwitcher(root);
+  try{
+   const data=await request('/operations-workspace/jira');
+   root.append(el('p','Freshness: '+((data.health||{}).freshness||'unknown')+' · indexed '+String((data.health||{}).indexed||0)));
+   const list=el('div');
+   for(const issue of data.issues||[]){
+    const row=el('div',undefined,'ows-card');
+    row.append(el('strong',issue.issue_key+' · '+(issue.summary||'')),el('p','Status: '+(issue.status||'unknown')+' · outcome: '+(issue.outcome_state||'unknown')));
+    row.append(button('Ask JARVIS',()=>{workspaceContext.jira=issue.issue_key;navigate('jarvis');}));
+    list.append(row);
+   }
+   if(!(data.issues||[]).length)list.append(el('p','No indexed Jira issues. Sync is read-only and stays empty until Jira is enabled.','ows-empty'));
+   root.append(list);
+   root.append(button('Synchronize now',()=>ensureWorkspaceCsrf().then(()=>request('/operations-workspace/jira/sync',{})).then(()=>navigate('jira')).catch(err=>toast(err.message))));
+  }catch(err){root.append(el('p',err.message,'ows-stale'));}
+ }
+ async function timelinePage(root){
+  await simpleListPage(root,'Timeline','Chronological incident, recommendation, execution, and verification events.',()=>request('/operations-workspace/timeline'));
+ }
+ if(typeof PAGES==='object'){
+  PAGES.resolutions=PAGES.resolutions||'Resolutions';
+  PAGES.problems=PAGES.problems||'Problems';
+  PAGES.jira=PAGES.jira||'Jira Knowledge';
+  PAGES.timeline=PAGES.timeline||'Timeline';
+ }
+ if(typeof renderers==='object'){
+  const previousHome=renderers.home;
+  renderers.home=async function(root){
+   // Keep the Personal Intelligence Center overview contract on Domov.
+   // Workspace summary is additive and must not replace health, capacity, or PIC copy.
+   if(typeof previousHome==='function')await previousHome(root);
+   const panel=el('section',undefined,'ows-home');
+   root.append(panel);
+   try{await renderWorkspaceHome(panel);}
+   catch(_e){panel.append(el('p','Workspace summary unavailable.','ows-stale'));}
+  };
+  renderers.overview=renderers.home;
+  renderers.dashboard=renderers.home;
+  renderers.resolutions=resolutionsPage;
+  renderers.problems=problemsPage;
+  renderers.jira=jiraKnowledgePage;
+  renderers.timeline=timelinePage;
+ }
+ if(typeof PIC_MORE_LINKS!=='undefined'&&Array.isArray(PIC_MORE_LINKS)){
+  for(const item of [['resolutions','Resolutions'],['problems','Problems'],['jira','Jira Knowledge'],['timeline','Timeline']]){
+   if(!PIC_MORE_LINKS.some(row=>row[0]===item[0]))PIC_MORE_LINKS.push(item);
+  }
+ }
+ const originalSave=typeof savePrefs==='function'?savePrefs:null;
+ if(originalSave){
+  savePrefs=function(){
+   originalSave();
+   persistWorkspacePreferences();
+  };
+ }
+ const boot=async function(){
+  await migrateLocalPreferences();
+  connectWorkspaceEvents();
+ };
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot);else boot();
+ window.workspaceContext=workspaceContext;
+})();
+/* Integration and credential management. Stored secrets are never rendered. */
+(function(){
+ async function loadJson(path){return request(path);}
+ function secretNote(){return el('p','Stored passwords, tokens, keys and passphrases are never displayed.','muted im-secret-note');}
+ async function renderCatalog(root){
+  const data=await loadJson('/operations-workspace/integrations/catalog');
+  const card=el('section',undefined,'im-card');
+  card.append(el('h3','Integration catalog'));
+  for(const item of data.integrations||[]){
+   const row=el('div',undefined,'im-row');
+   row.append(el('strong',item.display_name),el('span',item.supported?'Adapter available':'No working adapter','muted'));
+   card.append(row);
+  }
+  root.append(card);
+ }
+ async function renderIntegrations(root){
+  const layout=root.classList&&root.classList.contains('im-layout')?root:el('div',undefined,'im-layout');
+  if(layout!==root)root.append(layout);
+  layout.append(el('h2','Integration management'),el('p','Search the catalog, review connection health, and keep recovery permissions separate from monitoring.','muted'));
+  const search=el('input');search.type='search';search.placeholder='Search integrations';search.setAttribute('aria-label','Search integrations');
+  layout.append(search);
+  try{
+   await renderCatalog(layout);
+   const data=await loadJson('/operations-workspace/integrations');
+   const list=el('section',undefined,'im-card');
+   list.append(el('h3','Configured integrations'),secretNote());
+   for(const item of data.integrations||[]){
+    const row=el('div',undefined,'im-card');
+    row.append(el('strong',item.display_name||item.id),el('p',(item.integration_type||'')+' · '+(item.connection_state||'UNKNOWN')+' · '+(item.endpoint||'no endpoint')));
+    row.append(el('p',(item.health&&item.health.explanation)||'','muted'));
+    row.append(button('Test connection',async()=>{const result=await request('/operations-workspace/integrations/test',{id:item.id});toast(result.state+': '+(result.explanation||''));}));
+    list.append(row);
+   }
+   if(!(data.integrations||[]).length)list.append(el('p','No managed integrations yet. Incomplete configurations can be saved as disabled drafts.','muted'));
+   layout.append(list);
+   layout.append(button('Start onboarding',()=>startOnboarding(layout).catch(err=>toast(err.message)),'primary'));
+  }catch(err){
+   layout.append(el('p','Integration management unavailable: '+err.message,'muted'));
+  }
+ }
+ async function startOnboarding(root){
+  const started=await request('/operations-workspace/integrations/onboarding',{action:'start',integration_type:'jira'});
+  const card=el('section',undefined,'im-card');
+  card.append(el('h3','Guided onboarding'),el('p','Step '+started.step+' of 9. Recovery permissions are not granted automatically.'));
+  card.append(button('Save Jira draft',async()=>{
+   await request('/operations-workspace/integrations/onboarding',{step:3,id:'jira-draft',integration_type:'jira',display_name:'Jira',endpoint:'https://example.atlassian.net',credential_profile:null,monitoring_enabled:true});
+   toast('Draft saved disabled until validation succeeds.');
+  }));
+  root.append(card);
+ }
+ async function renderCredentials(root){
+  head(root,'Credentials','Settings → Credentials → NordPass. References and metadata only. Secrets are never displayed.');
+  root.append(secretNote());
+  try{
+   const nordpass=await loadJson('/operations-workspace/credentials/nordpass');
+   const box=el('section',undefined,'im-card');
+   box.append(el('h3','NordPass'));
+   box.append(el('p','Provider: '+(nordpass.provider||'nordpass')+' · mode: '+(nordpass.runtime_mode||'NORDPASS_PROVISIONED')));
+   box.append(el('p','CLI: '+(nordpass.cli_available?'available':'unavailable')+' · authentication: '+(nordpass.authenticated?'signed in':'not signed in')+' · vault: '+(nordpass.vault_locked===true?'locked':nordpass.vault_locked===false?'unlocked':'unknown')));
+   box.append(el('p','Enrolled credentials: '+String(nordpass.enrolled_credentials||0)+' · active bindings: '+String(nordpass.active_bindings||0)));
+   box.append(el('p','Last synchronization: '+(nordpass.last_sync||'never')+' · unattended direct mode: unsupported'));
+   box.append(el('p','Affected integrations: '+((nordpass.affected_integrations||[]).join(', ')||'none'),'muted'));
+   box.append(button('Validate provider',()=>request('/operations-workspace/credentials/nordpass/validate',{}).then(()=>navigate('settings')).catch(err=>toast(err.message))));
+   box.append(button('Refresh metadata',()=>request('/operations-workspace/credentials/nordpass/refresh',{}).then(()=>navigate('settings')).catch(err=>toast(err.message))));
+   root.append(box);
+  }catch(err){
+   root.append(el('p','NordPass status unavailable: '+err.message,'muted'));
+  }
+  const data=await loadJson('/operations-workspace/credentials');
+  root.append(el('p','Entry mode: '+(data.entry_mode||'LOCAL_SECURE')+' · browser secret entry: disabled for NordPass references'));
+  for(const profile of data.profiles||[]){
+   const card=el('section',undefined,'im-card');
+   card.append(el('strong',profile.display_name||profile.id),el('p',(profile.credential_type||'')+' · '+(profile.secret_provider||'')+' · v'+(profile.version||1)));
+   card.append(el('p','Used by: '+((profile.referencing_services||[]).join(', ')||'none'),'muted'));
+   root.append(card);
+  }
+  const rec=await loadJson('/operations-workspace/credentials/recommendations');
+  const box=el('section',undefined,'im-card');
+  box.append(el('h3','Recommendations'));
+  for(const item of rec.recommendations||[])box.append(el('p',item.explanation||item.kind));
+  if(!(rec.recommendations||[]).length)box.append(el('p','No credential recommendations from current evidence.','muted'));
+  root.append(box);
+ }
+ async function renderDiagnostics(root){
+  head(root,'Connection diagnostics','Authentication failures are not treated as infrastructure outages.');
+  const data=await loadJson('/operations-workspace/integrations');
+  for(const item of data.integrations||[]){
+   const card=el('section',undefined,'im-card');
+   card.append(el('strong',item.display_name||item.id),el('p',(item.health&&item.health.explanation)||item.connection_state));
+   root.append(card);
+  }
+ }
+ async function renderAudit(root){
+  head(root,'Audit history','Credential and integration changes. Secret values are redacted.');
+  const data=await loadJson('/operations-workspace/credentials/audit');
+  for(const row of data.audit||[]){
+   root.append(el('p',(row.action||'')+' · '+(row.subject||'')+' · '+(row.actor||'')));
+  }
+ }
+ function settingsPage(kind){
+  return async function(root){
+   if(kind==='credentials')return renderCredentials(root);
+   if(kind==='diagnostics')return renderDiagnostics(root);
+   if(kind==='audit')return renderAudit(root);
+   if(kind==='access'){head(root,'Access control','Credential assignment is authorized on the server. Browser role claims are ignored.');return;}
+   if(kind==='environments'){head(root,'Environments','Integrations and credentials are scoped by environment and site.');return;}
+   if(kind==='infrastructure'){head(root,'Infrastructure','Managed integrations reference enrolled infrastructure. Missing adapters stay unavailable.');return;}
+   return renderIntegrations(root);
+  };
+ }
+ if(typeof PAGES==='object'){
+  PAGES.credentials='Credentials';
+  PAGES.diagnostics='Connection diagnostics';
+ }
+ if(typeof renderers==='object'){
+  const previousIntegrations=renderers.integrations;
+  renderers.integrations=async function(root){
+   // Preserve the existing connection wizard contract, then add catalog management.
+   if(typeof previousIntegrations==='function')await previousIntegrations(root);
+   const panel=el('section',undefined,'im-layout');
+   root.append(panel);
+   try{await renderIntegrations(panel);}
+   catch(err){panel.append(el('p','Integration management unavailable: '+err.message,'muted'));}
+  };
+  renderers.credentials=settingsPage('credentials');
+ }
+ if(typeof SETTINGS_SECTIONS!=='undefined'&&Array.isArray(SETTINGS_SECTIONS)){
+  const extra=[
+   {id:'credentials',title:'Credentials'},
+   {id:'infrastructure',title:'Infrastructure'},
+   {id:'environments',title:'Environments'},
+   {id:'access',title:'Access control'},
+   {id:'diagnostics',title:'Connection diagnostics'},
+   {id:'audit',title:'Audit history'}
+  ];
+  for(const item of extra){if(!SETTINGS_SECTIONS.some(row=>row.id===item.id))SETTINGS_SECTIONS.push(item);}
+ }
+ if(typeof resolverSettingsPage==='function'){
+  const original=resolverSettingsPage;
+  resolverSettingsPage=async function(root){
+   await original(root);
+   const nav=root.querySelector('.settings-nav');
+   if(!nav)return;
+   const body=root.querySelector('.settings-body');
+   for(const item of [{id:'credentials',title:'Credentials'},{id:'infrastructure',title:'Infrastructure'},{id:'environments',title:'Environments'},{id:'access',title:'Access control'},{id:'diagnostics',title:'Connection diagnostics'},{id:'audit',title:'Audit history'}]){
+    const existing=nav.querySelector('[data-id="'+item.id+'"]');
+    if(existing){
+     existing.addEventListener('click',()=>{
+      if(!body)return;
+      body.replaceChildren();
+      const pane=el('div');body.append(pane);settingsPage(item.id)(pane);
+     });
+     continue;
+    }
+    const b=button(item.title,()=>{
+     for(const other of nav.querySelectorAll('button'))other.setAttribute('aria-current',String(other.dataset.id===item.id));
+     if(body){body.replaceChildren();const pane=el('div');body.append(pane);settingsPage(item.id)(pane);}
+    },'ds-btn');
+    b.dataset.id=item.id;nav.append(b);
+   }
+  };
+  if(typeof renderers==='object')renderers.settings=resolverSettingsPage;
+ }
 })();
 /* __UX_OVERHAUL_JS_END__ */
 const PRIMARY_NAV=SIDEBAR_NAV;

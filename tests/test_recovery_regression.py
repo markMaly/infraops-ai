@@ -15,6 +15,34 @@ from resolver.recovery_strategy import recovery_strategy, recovery_strategy_with
 
 
 class Jarvis31CharacterizationTests(unittest.TestCase):
+    def test_enforced_strategy_never_reuses_history_without_negative_lookup(self):
+        from resolver.application.use_cases.recovery_runtime_hooks import adaptive_runtime_select_strategy
+
+        for lookup in (None, lambda *args: {"eligible_fast_path": False}):
+            selected = adaptive_runtime_select_strategy(
+                "db", {"fingerprint": "fp"}, {"kind": "docker", "device": "plex"},
+                lambda *args: self.fail("duplicate plain strategy lookup"),
+                mode_fn=lambda site: "ENFORCED",
+                identity_fn=lambda *args: {"site": "a", "action_id": "start",
+                                           "target_hash": "t", "enrollment_digest": "e"},
+                negatives_fn=lookup,
+            )
+            self.assertFalse(selected["strategy"]["eligible_fast_path"])
+            if lookup is None:
+                self.assertTrue(selected["strategy"]["failed_attempt_unknown"])
+
+    def test_enforced_decision_cannot_fall_back_to_legacy_fast_path(self):
+        from resolver.application.use_cases.recovery_runtime_hooks import adaptive_runtime_diagnosis_gate
+
+        for response in (None, {}, {"mode": "DISABLED"}, {"mode": "ENFORCED", "allow_fast_path": True}):
+            with self.subTest(response=response):
+                gate = adaptive_runtime_diagnosis_gate(
+                    "db", {}, {}, {}, [], {"eligible_fast_path": True}, None, "ENFORCED",
+                    apply_fn=lambda *args: response, fast_path_fn=lambda *args: True,
+                )
+                self.assertTrue(gate["blocked"])
+                self.assertFalse(gate["allow_fast"])
+
     def test_disabled_mode_keeps_the_plain_recovery_strategy(self):
         from resolver.application.use_cases.recovery_runtime_hooks import adaptive_runtime_select_strategy
 

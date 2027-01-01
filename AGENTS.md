@@ -1,6 +1,6 @@
 # Agent instructions
 
-Read `docs/architecture/ARCHITECTURE.md` before changing architecture, naming, generated runtime, or migrations. This file adds permanent working rules. It does not authorize production deployment, live infrastructure changes, or merge.
+Read `docs/architecture/ARCHITECTURE.md` before changing architecture, naming, generated runtime, or migrations. Operations workspace behavior is documented in `docs/architecture/operations-workspace.md`. This file adds permanent working rules. It does not authorize production deployment, live infrastructure changes, or merge.
 
 ## Rules
 

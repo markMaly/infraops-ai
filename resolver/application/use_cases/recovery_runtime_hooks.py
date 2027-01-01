@@ -45,29 +45,31 @@ def adaptive_runtime_select_strategy(database, case, target, strategy_fn, mode_f
 
     Enforced sites consult negative memory. A lookup failure fails closed.
     """
-    strategy = strategy_fn(database, case["fingerprint"], target["kind"], target["device"])
     mode = "DISABLED"
-    if callable(mode_fn) and callable(identity_fn):
-        try:
+    args = (database, case["fingerprint"], target["kind"], target["device"])
+    try:
+        if callable(mode_fn):
+            if not callable(identity_fn):
+                raise ValueError("missing recovery identity")
             identity = identity_fn(case, target)
             mode = mode_fn(identity["site"])
-            if mode == "ENFORCED" and callable(negatives_fn):
-                strategy = negatives_fn(
-                    database,
-                    case["fingerprint"],
-                    target["kind"],
-                    target["device"],
-                    identity["action_id"],
-                    identity["target_hash"],
-                    identity["enrollment_digest"],
-                )
-        except (ValueError, TypeError, KeyError, sqlite3.Error):
-            strategy = {
-                **(strategy or {}),
-                "eligible_fast_path": False,
-                "failed_attempt_blocked": True,
-                "failed_attempt_unknown": True,
-            }
+        if mode == "ENFORCED":
+            # The contextual lookup already computes the plain strategy.
+            if not callable(negatives_fn):
+                raise ValueError("missing contextual recovery history")
+            strategy = negatives_fn(
+                *args, identity["action_id"], identity["target_hash"], identity["enrollment_digest"]
+            )
+        else:
+            strategy = strategy_fn(*args)
+    except (ValueError, TypeError, KeyError, sqlite3.Error):
+        strategy = {
+            "strategy": "diagnose_prior_failure",
+            "eligible_fast_path": False,
+            "failed_attempt_blocked": True,
+            "failed_attempt_unknown": True,
+            "authority": "none",
+        }
     return {"strategy": strategy or {}, "mode": mode, "authority": "none"}
 
 
@@ -76,15 +78,27 @@ def adaptive_runtime_diagnosis_gate(database, case, target, settings, correlatio
     apply = apply_fn if callable(apply_fn) else globals().get("adaptive_apply_runtime_decision")
     hold_fn = hold_fn if callable(hold_fn) else globals().get("adaptive_enforced_hold")
     fast_path = fast_path_fn if callable(fast_path_fn) else globals().get("recovery_strategy_fast_path")
+    unavailable = {
+        "handled": True, "allow_fast": False, "adaptive": None, "hold": None,
+        "blocked": True, "authority": "none", "reason": "enforced_decision_unavailable",
+    }
     if not callable(apply):
+        if mode == "ENFORCED":
+            return unavailable
         return {"handled": False, "allow_fast": None, "adaptive": None, "hold": None, "authority": "none"}
     adaptive = apply(database, case, target, settings, correlations, bool(strategy and strategy.get("eligible_fast_path")))
+    if mode == "ENFORCED" and (
+        not isinstance(adaptive, dict) or adaptive.get("mode") != "ENFORCED"
+        or not isinstance(adaptive.get("block_dispatch"), bool)
+    ):
+        return unavailable
     allow_fast = bool(
-        callable(fast_path) and (quality is None or quality.get("allow_fast_path") is True)
+        not strategy.get("failed_attempt_unknown") and not strategy.get("failed_attempt_blocked")
+        and callable(fast_path) and (quality is None or quality.get("allow_fast_path") is True)
         and fast_path(strategy, case, settings, correlations)
     )
     if adaptive and adaptive.get("mode") == "ENFORCED":
-        allow_fast = not adaptive.get("block_dispatch") and bool(adaptive.get("allow_fast_path")) and allow_fast
+        allow_fast = not adaptive.get("block_dispatch") and adaptive.get("allow_fast_path") is True and allow_fast
     hold = None
     blocked = bool(adaptive and adaptive.get("mode") == "ENFORCED" and adaptive.get("block_dispatch") and not allow_fast)
     if blocked and callable(hold_fn):
@@ -98,6 +112,25 @@ def adaptive_runtime_diagnosis_gate(database, case, target, settings, correlatio
         "explanation_sk": None if not hold else hold.get("explanation_sk"),
         "authority": "none",
     }
+
+
+def adaptive_runtime_worker_tick(database, host):
+    """Connect the existing event bus before observation and report degraded processing."""
+    attach = host.get("attach_recovery_event_bus")
+    unavailable = False
+    if callable(attach):
+        try:
+            unavailable = attach(database) is None
+        except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError, OSError):
+            unavailable = True
+    result = host["adaptive_runtime_maintenance_tick"](
+        database, host.get("resolver_adaptive_stability_sample"), host.get("adaptive_recovery_mode"),
+        host.get("adaptive_recovery_config"), host.get("dependency_refresh"), None,
+        host.get("adaptive_process_stability_due"),
+    )
+    if unavailable:
+        result["event_bus_error"] = "recovery_event_bus_unavailable"
+    return result
 
 
 def adaptive_runtime_record_escalation(db, ident, generation, operation, fingerprint, host, now=None):

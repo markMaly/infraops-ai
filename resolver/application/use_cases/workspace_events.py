@@ -1,0 +1,145 @@
+"""Workspace domain events on the existing durable projection path."""
+import hashlib
+import json
+import time
+import uuid
+
+from resolver.domain.contracts.events import infrastructure_event
+from resolver.application.ports.workspace_store import (
+    workspace_port_append_event as workspace_append_event,
+    workspace_port_ensure_schema as workspace_ensure_schema,
+    workspace_port_mark_event_processed as workspace_mark_event_processed,
+    workspace_port_replay_events as workspace_replay_events,
+    workspace_port_sqlite as workspace_sqlite,
+)
+
+WORKSPACE_EVENT_TYPES = (
+    "preference.changed",
+    "dashboard.configured",
+    "incident.history_indexed",
+    "jira.knowledge_synced",
+    "resolution.recommended",
+    "resolution.accepted",
+    "resolution.rejected",
+    "resolution.executed",
+    "resolution.verified",
+    "resolution.failed",
+    "problem.recurring_detected",
+    "infrastructure.risk_changed",
+    "recommendation.proactive",
+    "integration.configured",
+    "integration.enabled",
+    "integration.disabled",
+    "connection.verified",
+    "connection.failed",
+    "authentication.failed",
+    "credential.profile_created",
+    "credential.reference_changed",
+    "credential.rotated",
+    "credential.expiration_approaching",
+    "credential.revoked",
+    "capabilities.changed",
+    "integration.health_changed",
+    "credential.provider_unavailable",
+    "credential.provider_restored",
+    "credential.vault_locked",
+    "credential.binding_changed",
+    "credential.validation_failed",
+    "credential.validation_succeeded",
+    "credential.rotation_required",
+    "credential.rotation_completed",
+)
+
+
+def workspace_event_identity(event_type, subject, payload):
+    raw = json.dumps({"type": event_type, "subject": subject, "payload": payload or {}}, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def workspace_publish_event(database, event_type, subject, payload=None, *, correlation_id=None, causation_id=None, now=None, bus=None):
+    if event_type not in WORKSPACE_EVENT_TYPES:
+        raise ValueError("unknown_workspace_event")
+    stamp = time.time() if now is None else now
+    body = payload if isinstance(payload, dict) else {}
+    idempotency = workspace_event_identity(event_type, subject, body)
+    event_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "workspace:" + idempotency))
+    contract = infrastructure_event(
+        type=event_type,
+        source="operations.workspace",
+        subject=str(subject or "workspace"),
+        observed_at=stamp,
+        evidence_class="observed",
+        authority="none",
+        correlation_id=correlation_id or event_id,
+        causation_id=causation_id,
+        event_id=event_id,
+        idempotency_key=idempotency,
+        payload=body,
+    )
+    stored = workspace_append_event(
+        database,
+        {
+            "event_id": contract.get("event_id") or event_id,
+            "idempotency_key": contract.get("idempotency_key") or idempotency,
+            "type": event_type,
+            "source": "operations.workspace",
+            "subject": str(subject or "workspace"),
+            "correlation_id": contract.get("correlation_id"),
+            "causation_id": contract.get("causation_id"),
+            "observed_at": stamp,
+            "payload": body,
+        },
+        now=stamp,
+    )
+    if stored.get("duplicate"):
+        return {**stored, "event": contract, "authority": "none"}
+    if bus is not None and hasattr(bus, "publish"):
+        try:
+            bus.publish(contract)
+        except Exception as exc:
+            workspace_mark_event_processed(database, stored["event_id"], ok=False, error=type(exc).__name__, now=stamp)
+            return {**stored, "event": contract, "bus_published": False, "authority": "none"}
+    workspace_consume_pending(database, now=stamp)
+    return {**stored, "event": contract, "bus_published": bus is not None, "authority": "none"}
+
+
+def workspace_consume_pending(database, now=None):
+    """Idempotent in-order projection. Out-of-order sequences wait for the gap to fill."""
+    workspace_ensure_schema(database)
+    stamp = time.time() if now is None else now
+    processed = []
+    with workspace_sqlite(database) as db:
+        cursor_row = db.execute(
+            "SELECT last_sequence FROM workspace_event_cursors WHERE consumer=?",
+            ("workspace.projection",),
+        ).fetchone()
+        last = int(cursor_row["last_sequence"]) if cursor_row else 0
+        pending = db.execute(
+            "SELECT event_id, sequence, type FROM workspace_events WHERE processed=0 ORDER BY sequence ASC LIMIT 50"
+        ).fetchall()
+    for row in pending:
+        sequence = int(row["sequence"])
+        if sequence != last + 1:
+            break
+        workspace_mark_event_processed(database, row["event_id"], ok=True, now=stamp)
+        last = sequence
+        processed.append(row["event_id"])
+        with workspace_sqlite(database) as db, db:
+            db.execute(
+                "INSERT INTO workspace_event_cursors(consumer,last_sequence,updated) VALUES (?,?,?) "
+                "ON CONFLICT(consumer) DO UPDATE SET last_sequence=excluded.last_sequence,updated=excluded.updated",
+                ("workspace.projection", last, stamp),
+            )
+    return {"processed": processed, "cursor": last, "authority": "none"}
+
+
+def workspace_event_snapshot(database, after_sequence=0, limit=100):
+    events = workspace_replay_events(database, after_sequence=after_sequence, limit=limit)
+    cursor = events[-1]["sequence"] if events else after_sequence
+    return {
+        "events": events,
+        "cursor": cursor,
+        "replay": True,
+        "authority": "none",
+        "transport": "sse",
+    }

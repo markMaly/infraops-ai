@@ -340,3 +340,5 @@ retried. Usage reconciliation, individual operator attribution and disaster-reco
 fencing remain required.
 
 V2.38 first wave (Hybrid AI Engine, Intelligent Discovery, Command Center, Infrastructure Assistant) is documented in `docs/architecture/v238-intelligent-infrastructure.md`.
+
+The operations workspace is documented in `docs/architecture/operations-workspace.md`. It reuses the existing event contracts, Jira client, dependency graph, adaptive recovery memory, and administrator authorization gate.

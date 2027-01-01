@@ -30,6 +30,9 @@ OPERATOR_CONFIG_CATALOG = {
     "INFRAOPS_JIRA_OPEN_ON_FIRING": {"group": "flags", "type": "flag", "label": "Jira early-open on firing"},
     "INFRAOPS_REQUIRE_DEVICE_FENCING": {"group": "flags", "type": "flag", "label": "Require device fencing", "restart_required": True, "read_only": True},
     "INFRAOPS_ADAPTIVE_RECOVERY_MODE": {"group": "flags", "type": "string", "label": "Adaptive recovery mode (DISABLED/SHADOW/ENFORCED)"},
+    "INFRAOPS_JIRA_HISTORY_SYNC": {"group": "flags", "type": "flag", "label": "Jira historical knowledge sync (read-only)"},
+    "INFRAOPS_JIRA_HISTORY_DESCRIPTIONS": {"group": "flags", "type": "flag", "label": "Index Jira descriptions"},
+    "INFRAOPS_JIRA_HISTORY_COMMENTS": {"group": "flags", "type": "flag", "label": "Index Jira comments"},
     # Enrollments (JSON)
     "INFRAOPS_FORWARD_RECOVERY_BINDINGS": {"group": "forward", "type": "json", "label": "Forward recovery bindings", "validator": "forward_bindings"},
     "INFRAOPS_SERVICE_RECOVERY_ENROLLMENT": {"group": "dns", "type": "json", "label": "DNS/service recovery enrollment", "validator": "service_recovery"},

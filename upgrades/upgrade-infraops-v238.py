@@ -461,6 +461,10 @@ V238_INTELLIGENT_GET = '''
                 return self.respond(200,json.dumps(report,default=str))
             except Exception:
                 return self.respond(503,json.dumps({'error':'capacity_predictions_unavailable','authority':'none','forecasts':[],'enabled':False}))
+        if self.path.split('?',1)[0].startswith('/operations-workspace'):
+            if 'operations_workspace_http_dispatch' in globals() and operations_workspace_http_dispatch(self, DB):
+                return
+            return self.respond(503,json.dumps({'error':'operations_workspace_unavailable','authority':'none'}))
         if self.path.split('?',1)[0]=='/adaptive-recovery':
             if not self.application_admin_authorized():
                 return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
@@ -643,6 +647,10 @@ V238_INTELLIGENT_GET = '''
 '''
 
 V238_INTELLIGENT_POST = '''
+        if self.path.split('?',1)[0].startswith('/operations-workspace'):
+            if 'operations_workspace_http_dispatch' in globals() and operations_workspace_http_dispatch(self, DB, body):
+                return
+            return self.respond(503,json.dumps({'error':'operations_workspace_unavailable','authority':'none'}))
         if self.path=='/adaptive-recovery/feedback':
             if not self.application_admin_authorized():
                 return self.respond(403,json.dumps({'error':'Administrator authorization required'}))
@@ -915,6 +923,51 @@ def _intelligent_infrastructure_modules() -> str:
         "application/use_cases/recovery_runtime_hooks",
         "application/use_cases/dependency_conversation",
         "infrastructure/monitoring/recovery_observations",
+        # Operations workspace: preferences, Jira knowledge, ranking, timeline, chat.
+        "domain/workspace/preferences",
+        "domain/workspace/untrusted_input",
+        "domain/workspace/actions",
+        "domain/incidents/similarity",
+        "domain/incidents/prioritization",
+        "domain/recovery/ranking",
+        "application/ports/workspace_store",
+        "infrastructure/persistence/workspace_store",
+        "application/use_cases/workspace_events",
+        "application/use_cases/user_preferences",
+        "application/use_cases/jira_history",
+        "application/use_cases/incident_similarity",
+        "application/use_cases/recovery_evidence",
+        "application/use_cases/resolution_ranking",
+        "application/use_cases/impact_analysis",
+        "application/use_cases/recurring_problems",
+        "application/use_cases/incident_timeline",
+        "application/use_cases/proactive_insights",
+        "application/use_cases/action_catalog",
+        "application/use_cases/operations_workspace",
+        "application/use_cases/workspace_chat",
+        "application/use_cases/resolution_execution",
+        "application/use_cases/jira_updates",
+        "presentation/api/operations_workspace",
+        "domain/integrations/catalog",
+        "domain/integrations/health",
+        "domain/integrations/ssh_identity",
+        "domain/credentials/profiles",
+        "application/ports/integration_management",
+        "infrastructure/secrets/nordpass_provider",
+        "infrastructure/secrets/secret_providers",
+        "domain/credentials/credential_bindings",
+        "domain/credentials/credential_health",
+        "infrastructure/persistence/integration_management_store",
+        "application/use_cases/credential_manager",
+        "application/use_cases/credential_resolver",
+        "application/use_cases/nordpass_credentials",
+        "application/use_cases/connection_diagnostics",
+        "application/use_cases/integration_management",
+        "application/use_cases/credential_rotation",
+        "application/use_cases/integration_onboarding",
+        "application/use_cases/jira_integration_config",
+        "application/use_cases/credential_recommendations",
+        "presentation/api/integration_management",
     ):
         parts.append(_load(name))
     # event_store reads DR_EVENT_TYPES. Flattening disaster_recovery.py would
@@ -1292,7 +1345,7 @@ def patch_agent(source: str) -> str:
     source = once_if_present(
         source,
         "with LOCK: answer=chat(msg,sid)",
-        "with LOCK: answer=(dependency_chat_answer(msg,sid) if 'dependency_chat_answer' in globals() else chat(msg,sid))",
+        "with LOCK: answer=(workspace_chat_answer(msg,sid) if 'workspace_chat_answer' in globals() else (dependency_chat_answer(msg,sid) if 'dependency_chat_answer' in globals() else chat(msg,sid)))",
     )
     source = once_if_present(source, "'version': '2.37'", "'version': '2.38'")
     # F-01 dual /ready (probe + full) embeds two spaced version literals — bump all.

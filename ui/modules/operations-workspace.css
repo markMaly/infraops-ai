@@ -1,0 +1,20 @@
+/* Operations workspace surfaces */
+.ows-home{padding-bottom:88px}
+.ows-summary{display:grid;gap:12px}
+.ows-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}
+.ows-kpi{background:var(--raised,#1a2438);border-radius:12px;padding:12px}
+.ows-kpi strong{display:block;font-size:1.4rem}
+.ows-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.ows-mode{display:flex;gap:6px;flex-wrap:wrap}
+.ows-mode button[aria-pressed="true"]{outline:2px solid var(--accent,#38bdf8)}
+.ows-stale,.ows-degraded{border-left:3px solid #f59e0b;padding-left:8px}
+.ows-empty{opacity:.85}
+.ows-noc{font-size:1.15rem}
+.ows-card{border:1px solid rgba(148,163,184,.25);border-radius:12px;padding:12px;margin:8px 0}
+@media (max-width:430px){
+  .ows-kpis{grid-template-columns:1fr 1fr}
+  .ows-actions button{min-height:44px}
+}
+@media (prefers-reduced-motion:reduce){
+  .ows-summary *{animation:none!important;transition:none!important}
+}

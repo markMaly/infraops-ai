@@ -1,0 +1,5 @@
+.im-layout{display:grid;gap:12px}
+.im-card{border:1px solid rgba(148,163,184,.25);border-radius:12px;padding:12px}
+.im-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.im-secret-note{opacity:.85}
+@media (max-width:430px){.im-row button{min-height:44px}}
