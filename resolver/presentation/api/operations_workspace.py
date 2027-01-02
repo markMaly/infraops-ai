@@ -131,7 +131,17 @@ def operations_workspace_http_dispatch(handler, database, body=None):
         if handler.command == "GET" and path == "/operations-workspace/events":
             return _sse(handler, database, query, user_id=user_id, environment=env)
         if handler.command == "GET" and path in ("/operations-workspace", "/operations-workspace/snapshot"):
-            payload = operations_workspace_summary(database, user_id=user_id, environment=env, role=role)
+            from resolver.application.use_cases.cache_runtime import cache_aside_get
+            cached = cache_aside_get(
+                "dashboard",
+                lambda: operations_workspace_summary(database, user_id=user_id, environment=env, role=role),
+                environment=env,
+                user_id=user_id,
+                tags=("dashboard", "dashboard:" + str(env), "incidents"),
+            )
+            payload = cached.get("value") if isinstance(cached, dict) else None
+            if not isinstance(payload, dict):
+                payload = operations_workspace_summary(database, user_id=user_id, environment=env, role=role)
             handler.respond(200, json.dumps(payload, default=str))
             return True
         if handler.command == "GET" and path == "/operations-workspace/preferences":

@@ -29,7 +29,7 @@ def _load_incidents(database):
     with workspace_sqlite(database) as db:
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not rows and "incidents" in tables:
-            for row in db.execute("SELECT id,event,state,created,updated FROM incidents ORDER BY updated DESC"):
+            for row in db.execute("SELECT id,event,state,created,updated FROM incidents WHERE lower(coalesce(state,'')) NOT IN ('resolved','closed','test') ORDER BY updated DESC"):
                 event = {}
                 try:
                     event = json.loads(row["event"]) if isinstance(row["event"], str) else {}
@@ -121,25 +121,19 @@ def operations_workspace_summary(database, *, user_id, environment="default", no
             row["shared_upstream"] = True
         row["affected_count"] = max(1, len([n for n in (graph.get("nodes") or []) if n.get("id") in (root.get("grouped_symptoms") or [])]) or row.get("affected_count") or 1)
     cached_projection = None
-    rec = recurring_problem_detect(database, now=stamp, persist=False)
+    try:
+        from resolver.application.use_cases.workspace_projections import workspace_projection_get
+        cached_projection = workspace_projection_get(database, "dashboard_summary", environment or "default")
+    except Exception:
+        cached_projection = None
+    rec = {"problems": ((cached_projection or {}).get("payload") or {}).get("problems") or []}
+    if not rec["problems"]:
+        rec = recurring_problem_detect(database, now=stamp, persist=False)
     recurring_keys = {str(item.get("service") or item.get("fingerprint")) for item in rec.get("problems") or []}
     for row in open_incidents:
         row["recurring"] = str(row.get("service") or row.get("fingerprint") or "") in recurring_keys
     ranked = incident_priority_rank(open_incidents, now=stamp)
-    try:
-        from resolver.application.use_cases.workspace_projections import workspace_projection_get, workspace_projection_rebuild
-        cached_projection = workspace_projection_get(database, "dashboard_summary", environment or "default")
-        if cached_projection is None:
-            workspace_projection_rebuild(
-                database,
-                environment=environment or "default",
-                incidents=incidents,
-                health=health,
-                problems=rec.get("problems") or [],
-                now=stamp,
-            )
-    except Exception:
-        cached_projection = None
+    # Dashboard GET stays read-only. Projection rebuild belongs to event consumers.
     top = ranked[0] if ranked else None
     history = incident_similarity_match(database, top) if top else {"matches": [], "classification": "INSUFFICIENT_EVIDENCE"}
     ranking = resolution_ranking_for_incident(database, {**(top or {}), "shared_upstream": bool(root.get("probable_root_cause")), "service": (top or {}).get("service") or ("dns" if root.get("probable_root_cause") else None)}, graph=graph, health=health, now=stamp) if top else {"candidates": []}

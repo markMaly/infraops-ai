@@ -4,17 +4,17 @@ import { useTranslation } from "react-i18next";
 import { request } from "../../api/client";
 
 const DEFAULT_WIDGETS = [
-  "health", "incidents", "alerts", "recommendations", "recoveries", "wan",
-  "storage", "integrations", "jira", "problems", "cache", "summary",
+  "recommendations", "recoveries", "wan",
+  "integrations", "jira", "problems", "cache",
 ];
 
 const PRESETS: Record<string, string[]> = {
-  simple: ["health", "incidents", "recommendations", "summary"],
+  simple: ["recommendations", "wan", "storage"],
   advanced: DEFAULT_WIDGETS,
-  noc: ["health", "incidents", "alerts", "wan", "recoveries", "problems"],
-  network: ["wan", "health", "incidents", "alerts"],
-  servers: ["storage", "health", "incidents", "cache"],
-  smarthome: ["integrations", "health", "alerts"],
+  noc: ["recommendations", "wan", "recoveries", "problems"],
+  network: ["wan", "recommendations"],
+  servers: ["storage", "cache"],
+  smarthome: ["integrations"],
   custom: DEFAULT_WIDGETS,
 };
 
@@ -25,7 +25,6 @@ type Prefs = {
     widget_hidden?: string[];
     widgets?: string[];
     widget_sizes?: Record<string, string>;
-    mode?: string;
   };
 };
 
@@ -51,12 +50,14 @@ export function Dashboard() {
   const [order, setOrder] = useState<string[] | null>(null);
   const [hiddenLocal, setHiddenLocal] = useState<string[] | null>(null);
   const [sizes, setSizes] = useState<Record<string, string>>({});
-  const widgets = order || prefData.preferences?.widget_order || prefData.preferences?.widgets || DEFAULT_WIDGETS;
+  const savedOrder = prefData.preferences?.widget_order || prefData.preferences?.widgets;
+  const widgets = (order || savedOrder || DEFAULT_WIDGETS).filter((id) => DEFAULT_WIDGETS.includes(id));
   const hidden = new Set(hiddenLocal || prefData.preferences?.widget_hidden || []);
   const forecasts = capacity.data?.forecasts || [];
   const banner = (brief.data?.banner || {}) as { detail_sk?: string; headline_sk?: string };
-  const visible = widgets.filter((id: string) => !hidden.has(id));
+  const visible = (widgets.length ? widgets : DEFAULT_WIDGETS).filter((id: string) => !hidden.has(id));
   const topIncident = incidents.data?.active_incidents?.[0];
+  const activeCount = workspaceData.active_incidents ?? incidents.data?.active_incidents?.length ?? 0;
 
   const save = useMutation({
     mutationFn: (payload: Record<string, unknown>) => request("/operations-workspace/preferences?environment=default", payload),
@@ -87,31 +88,19 @@ export function Dashboard() {
   };
 
   const body = useMemo(() => ({
-    health: (
-      <>
-        <h2>{t("health")}</h2>
-        <p>{t("missingTelemetry")}</p>
-        <p className="crit status">{banner.detail_sk || "Agent reachable; infrastructure unhealthy."}</p>
-      </>
-    ),
-    incidents: (
-      <>
-        <h2>{t("incidentCenter")}</h2>
-        <p>{t("activeIncidents")}: {String(workspaceData.active_incidents ?? incidents.data?.active_incidents?.length ?? t("unknown"))}</p>
-        <p>{workspaceData.highest_priority?.title || topIncident?.title || "WANLatencyHigh"}</p>
-      </>
-    ),
-    alerts: <><h2>{t("notifications")}</h2><p className="crit">{topIncident?.title || "WANLatencyHigh"} · Grafana firing</p></>,
-    recommendations: <><h2>{t("recommendations")}</h2><p>{workspaceData.highest_priority?.recommended_action || "diagnose"} · {workspaceData.highest_priority?.probable_cause || t("unknown")}</p></>,
+    recommendations: <><h2>{t("recommendations")}</h2><p>{workspaceData.highest_priority?.recommended_action || t("unknown")} · {workspaceData.highest_priority?.probable_cause || t("unknown")}</p></>,
     recoveries: <><h2>{t("recoveries")}</h2><p className="muted">{t("empty")}</p></>,
-    wan: <><h2>{t("wanHealth")}</h2><p>starlink</p></>,
-    storage: <><h2>{t("capacity")}</h2>{forecasts.map((row) => <p key={row.title}>{row.title} · {t("freshness")} {row.freshness || "unknown"}</p>)}</>,
+    wan: <><h2>{t("wanHealth")}</h2><p>{t("wanUnknown")}</p></>,
+    storage: <><h2>{t("capacity")}</h2>{forecasts.map((row) => <p key={row.title}>{row.title} · {t("freshness")} {row.freshness || t("unknown")}</p>)}</>,
     integrations: <><h2>{t("integrations")}</h2><p className="muted">{t("unknown")}</p></>,
     jira: <><h2>{t("jira")}</h2><p className="muted">{t("unknown")}</p></>,
     problems: <><h2>{t("problems")}</h2><p className="muted">{t("empty")}</p></>,
-    cache: <><h2>{t("cache")}</h2><p className="muted">TTL fallback · event invalidation primary</p></>,
-    summary: <><h2>{t("workspace")}</h2><p>{t("productionGo")}</p></>,
-  }), [banner.detail_sk, forecasts, incidents.data, t, topIncident?.title, workspaceData]);
+    cache: <><h2>{t("cache")}</h2><p className="muted">{t("cachePolicy")}</p></>,
+    health: <><h2>{t("health")}</h2><p>{t("missingTelemetry")}</p></>,
+    incidents: <><h2>{t("incidentCenter")}</h2><p>{topIncident?.title || t("unknown")}</p></>,
+    alerts: <><h2>{t("notifications")}</h2><p className="crit">{topIncident?.title || t("unknown")}</p></>,
+    summary: <><h2>{t("workspace")}</h2><p className="muted">{t("productionLocked")}</p></>,
+  }), [forecasts, t, topIncident?.title, workspaceData.highest_priority]);
 
   if (brief.isLoading || capacity.isLoading) {
     return <div aria-busy="true"><div className="skeleton" /><div className="skeleton" /></div>;
@@ -128,29 +117,30 @@ export function Dashboard() {
         <div className="toolbar">
           <label className="field">{t("preset")}
             <select aria-label={t("preset")} defaultValue="advanced" onChange={(event) => persist(PRESETS[event.target.value] || DEFAULT_WIDGETS, [])}>
-              {Object.keys(PRESETS).map((name) => <option key={name} value={name}>{name}</option>)}
+              {Object.keys(PRESETS).map((name) => <option key={name} value={name}>{t(`preset.${name}`)}</option>)}
             </select>
           </label>
           <button className="btn" type="button" onClick={() => persist(DEFAULT_WIDGETS, [])}>{t("resetLayout")}</button>
         </div>
       </header>
-      <div className="hero">
-        <article className="card">
+      <div className="status-strip">
+        <article className="card status-card">
           <p className="muted">{t("health")}</p>
           <h2 className="crit">{t("unhealthy")}</h2>
           <p>{t("missingTelemetry")}</p>
+          <p className="crit status">{t("agentReachable")}</p>
         </article>
-        <article className="card">
+        <article className="card status-card">
           <p className="muted">{t("incidentCenter")}</p>
-          <h2>{topIncident?.title || "WANLatencyHigh"}</h2>
-          <p>{topIncident?.site || "Bernolákovo"} · {topIncident?.severity || "critical"}</p>
+          <h2>{topIncident?.title || t("unknown")}</h2>
+          <p>{topIncident?.site || t("unknown")} · {topIncident?.severity || t("unknown")}</p>
+          <p>{t("activeIncidents")}: {String(activeCount)}</p>
         </article>
-      </div>
-      <div className="kpis">
-        <div className="kpi"><strong className="crit">{t("unhealthy")}</strong><span className="muted">{t("health")}</span></div>
-        <div className="kpi"><strong>{String(workspaceData.active_incidents ?? incidents.data?.active_incidents?.length ?? 1)}</strong><span className="muted">{t("activeIncidents")}</span></div>
-        <div className="kpi"><strong>QNAP volume growth</strong><span className="muted">{t("capacity")}</span></div>
-        <div className="kpi"><strong>{t("productionGo")}</strong><span className="muted">NO-GO</span></div>
+        <article className="card status-card">
+          <p className="muted">{t("capacity")}</p>
+          <h2>{forecasts[0]?.title || t("unknown")}</h2>
+          <p>{t("freshness")} {forecasts[0]?.freshness === "fresh" ? t("fresh") : (forecasts[0]?.freshness || t("unknown"))}</p>
+        </article>
       </div>
       <div className="widget-grid">
         {visible.map((id: string) => (

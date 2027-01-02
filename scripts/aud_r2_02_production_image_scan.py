@@ -58,7 +58,15 @@ def _trivy_bin() -> str:
 
 
 def _run(argv: list[str], *, timeout: int = 1200) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(argv, check=True, text=True, capture_output=True, timeout=timeout)
+    try:
+        return subprocess.run(argv, check=True, text=True, capture_output=True, timeout=timeout)
+    except subprocess.CalledProcessError as exc:
+        # capture_output hid docker/trivy stderr from CI logs. Re-emit, then fail closed.
+        if exc.stdout:
+            sys.stderr.write(exc.stdout if exc.stdout.endswith("\n") else exc.stdout + "\n")
+        if exc.stderr:
+            sys.stderr.write(exc.stderr if exc.stderr.endswith("\n") else exc.stderr + "\n")
+        raise
 
 
 def _managed_dockerfile() -> str:

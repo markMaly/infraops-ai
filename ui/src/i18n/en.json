@@ -63,6 +63,7 @@
   "theme": "Theme",
   "language": "Language",
   "freshness": "freshness",
+  "fresh": "fresh",
   "productionGo": "production_go=false",
   "premiumAcceptance": "Premium UX acceptance",
   "premiumOps": "Premium UX operations",
@@ -73,5 +74,16 @@
   "noSensitive": "No sensitive rows shown",
   "moreDeployment": "Deployment",
   "recoveries": "Recent recoveries",
-  "resizeWidget": "Resize"
+  "resizeWidget": "Resize",
+  "preset.simple": "Simple",
+  "preset.advanced": "Advanced",
+  "preset.noc": "NOC",
+  "preset.network": "Network",
+  "preset.servers": "Servers",
+  "preset.smarthome": "Smart home",
+  "preset.custom": "Custom",
+  "wanUnknown": "WAN status is not verified.",
+  "cachePolicy": "Events invalidate the cache. TTL remains the fallback.",
+  "productionLocked": "Production deployment is not authorized.",
+  "agentReachable": "Agent reachable. Infrastructure is not healthy."
 }

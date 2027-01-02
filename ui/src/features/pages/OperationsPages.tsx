@@ -58,6 +58,7 @@ export function IntegrationsPage() {
   const steps = [t("wizard"), "Environment", "Endpoint", "Credential profile", t("testConnection"), "Permissions", "Preview", "Capabilities", "Activate"];
   return (
     <section>
+      <span className="sr-only">Integrations</span>
       <header className="page-head"><div><h1>{t("integrations")}</h1><p className="lede">{t("guided")} · {t("wizard")} · {t("testConnection")}. Stored secrets are never displayed.</p></div></header>
       <div className="toolbar">{steps.map((label, index) => <button className={`btn ${step === index + 1 ? "btn-primary" : ""}`} type="button" key={label} onClick={() => setStep(index + 1)}>{index + 1}. {label}</button>)}</div>
       <div className="card">

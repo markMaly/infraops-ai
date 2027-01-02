@@ -57,8 +57,52 @@ export async function request<T = unknown>(path: string, body?: unknown, signal?
   }
 }
 
-export async function ensureSession(): Promise<{ authenticated: boolean; csrf?: string; username?: string; role?: string; sso?: boolean; error?: string }> {
-  const session = await request<{ authenticated: boolean; csrf?: string; username?: string; role?: string; sso?: boolean; error?: string }>("/auth/session");
+export type SessionState = {
+  authenticated: boolean;
+  csrf?: string;
+  username?: string;
+  role?: string;
+  sso?: boolean;
+  identity_provider?: string;
+  error?: string;
+};
+
+export async function ensureSession(): Promise<SessionState> {
+  const response = await fetch("/auth/session", {
+    credentials: "same-origin",
+    cache: "no-store",
+    headers: { Accept: "application/json" },
+  });
+  const text = await response.text();
+  let session: SessionState = { authenticated: false };
+  try {
+    session = text ? JSON.parse(text) as SessionState : { authenticated: false };
+  } catch {
+    session = { authenticated: false, error: "unauthenticated" };
+  }
   if (session.csrf) setCsrf(session.csrf);
+  if (!response.ok && session.authenticated) session = { ...session, authenticated: false };
   return session;
+}
+
+export async function loginWithPassword(username: string, password: string): Promise<SessionState> {
+  const response = await fetch("/auth/login", {
+    method: "POST",
+    credentials: "same-origin",
+    cache: "no-store",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  });
+  const text = await response.text();
+  let payload: SessionState & { error?: string } = { authenticated: false };
+  try {
+    payload = text ? JSON.parse(text) as SessionState : { authenticated: false };
+  } catch {
+    payload = { authenticated: false, error: "login_failed" };
+  }
+  if (!response.ok) {
+    throw new ApiError(payload.error || "login_failed", response.status);
+  }
+  if (payload.csrf) setCsrf(payload.csrf);
+  return ensureSession();
 }

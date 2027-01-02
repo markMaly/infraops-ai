@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tan
 import { MantineProvider } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 import "@mantine/core/styles.css";
-import { ensureSession, request } from "../api/client";
+import { ensureSession, loginWithPassword, request, type SessionState } from "../api/client";
 import { DEVICE_CATALOG } from "../features/infrastructure/deviceCatalog";
 import { Dashboard } from "../features/dashboard/Dashboard";
 import { InfrastructurePage, JarvisPage, SettingsPage } from "../features/pages/LegacyPages";
@@ -110,7 +110,7 @@ function PremiumUxPage() {
 
 function PremiumUxOpsPage() {
   const data = useQuery({ queryKey: ["premiumuxops"], queryFn: () => request<Record<string, unknown>>("/api/premium-ux/operations") });
-  if (data.error) {
+  if (!data.isSuccess) {
     return (
       <section>
         <h1>Premium UX operations</h1>
@@ -188,7 +188,10 @@ function PageView({ page }: { page: Page }) {
 function Shell() {
   const { t, i18n } = useTranslation();
   const [page, go] = useHashPage();
-  const [session, setSession] = useState<{ authenticated?: boolean; sso?: boolean; error?: string; username?: string } | null>(null);
+  const [session, setSession] = useState<SessionState | null>(null);
+  const [loginUser, setLoginUser] = useState("admin");
+  const [loginPass, setLoginPass] = useState("");
+  const [loginError, setLoginError] = useState("");
   const [search, setSearch] = useState("");
   const [palette, setPalette] = useState(false);
   const [command, setCommand] = useState("");
@@ -198,9 +201,15 @@ function Shell() {
   useEffect(() => {
     document.documentElement.dataset.theme = document.documentElement.dataset.theme || "dark";
     setLanguage("sk");
-    ensureSession()
-      .then(setSession)
-      .catch((err: { status?: number }) => setSession({ authenticated: false, sso: true, error: err.status === 401 ? "cloudflare_access_required" : "unauthenticated" }));
+    const refreshSession = () => ensureSession().then((next) => {
+      setSession(next);
+      return Boolean(next.authenticated);
+    }).catch(() => {
+      setSession({ authenticated: false, error: "unauthenticated" });
+      return false;
+    });
+    (window as unknown as { ensureSession?: () => Promise<boolean> }).ensureSession = refreshSession;
+    refreshSession();
     const onOff = () => setOffline(!navigator.onLine);
     window.addEventListener("online", onOff);
     window.addEventListener("offline", onOff);
@@ -227,14 +236,31 @@ function Shell() {
 
   if (!session) return <div className="skeleton" />;
   if (!session.authenticated) {
+    const ssoRequired = Boolean(session.sso)
+      || session.identity_provider === "cloudflare_access"
+      || session.error === "cloudflare_access_required"
+      || session.error === "sso_required"
+      || session.error === "access_identity_not_enrolled";
     return (
-      <div id="login-gate" className="login-gate card">
+      <form
+        id="login-gate"
+        className="login-gate card"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (ssoRequired) return;
+          setLoginError("");
+          loginWithPassword(loginUser.trim(), loginPass)
+            .then((next) => setSession(next))
+            .catch((err: { message?: string }) => setLoginError(err.message || "login_failed"));
+        }}
+      >
         <h1>Infrastructure Management</h1>
-        <p id="login-sso-note">Cloudflare Access is the primary sign-in. Password fields stay disabled while SSO is required.</p>
-        <input id="login-user" disabled />
-        <input id="login-pass" type="password" disabled />
-        <button id="login-submit" className="btn" type="button" disabled>Prihlásiť sa</button>
-      </div>
+        {ssoRequired ? <p id="login-sso-note">Cloudflare Access is the primary sign-in. Password fields stay disabled while SSO is required.</p> : <p id="login-sso-note" hidden>Cloudflare Access is the primary sign-in. Password fields stay disabled while SSO is required.</p>}
+        <input id="login-user" name="username" autoComplete="username" value={loginUser} disabled={ssoRequired} onChange={(event) => setLoginUser(event.target.value)} />
+        <input id="login-pass" name="password" type="password" autoComplete="current-password" value={loginPass} disabled={ssoRequired} onChange={(event) => setLoginPass(event.target.value)} />
+        <button id="login-submit" className="btn" type="submit" disabled={ssoRequired}>Prihlásiť sa</button>
+        {loginError ? <p id="login-error" className="error">{loginError}</p> : null}
+      </form>
     );
   }
 
@@ -281,7 +307,7 @@ function Shell() {
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <MantineProvider defaultColorScheme="dark" withCssVariables={false}>
+      <MantineProvider defaultColorScheme="dark" withCssVariables={false} withGlobalClasses={false}>
         <Shell />
       </MantineProvider>
     </QueryClientProvider>
