@@ -36,13 +36,37 @@ def resolution_rank_candidates(candidates, *, current_evidence=None, policy=None
                 classification = "UNKNOWN"
             else:
                 classification = "LIMITED" if failures else "SUPPORTED"
+        if classification == "SUPPORTED" and comparable < 3:
+            classification = "LIMITED"
         score = 0
         score += 20 if raw.get("current_evidence") else 0
-        score += min(15, successes * 3)
+        score += min(10, comparable)
+        score += min(12, successes * 2) if comparable >= min_samples else min(4, successes)
         score -= min(20, failures * 5)
         score -= 25 if blocked else 0
         score += 10 if raw.get("diagnoses_root_cause") else 0
         score -= 15 if raw.get("downstream_restart") and evidence.get("shared_upstream") else 0
+        similarity = raw.get("context_similarity")
+        if type(similarity) in (int, float):
+            score += int(max(0, min(10, float(similarity) * 10)))
+        recency_days = raw.get("recency_days")
+        if type(recency_days) in (int, float):
+            score += 8 if recency_days <= 14 else 0
+            score -= 8 if recency_days > 90 else 0
+        duration = raw.get("estimated_duration_seconds")
+        if type(duration) in (int, float) and duration > 0:
+            score -= min(10, int(duration) // 60)
+        if raw.get("recurrence") is True:
+            score -= 10
+        risk = str(raw.get("risk") or "unknown")
+        if risk == "high":
+            score -= 12
+        elif risk == "medium":
+            score -= 4
+        rollback = str(raw.get("rollback") or "unknown")
+        if rollback not in ("unknown", "unavailable", "none", ""):
+            score += 6
+        success_rate = (successes / comparable) if comparable else None
         ranked.append({
             "action": raw.get("action"),
             "reasoning": raw.get("reasoning") or "Ranked from current evidence and recovery memory.",
@@ -52,16 +76,23 @@ def resolution_rank_candidates(candidates, *, current_evidence=None, policy=None
             "historical_successes": successes,
             "historical_failures": failures,
             "comparable_incidents": comparable,
+            "verified_success_rate": success_rate,
+            "sample_size": comparable,
+            "context_similarity": similarity,
+            "recency_days": recency_days,
             "expected_impact": raw.get("expected_impact") or "unknown",
             "estimated_duration_seconds": raw.get("estimated_duration_seconds"),
-            "risk": raw.get("risk") or "unknown",
+            "recurrence": bool(raw.get("recurrence")),
+            "risk": risk,
             "preconditions": list(raw.get("preconditions") or []),
-            "rollback": raw.get("rollback") or "unknown",
+            "rollback": rollback,
+            "rollback_available": rollback not in ("unknown", "unavailable", "none", ""),
             "verification_plan": raw.get("verification_plan") or "independent_health_and_stability_checkpoints",
             "rejection_reasons": blocked,
             "blocked": bool(blocked),
             "execution_authorized": False,
             "historical_success_authorizes_execution": False,
+            "small_sample": comparable < 3,
             "score": score,
         })
     ranked.sort(key=lambda row: (row["blocked"], -row["score"], str(row.get("action") or "")))

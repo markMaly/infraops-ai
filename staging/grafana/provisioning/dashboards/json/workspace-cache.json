@@ -1,0 +1,55 @@
+{
+  "uid": "workspace-cache",
+  "title": "JARVIS workspace cache and Event Bus",
+  "schemaVersion": 39,
+  "timezone": "browser",
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Cache hit ratio",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"refId": "A", "expr": "infraops_cache_hits_total / clamp_min(infraops_cache_hits_total + infraops_cache_misses_total, 1)"}],
+      "gridPos": {"x": 0, "y": 0, "w": 6, "h": 6}
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Cache hits and misses",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "rate(infraops_cache_hits_total[5m])", "legendFormat": "hits"},
+        {"refId": "B", "expr": "rate(infraops_cache_misses_total[5m])", "legendFormat": "misses"}
+      ],
+      "gridPos": {"x": 6, "y": 0, "w": 18, "h": 6}
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Invalidation and stale-write rejection",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "rate(infraops_cache_invalidations_total[5m])", "legendFormat": "invalidations"},
+        {"refId": "B", "expr": "rate(infraops_cache_stale_write_rejections_total[5m])", "legendFormat": "stale writes"}
+      ],
+      "gridPos": {"x": 0, "y": 6, "w": 12, "h": 7}
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "SSE clients",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"refId": "A", "expr": "infraops_sse_connected_clients"}],
+      "gridPos": {"x": 12, "y": 6, "w": 6, "h": 7}
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Redis available",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"refId": "A", "expr": "infraops_redis_available"}],
+      "gridPos": {"x": 18, "y": 6, "w": 6, "h": 7}
+    }
+  ]
+}

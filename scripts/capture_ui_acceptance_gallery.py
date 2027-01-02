@@ -730,9 +730,19 @@ def capture(base: str, out_root: Path, label: str) -> dict:
 
             # Loading / skeleton
             page.evaluate(
-                "() => { const m=document.getElementById('main'); if(m){ m.replaceChildren(); "
-                "m.innerHTML='<div class=skeleton-page><div class=skeleton-card></div></div>'; } }"
+                """() => {
+                  if (typeof window.__jarvisGallerySkeleton === 'function') {
+                    window.__jarvisGallerySkeleton();
+                    return;
+                  }
+                  const m = document.getElementById('main');
+                  if (m) {
+                    m.replaceChildren();
+                    m.innerHTML = '<div class=skeleton-page><div class=skeleton-card></div></div>';
+                  }
+                }"""
             )
+            page.wait_for_selector("#main .skeleton-page", state="attached", timeout=5000)
             page.wait_for_timeout(200)
             _assert_no_login_gate(page, f"{label}/{vp_name}/loading-skeleton")
             try:

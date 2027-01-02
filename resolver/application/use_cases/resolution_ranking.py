@@ -88,6 +88,20 @@ def resolution_ranking_for_incident(database, incident, *, graph=None, health=No
             "risk": "low",
             "expected_impact": "observe",
         })
+    latest = (memory.get("experience") or [{}])[0] if memory.get("experience") else {}
+    recency_days = None
+    if latest.get("aged") is True:
+        recency_days = 91
+    elif latest:
+        recency_days = 1
+    for candidate in candidates:
+        candidate.setdefault("historical_successes", memory["historical_successes"])
+        candidate.setdefault("historical_failures", memory["historical_failures"])
+        candidate.setdefault("comparable_incidents", memory["comparable_incidents"])
+        candidate.setdefault("estimated_duration_seconds", latest.get("recovery_seconds"))
+        candidate.setdefault("recurrence", latest.get("recurrence"))
+        candidate.setdefault("recency_days", recency_days)
+        candidate.setdefault("context_similarity", 1.0 if candidate.get("current_evidence") else 0.4)
     ranked = resolution_rank_candidates(candidates, current_evidence=evidence)
     workspace_publish_event(
         database,

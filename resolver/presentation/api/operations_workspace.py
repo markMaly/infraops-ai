@@ -37,6 +37,10 @@ WORKSPACE_GET_PATHS = frozenset({
     "/operations-workspace/actions",
     "/operations-workspace/diagnose",
     "/operations-workspace/snapshot",
+    "/operations-workspace/cache",
+    "/operations-workspace/cache/metrics",
+    "/operations-workspace/intelligence",
+    "/operations-workspace/intelligence/metrics",
 })
 WORKSPACE_POST_PATHS = frozenset({
     "/operations-workspace/preferences",
@@ -46,9 +50,20 @@ WORKSPACE_POST_PATHS = frozenset({
     "/operations-workspace/jira/preview",
     "/operations-workspace/chat",
     "/operations-workspace/simulate",
+    "/operations-workspace/intelligence/investigate",
+    "/operations-workspace/intelligence/feedback",
+    "/operations-workspace/intelligence/postmortem",
+    "/operations-workspace/intelligence/lock",
+    "/operations-workspace/intelligence/merge",
+    "/operations-workspace/intelligence/split",
+    "/operations-workspace/intelligence/reopen",
+    "/operations-workspace/intelligence/runbook/propose",
+    "/operations-workspace/intelligence/runbook/approve",
+    "/operations-workspace/intelligence/postmortem/publish",
     "/operations-workspace/resolve",
     "/operations-workspace/learning/reset",
     "/operations-workspace/problems/bind",
+    "/operations-workspace/cache",
 })
 
 
@@ -128,7 +143,17 @@ def operations_workspace_http_dispatch(handler, database, body=None):
         if handler.command == "GET" and path == "/operations-workspace/events":
             return _sse(handler, database, query, user_id=user_id, environment=env)
         if handler.command == "GET" and path in ("/operations-workspace", "/operations-workspace/snapshot"):
-            payload = operations_workspace_summary(database, user_id=user_id, environment=env, role=role)
+            from resolver.application.use_cases.cache_runtime import cache_aside_get
+            cached = cache_aside_get(
+                "dashboard",
+                lambda: operations_workspace_summary(database, user_id=user_id, environment=env, role=role),
+                environment=env,
+                user_id=user_id,
+                tags=("dashboard", "dashboard:" + str(env), "incidents"),
+            )
+            payload = cached.get("value") if isinstance(cached, dict) else None
+            if not isinstance(payload, dict):
+                payload = operations_workspace_summary(database, user_id=user_id, environment=env, role=role)
             handler.respond(200, json.dumps(payload, default=str))
             return True
         if handler.command == "GET" and path == "/operations-workspace/preferences":
@@ -174,6 +199,24 @@ def operations_workspace_http_dispatch(handler, database, body=None):
                 "frontend_authorization_trusted": False,
             }, default=str))
             return True
+        if handler.command == "GET" and path == "/operations-workspace/intelligence":
+            from resolver.application.use_cases.incident_investigation import incident_investigation_run
+            handler.respond(200, json.dumps(incident_investigation_run(
+                database, user_id=user_id, environment=env, incident_id=query.get("incident"),
+            ), default=str))
+            return True
+        if handler.command == "GET" and path == "/operations-workspace/intelligence/metrics":
+            from resolver.application.use_cases.incident_investigation import incident_intelligence_metrics
+            handler.respond(200, json.dumps(incident_intelligence_metrics(database, user_id=user_id, environment=env), default=str))
+            return True
+        if handler.command == "GET" and path == "/operations-workspace/cache":
+            from resolver.application.use_cases.cache_invalidation import cache_admin_status
+            handler.respond(200, json.dumps(cache_admin_status(), default=str))
+            return True
+        if handler.command == "GET" and path == "/operations-workspace/cache/metrics":
+            from resolver.application.ports.cache import cache_port_metrics_text
+            handler.respond(200, cache_port_metrics_text())
+            return True
         if handler.command == "GET" and path == "/operations-workspace/actions":
             handler.respond(200, json.dumps(action_catalog_build(
                 [{"id": query.get("target") or "dns", "kind": query.get("kind") or "technitium", "enrolled": True}],
@@ -215,6 +258,75 @@ def operations_workspace_http_dispatch(handler, database, body=None):
                 context=ctx, database=database, user_id=user_id, environment=env,
             ), default=str))
             return True
+        if path == "/operations-workspace/intelligence/investigate":
+            from resolver.application.use_cases.incident_investigation import incident_investigation_run
+            handler.respond(200, json.dumps(incident_investigation_run(
+                database, user_id=user_id, environment=env, incident_id=body.get("incident"),
+                logs=body.get("logs"), changes=body.get("changes"), ai_requested=body.get("ai") is True,
+            ), default=str))
+            return True
+        if path == "/operations-workspace/intelligence/feedback":
+            from resolver.application.use_cases.incident_investigation import incident_investigation_feedback
+            handler.respond(200, json.dumps(incident_investigation_feedback(
+                database, user_id=user_id, environment=env, investigation_id=body.get("investigation_id"),
+                verdict=body.get("verdict"), note=body.get("note") or "",
+            ), default=str))
+            return True
+        if path == "/operations-workspace/intelligence/postmortem":
+            from resolver.application.use_cases.incident_investigation import incident_investigation_postmortem
+            handler.respond(200, json.dumps(incident_investigation_postmortem(
+                database, user_id=user_id, environment=env, investigation_id=body.get("investigation_id"),
+            ), default=str))
+            return True
+        if path == "/operations-workspace/intelligence/lock":
+            from resolver.application.use_cases.incident_investigation import incident_recovery_lock
+            handler.respond(200, json.dumps(incident_recovery_lock(
+                database, body.get("incident"), body.get("action"), owner=user_id,
+            ), default=str))
+            return True
+        if path == "/operations-workspace/intelligence/merge":
+            from resolver.application.use_cases.incident_cluster_lifecycle import incident_cluster_merge
+            handler.respond(200, json.dumps(incident_cluster_merge(
+                database, user_id=user_id, environment=env, member_ids=body.get("member_ids"),
+            ), default=str))
+            return True
+        if path == "/operations-workspace/intelligence/split":
+            from resolver.application.use_cases.incident_cluster_lifecycle import incident_cluster_split
+            handler.respond(200, json.dumps(incident_cluster_split(
+                database, user_id=user_id, environment=env, member_ids=body.get("member_ids"),
+                cluster_id=body.get("cluster_id"),
+            ), default=str))
+            return True
+        if path == "/operations-workspace/intelligence/reopen":
+            from resolver.application.use_cases.incident_cluster_lifecycle import incident_cluster_reopen
+            handler.respond(200, json.dumps(incident_cluster_reopen(
+                database, user_id=user_id, environment=env, member_ids=body.get("member_ids"),
+                cluster_id=body.get("cluster_id"),
+            ), default=str))
+            return True
+        if path == "/operations-workspace/intelligence/runbook/propose":
+            from resolver.application.use_cases.incident_runbook_approval import incident_runbook_propose
+            handler.respond(200, json.dumps(incident_runbook_propose(
+                database, user_id=user_id, environment=env, fingerprint=body.get("fingerprint"),
+            ), default=str))
+            return True
+        if path == "/operations-workspace/intelligence/runbook/approve":
+            from resolver.application.use_cases.incident_runbook_approval import incident_runbook_approve
+            if role not in ("admin", "operator", "machine"):
+                handler.respond(403, json.dumps({"error": "unauthorized", "authority": "none"}))
+                return True
+            handler.respond(200, json.dumps(incident_runbook_approve(
+                database, user_id=user_id, environment=env, runbook_id=body.get("runbook_id"),
+                approved=body.get("approved") is True,
+            ), default=str))
+            return True
+        if path == "/operations-workspace/intelligence/postmortem/publish":
+            from resolver.application.use_cases.incident_postmortem_publication import incident_postmortem_publish
+            handler.respond(200, json.dumps(incident_postmortem_publish(
+                database, user_id=user_id, environment=env, investigation_id=body.get("investigation_id"),
+                issue_key=body.get("issue_key"), role=role,
+            ), default=str))
+            return True
         if path == "/operations-workspace/simulate":
             handler.respond(200, json.dumps(operations_workspace_simulate_restart(database, body.get("target"), body.get("action") or "restart"), default=str))
             return True
@@ -232,6 +344,13 @@ def operations_workspace_http_dispatch(handler, database, body=None):
             return True
         if path == "/operations-workspace/learning/reset":
             handler.respond(200, json.dumps(user_learning_reset(database, user_id, env), default=str))
+            return True
+        if path == "/operations-workspace/cache":
+            if role not in ("admin", "machine"):
+                handler.respond(403, json.dumps({"error": "unauthorized", "authority": "none"}))
+                return True
+            from resolver.application.use_cases.cache_runtime import cache_admin_action
+            handler.respond(200, json.dumps(cache_admin_action(body.get("action") or "status", body), default=str))
             return True
         if path == "/operations-workspace/problems/bind":
             if role not in ("admin", "operator", "machine"):
@@ -256,9 +375,17 @@ def _sse(handler, database, query, *, user_id, environment="default"):
         cursor = int(query.get("cursor") or handler.headers.get("Last-Event-ID") or 0)
     except (TypeError, ValueError):
         cursor = 0
-    workspace_consume_pending(database)
+    from resolver.application.use_cases.workspace_event_hub import (
+        workspace_event_hub_subscribe,
+        workspace_event_hub_unsubscribe,
+        workspace_event_hub_wait,
+    )
     snapshot = operations_workspace_summary(database, user_id=user_id, environment=environment)
     events = operations_workspace_events(database, cursor=cursor, user_id=user_id, environment=environment)
+    subscribed = workspace_event_hub_subscribe()
+    if not subscribed.get("accepted"):
+        handler.respond(503, json.dumps({"error": "sse_capacity", "authority": "none"}))
+        return True
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream")
     handler.send_header("Cache-Control", "no-store")
@@ -279,18 +406,26 @@ def _sse(handler, database, query, *, user_id, environment="default"):
     except (TypeError, ValueError):
         hold = 25
     deadline = time.time() + max(0, min(hold, 25))
-    while time.time() < deadline:
-        current = operations_workspace_identity_from_handler(handler)
-        if not current or current.get("user_id") != user_id:
-            emit("revoked", {"error": "permission_revoked", "authority": "none"}, event_id=last)
-            break
-        workspace_consume_pending(database)
-        nxt = operations_workspace_events(database, cursor=last, user_id=user_id, environment=environment)
-        for event in nxt.get("events") or []:
-            emit(event.get("type") or "message", event, event_id=event.get("sequence"))
-            last = event.get("sequence") or last
-        emit("heartbeat", {"ok": True, "cursor": last, "user_id": user_id}, event_id=last)
-        time.sleep(1)
-        if getattr(handler, "close_connection", False):
-            break
+    try:
+        while time.time() < deadline:
+            current = operations_workspace_identity_from_handler(handler)
+            if not current or current.get("user_id") != user_id:
+                emit("revoked", {"error": "permission_revoked", "authority": "none"}, event_id=last)
+                break
+            waited = workspace_event_hub_wait(last, timeout=1.0)
+            if waited.get("changed"):
+                nxt = operations_workspace_events(database, cursor=last, user_id=user_id, environment=environment)
+                emitted = 0
+                for event in nxt.get("events") or []:
+                    emit(event.get("type") or "message", event, event_id=event.get("sequence"))
+                    last = event.get("sequence") or last
+                    emitted += 1
+                    if emitted >= 64:
+                        break
+            else:
+                emit("heartbeat", {"ok": True, "cursor": last, "user_id": user_id}, event_id=last)
+            if getattr(handler, "close_connection", False):
+                break
+    finally:
+        workspace_event_hub_unsubscribe()
     return True

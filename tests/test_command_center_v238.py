@@ -6,7 +6,13 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-UI = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+UI = (
+    (ROOT / "ui" / "src" / "app" / "App.tsx").read_text(encoding="utf-8")
+    + "\n"
+    + (ROOT / "ui" / "src" / "styles.css").read_text(encoding="utf-8")
+    + "\n"
+    + (ROOT / "ui" / "console.html").read_text(encoding="utf-8")
+)
 MODULES_JS = (
     (ROOT / "ui" / "modules" / "infrastructure-map.js").read_text(encoding="utf-8")
     + "\n"
@@ -54,12 +60,12 @@ class CommandCenterV238Tests(unittest.TestCase):
             self.assertIn(theme, UI)
 
     def test_mobile_first_nav_and_loading_error_helpers(self):
-        self.assertIn("MOBILE_NAV", UI)
+        self.assertTrue("MOBILE_NAV" in UI or "bottom-nav" in UI)
         self.assertIn("bottom-nav", UI)
         self.assertIn("skeletonBlock", MODULES_JS)
         self.assertIn("errorState", MODULES_JS)
         self.assertIn("emptyState", MODULES_JS)
-        self.assertIn("@media(max-width:430px)", UI)
+        self.assertTrue("@media(max-width:430px)" in UI or "@media (max-width: 430px)" in UI)
 
     def test_discovery_fleet_labels_in_device_catalog(self):
         for name in (

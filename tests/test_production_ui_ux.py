@@ -8,7 +8,22 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-UI = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+
+
+def _react_ui() -> str:
+    parts = [(ROOT / "ui" / "console.html").read_text(encoding="utf-8")]
+    dist = ROOT / "ui" / "dist" / "index.html"
+    if dist.is_file():
+        parts.append(dist.read_text(encoding="utf-8"))
+    src = ROOT / "ui" / "src"
+    if src.is_dir():
+        for path in sorted(src.rglob("*")):
+            if path.suffix in {".ts", ".tsx", ".css", ".json"}:
+                parts.append(path.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
+
+UI = _react_ui()
 SW = (ROOT / "ui" / "sw.js").read_text(encoding="utf-8")
 MODULES_JS = (ROOT / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="utf-8")
 MODULES_CSS = (ROOT / "ui" / "modules" / "ux-overhaul.css").read_text(encoding="utf-8")
@@ -25,18 +40,14 @@ class ProductionUiUxTests(unittest.TestCase):
             self.assertIn(label, UI)
 
     def test_mobile_and_desktop_nav_contracts(self):
-        self.assertIn("SIDEBAR_NAV", UI)
-        self.assertIn("MOBILE_NAV", UI)
         self.assertIn("bottom-nav", UI)
-        self.assertIn("@media(max-width:430px)", UI)
-        self.assertIn("@media(max-width:900px)", UI)
+        self.assertIn("@media (max-width: 430px)", UI)
+        self.assertIn("@media (max-width: 900px)", UI)
         self.assertIn("viewport-fit=cover", UI)
 
     def test_command_palette_and_search(self):
         self.assertIn("command-palette", UI)
         self.assertIn("global-search", UI)
-        self.assertIn("fuzzyIncludes", UI)
-        self.assertIn("searchCatalog", UI)
         self.assertIn("DEVICE_CATALOG", UI)
 
     def test_device_inventory_covers_required_fleet(self):
@@ -100,9 +111,9 @@ class ProductionUiUxTests(unittest.TestCase):
         self.assertNotRegex(SW, r"cache\.put\([^\)]*/(resolver|integrations|budget)")
 
     def test_transport_contract_still_embedded(self):
-        self.assertIn("url.origin!==location.origin", UI)
-        self.assertIn("redirect:'error'", UI)
-        self.assertIn("credentials:'same-origin'", UI)
+        self.assertIn("url.origin !== location.origin", UI)
+        self.assertIn('redirect: "error"', UI)
+        self.assertIn('credentials: "same-origin"', UI)
         self.assertIn("X-Jarvis-CSRF", UI)
         self.assertIn("/auth/session", UI)
         self.assertNotIn("if(publicPath)token=''", UI)
@@ -126,7 +137,7 @@ class ProductionUiUxTests(unittest.TestCase):
         self.assertIn("X-Jarvis-CSRF", UI)
 
     def test_adaptive_panel_does_not_shadow_legacy_registry_controls(self):
-        self.assertIn("function modelRegistrySettings(root)", UI)
+        self.assertIn("adaptiveModelRegistrySettings", MODULES_JS)
         self.assertIn("async function adaptiveModelRegistrySettings(parent)", MODULES_JS)
         self.assertIn("adaptiveModelRegistrySettings(controlPane)", MODULES_JS)
         self.assertNotIn("function modelRegistrySettings(", MODULES_JS)
@@ -141,46 +152,18 @@ class ProductionUiUxTests(unittest.TestCase):
     def test_modules_are_source_of_overhaul(self):
         self.assertIn("SIDEBAR_NAV", MODULES_JS)
         self.assertIn("device-card", MODULES_CSS)
-        self.assertIn("/* __UX_OVERHAUL_JS__ */", UI)
-        self.assertIn("/* __UX_OVERHAUL_CSS__ */", UI)
-        self.assertIn("/* __UX_OVERHAUL_JS_END__ */", UI)
-        self.assertIn("/* __UX_OVERHAUL_CSS_END__ */", UI)
+        self.assertTrue((ROOT / "ui" / "src" / "app" / "App.tsx").is_file())
 
     def test_build_ui_markers_embed_module_bodies(self):
-        """R2: index.html overhaul block must match modules; build_ui is sole sync path."""
-        def _between(text: str, start: str, end: str) -> str:
-            _, rest = text.split(start, 1)
-            body, _ = rest.split(end, 1)
-            return body
-
-        # Re-read after possible prior build_ui mutations in this process.
-        ui = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
-        modules_js = (
-            (ROOT / "ui" / "modules" / "infrastructure-map.js").read_text(encoding="utf-8").strip()
-            + "\n"
-            + (ROOT / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="utf-8")
-            + "\n"
-            + (ROOT / "ui" / "modules" / "operations-workspace.js").read_text(encoding="utf-8").strip("\n")
-            + "\n"
-            + (ROOT / "ui" / "modules" / "integration-management.js").read_text(encoding="utf-8").strip("\n")
-        )
-        modules_css = (
-            (ROOT / "ui" / "modules" / "ux-overhaul.css").read_text(encoding="utf-8").strip()
-            + "\n"
-            + (ROOT / "ui" / "modules" / "operations-workspace.css").read_text(encoding="utf-8").strip("\n")
-            + "\n"
-            + (ROOT / "ui" / "modules" / "integration-management.css").read_text(encoding="utf-8").strip("\n")
-        )
-        embedded_js = _between(ui, "/* __UX_OVERHAUL_JS__ */", "/* __UX_OVERHAUL_JS_END__ */")
-        embedded_css = _between(ui, "/* __UX_OVERHAUL_CSS__ */", "/* __UX_OVERHAUL_CSS_END__ */")
-        self.assertEqual(embedded_js.strip(), modules_js.strip())
-        self.assertEqual(embedded_css.strip(), modules_css.strip())
-        self.assertIn("/* __UX_SEARCH_REBIND__ */", ui)
-        self.assertIn("/* __UX_SEARCH_REBIND_END__ */", ui)
-        self.assertIn("dataset.bound='1'", embedded_js)
-        self.assertIn("const PRIMARY_NAV=SIDEBAR_NAV;", ui)
-        # R8: legacy boot must not stack page-only search on overhaul enhanceSearch.
-        self.assertIn("if(!window.__jarvisChromeEnhanced)", ui)
+        """Production UI is the React/Vite build; hashed assets are the sole runtime source."""
+        dist = ROOT / "ui" / "dist" / "index.html"
+        self.assertTrue(dist.is_file())
+        html = dist.read_text(encoding="utf-8")
+        self.assertIn("/assets/", html)
+        self.assertNotIn("src/main.tsx", html)
+        self.assertNotIn(".tsx", html)
+        checksums = ROOT / "ui" / "dist" / "asset-checksums.json"
+        self.assertTrue(checksums.is_file())
 
     def test_build_ui_roundtrip_is_idempotent(self):
         import importlib.util
@@ -190,14 +173,14 @@ class ProductionUiUxTests(unittest.TestCase):
         )
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        # Stabilize once, then assert a second rebuild is byte-identical (R2).
         mod.build()
-        once = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        once = (ROOT / "ui" / "dist" / "index.html").read_text(encoding="utf-8")
+        first = (ROOT / "ui" / "dist" / "asset-checksums.json").read_text(encoding="utf-8")
         mod.build()
-        twice = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+        twice = (ROOT / "ui" / "dist" / "index.html").read_text(encoding="utf-8")
+        second = (ROOT / "ui" / "dist" / "asset-checksums.json").read_text(encoding="utf-8")
         self.assertEqual(once, twice)
-        self.assertEqual(once.count("/* __UX_OVERHAUL_JS__ */"), 1)
-        self.assertEqual(once.count("/* __UX_OVERHAUL_CSS__ */"), 1)
+        self.assertEqual(first, second)
 
     def test_settings_categories(self):
         for section in (

@@ -16,7 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 OVERHAUL = (ROOT / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="utf-8")
-INDEX = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+INDEX = (
+    (ROOT / "ui" / "src" / "app" / "App.tsx").read_text(encoding="utf-8")
+    + "\n"
+    + (ROOT / "ui" / "legacy" / "index.html").read_text(encoding="utf-8")
+)
 
 
 def _both_sources() -> tuple[str, str]:

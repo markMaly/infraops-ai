@@ -115,8 +115,8 @@ FIXTURES = {
             }
         ],
     },
-    "/approvals": [],
-    "/knowledge": [],
+    "/approvals": [{"id": "appr-1", "summary": "Approve DNS TTL change", "state": "pending"}],
+    "/knowledge": [{"id": "kb-1", "title": "DNS recovery notes", "verified": True}],
     "/policy": {"chat_auto": False, "incident_auto": False},
     # Contract matches resolver.topology_graph: nodes are device-id strings, not site objects.
     # Site locality is NOT on /topology — UI must not invent sites from bare ids (UX-FIX-09).
@@ -599,7 +599,15 @@ class Handler(BaseHTTPRequestHandler):
         qs = parse_qs(parsed.query or "")
         scenario = self._scenario(qs)
         if path in ("/", "/index.html"):
-            return self._send(200, (UI / "index.html").read_bytes(), "text/html; charset=utf-8")
+            built = UI / "dist" / "index.html"
+            target = built if built.is_file() else (UI / "index.html")
+            return self._send(200, target.read_bytes(), "text/html; charset=utf-8")
+        if path.startswith("/assets/"):
+            asset = UI / "dist" / path.lstrip("/")
+            if asset.is_file() and UI / "dist" in asset.resolve().parents:
+                ctype = "application/javascript; charset=utf-8" if asset.suffix == ".js" else "text/css; charset=utf-8"
+                return self._send(200, asset.read_bytes(), ctype)
+            return self._send(404, b'{"error":"not_found"}', "application/json")
         if path == "/sw.js":
             return self._send(200, (UI / "sw.js").read_bytes(), "application/javascript; charset=utf-8")
         if path == "/manifest.webmanifest":
@@ -608,6 +616,40 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, (UI / "icon.svg").read_bytes(), "image/svg+xml")
         if path == "/offline.html":
             return self._send(200, (UI / "offline.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/operations-workspace/events":
+            body = b"event: snapshot\ndata: {\"cursor\":0}\n\nevent: heartbeat\ndata: {\"ok\":true,\"cursor\":0}\n\n"
+            return self._send(200, body, "text/event-stream")
+        if path.startswith("/operations-workspace"):
+            if path == "/operations-workspace" or path.startswith("/operations-workspace?"):
+                return self._send(200, json.dumps({"active_incidents": 1, "production_go": False, "health_statement": "degraded"}).encode(), "application/json")
+            if path.startswith("/operations-workspace/cache"):
+                return self._send(200, json.dumps({"cache": {"enabled": True, "hits": 0}, "production_go": False, "payloads_exposed": False}).encode(), "application/json")
+            if path.startswith("/operations-workspace/intelligence"):
+                return self._send(200, json.dumps({
+                    "what_happened": "Vysoká latencia WAN",
+                    "why": "UNKNOWN",
+                    "affected": ["wan"],
+                    "recommended_next_step": "collect_live_evidence",
+                    "safe_to_resolve": False,
+                    "lifecycle": "DIAGNOSED",
+                    "autonomy_mode": "DISABLED",
+                    "execution_authorized": False,
+                    "candidates": [{"root_cause": "UNKNOWN", "claim_kind": "unknown", "confidence": {"assessment": "UNKNOWN", "sample_size": 0}}],
+                    "evidence": [],
+                    "jira": [],
+                    "plan": {"actions": [], "restart_healthy_dependents": False},
+                    "correlation": {"clusters": []},
+                    "stability_windows_seconds": {"m5": 300, "m30": 1800},
+                    "production_go": False,
+                    "authority": "none",
+                }).encode(), "application/json")
+            if path.startswith("/operations-workspace/preferences"):
+                return self._send(200, json.dumps({"revision": 1, "preferences": {"widget_order": ["recommendations", "recoveries", "wan", "integrations", "jira", "problems", "cache"], "widget_hidden": [], "widgets": ["recommendations", "wan"]}}).encode(), "application/json")
+            if path.startswith("/operations-workspace/problems"):
+                return self._send(200, json.dumps({"problems": [{"id": "prob-dns", "service": "dns", "occurrences": 3, "recommendation": "Collect scoped recovery evidence."}], "authority": "none"}).encode(), "application/json")
+            if path.startswith("/operations-workspace/timeline"):
+                return self._send(200, json.dumps({"events": [{"id": "evt-1", "kind": "incident.opened", "summary": "WANLatencyHigh"}], "authority": "none"}).encode(), "application/json")
+            return self._send(200, json.dumps({"ok": True, "issues": [], "authority": "none"}).encode(), "application/json")
         if path == "/auth/session":
             # Issue a mock admin cookie so subsequent same-origin fetches are credentialed.
             # Missing cookie on later API reads still fail closed.

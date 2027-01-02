@@ -69,6 +69,7 @@ services:
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - ./prometheus/staging-agent.token:/etc/prometheus/staging-agent.token:ro
       - staging-prometheus:/prometheus
     tmpfs:
       - /tmp:size=16m,mode=1777

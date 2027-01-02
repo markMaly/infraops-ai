@@ -7,6 +7,7 @@ paths = [
   '''tests/.*''',
   '''docs/.*''',
   '''staging/secrets/grafana_admin_password\.txt''',
+  '''staging/prometheus/staging-agent\.token''',
   '''staging/wiremock/.*''',
   '''staging/wiremock-mikrotik/.*''',
   '''\.gitleaks\.toml''',

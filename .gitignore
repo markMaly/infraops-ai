@@ -22,3 +22,8 @@ security-evidence/
 docs/v2381/evidence/**
 !docs/v2381/evidence/README.md
 build/
+ui/node_modules/
+ui/dist/.vite/
+ui/storybook-static/
+artifacts/console-quality/
+

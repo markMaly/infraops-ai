@@ -50,6 +50,7 @@ _PUBLIC_PATHS = frozenset(
         "/manifest.webmanifest",
         "/sw.js",
         "/ui-icon.svg",
+        "/assets",
     }
 )
 # Phase 10 Premium UX honesty / acceptance — admin rate class; GO flip refused in handler.
@@ -115,6 +116,17 @@ def _bundled_csp_sources(tag: str) -> str:
     return " ".join(sorted(sources)) or "'none'"
 
 
+def _csp_src(tag: str) -> str:
+    bundled = _bundled_csp_sources(tag)
+    html = globals().get("HTML")
+    if isinstance(html, str) and "/assets/" in html:
+        # Hashed SPA assets are same-origin. 'none' must not sit beside 'self'.
+        if bundled == "'none'":
+            return "'self'"
+        return "'self' " + bundled
+    return bundled
+
+
 def security_response_headers(content_type: str | None = None) -> list[tuple[str, str]]:
     """Baseline ASVS response headers for all agent HTTP replies."""
     ctype = (content_type or "").lower()
@@ -133,8 +145,8 @@ def security_response_headers(content_type: str | None = None) -> list[tuple[str
             "base-uri 'none'; "
             "frame-ancestors 'none'; "
             "form-action 'self'; "
-            f"script-src {_bundled_csp_sources('script')}; "
-            f"style-src {_bundled_csp_sources('style')}; "
+            f"script-src {_csp_src('script')}; "
+            f"style-src {_csp_src('style')}; "
             "img-src 'self' data:; "
             "font-src 'self' data:; "
             "connect-src 'self'; "
@@ -172,7 +184,7 @@ def api_rate_bucket_for_path(path: str, method: str = "GET") -> str:
         return "ai"
     if path0 in _MODEL_MANAGEMENT_PATHS:
         return "admin"
-    if path0 in _PUBLIC_PATHS or path0 == "/":
+    if path0 in _PUBLIC_PATHS or path0 == "/" or path0.startswith("/assets/"):
         return "public"
     if any(path0 == p or path0.startswith(p + "/") for p in _ADMIN_PATH_PREFIXES):
         return "admin"

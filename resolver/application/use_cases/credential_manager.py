@@ -31,8 +31,14 @@ def credential_manager_list(database, *, actor, role):
     owner = None if role in ("admin", "machine") else actor
     rows = []
     integrations = store.list_integrations()
+    grouped = {}
+    for item in integrations:
+        profile_id = item.get("credential_profile")
+        if not profile_id:
+            continue
+        grouped.setdefault(profile_id, []).append(item["id"])
     for profile in store.list_profiles(owner):
-        refs = [item["id"] for item in integrations if item.get("credential_profile") == profile["id"]]
+        refs = grouped.get(profile["id"]) or []
         public = credential_profile_public(profile)
         public["usage_count"] = len(refs)
         public["referencing_services"] = refs

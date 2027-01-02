@@ -424,6 +424,27 @@ class OperationsWorkspaceTests(unittest.TestCase):
         empty = proactive_insights_collect(self.db, metrics={"dns_latency_ms": 250, "dns_samples": 1})
         self.assertFalse(any(i["kind"] == "dns_latency" for i in empty["insights"]))
 
+    def test_reused_incident_rows_keep_resolved_recurrence_and_hide_closed_from_dashboard(self):
+        now = time.time()
+        with closing(sqlite3.connect(self.db)) as db, db:
+            for i in range(3):
+                db.execute(
+                    "INSERT INTO incidents VALUES (?,?,?,?,?,?,?,?)",
+                    (f"dns-recur-{i}", json.dumps({"labels": {"service": "dns", "site": "lab", "environment": "lab"}}), "resolved" if i == 0 else "firing", now - 50, now, "s", None, None),
+                )
+        from resolver.application.use_cases.operations_workspace import _load_incidents
+        loaded = _load_incidents(self.db, include_closed=True)
+        sql_detected = recurring_problem_detect(self.db, now=now, service="dns", persist=False)
+        reused = recurring_problem_detect(self.db, now=now, service="dns", persist=False, incidents=loaded)
+        self.assertEqual(
+            sorted((item["service"], item["occurrences"]) for item in sql_detected["problems"]),
+            sorted((item["service"], item["occurrences"]) for item in reused["problems"]),
+        )
+        summary = operations_workspace_summary(self.db, user_id="alice", environment="lab")
+        ids = {row["id"] for row in summary["incidents"]}
+        self.assertNotIn("dns-recur-0", ids)
+        self.assertIn("dns-recur-1", ids)
+
     def test_search_covers_incidents_and_actions(self):
         found = operations_workspace_search(self.db, "dns")
         kinds = {row["kind"] for row in found["results"]}
