@@ -3,6 +3,7 @@ import sqlite3
 import time
 import json
 from contextlib import closing
+from .topology_memory import ensure_topology_observation_schema, topology_neighbor_table
 
 REPAIR_RUNBOOKS={
     "ubuntu":"linux_service_start",
@@ -111,7 +112,7 @@ def infrastructure_knowledge(database,fingerprint,device=None,now=None):
                     except (ValueError,TypeError,AttributeError):
                         continue
         if isinstance(device,str) and 0<len(device)<=128:
-            from resolver.topology_memory import topology_neighbor_table
+            ensure_topology_observation_schema(database)
             neighbor = topology_neighbor_table(db)
             if neighbor:
                 rows=db.execute("SELECT device,relation,peer,source,observed FROM %s WHERE (device=? OR peer=? OR substr(device,1,length(?)+1)=?||'/') AND observed BETWEEN ? AND ? ORDER BY observed DESC LIMIT 20" % neighbor,(device,device,device,device,now-3600,now+5))
