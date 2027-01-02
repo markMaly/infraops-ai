@@ -1339,7 +1339,13 @@ class Handler(BaseHTTPRequestHandler):
                 "# TYPE infraops_staging_up gauge",
                 "infraops_staging_up 1",
             ]
-            body = ("\n".join(lines) + "\n" + render_prometheus_metrics(snapshot)).encode("utf-8")
+            cache_text = ""
+            try:
+                from resolver.infrastructure.monitoring.cache_metrics import cache_metrics_text
+                cache_text = cache_metrics_text()
+            except Exception:
+                cache_text = ""
+            body = ("\n".join(lines) + "\n" + render_prometheus_metrics(snapshot) + cache_text).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; version=0.0.4")
             self.send_header("Cache-Control", "no-store")

@@ -14,7 +14,7 @@ def workspace_sqlite(database):
 
 
 _SCHEMA_READY = set()
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 
 
 def workspace_ensure_schema(database):
@@ -196,6 +196,38 @@ def workspace_ensure_schema(database):
                 owner TEXT NOT NULL,
                 expires REAL NOT NULL,
                 updated REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS incident_cluster_overrides (
+                id TEXT PRIMARY KEY,
+                environment TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                cluster_id TEXT,
+                member_ids TEXT NOT NULL,
+                state TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                created REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS incident_runbook_proposals (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                environment TEXT NOT NULL,
+                fingerprint TEXT,
+                procedure TEXT NOT NULL,
+                samples INTEGER NOT NULL,
+                state TEXT NOT NULL,
+                approved_by TEXT,
+                executable INTEGER NOT NULL DEFAULT 0,
+                created REAL NOT NULL,
+                updated REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS incident_postmortem_publications (
+                digest TEXT PRIMARY KEY,
+                investigation_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                environment TEXT NOT NULL,
+                issue_key TEXT NOT NULL,
+                submitted INTEGER NOT NULL,
+                created REAL NOT NULL
             );
             CREATE TABLE IF NOT EXISTS workspace_projection_checkpoints (
                 consumer TEXT PRIMARY KEY,

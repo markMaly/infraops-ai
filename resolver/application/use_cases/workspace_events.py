@@ -61,6 +61,7 @@ WORKSPACE_EVENT_TYPES = (
     "credential.expired",
     "incident.detected",
     "incident.correlated",
+    "incident.reopened",
     "incident.evidence_updated",
     "incident.diagnosis_completed",
     "recovery.plan_created",
@@ -70,6 +71,9 @@ WORKSPACE_EVENT_TYPES = (
     "recovery.stability_confirmed",
     "operator.feedback_recorded",
     "knowledge.updated",
+    "runbook.proposed",
+    "runbook.approved",
+    "postmortem.published",
 )
 
 

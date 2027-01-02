@@ -11,7 +11,12 @@ import uuid
 
 from resolver.application.services.recovery_settings import adaptive_recovery_config, adaptive_recovery_mode
 from resolver.application.use_cases.impact_analysis import impact_analysis_root_cause, impact_analysis_simulate
+from resolver.application.use_cases.incident_cluster_lifecycle import (
+    incident_cluster_apply_overrides,
+    incident_cluster_load_overrides,
+)
 from resolver.application.use_cases.incident_correlation_facade import correlate_open_incidents
+from resolver.application.use_cases.incident_evidence_collection import incident_evidence_collect_live
 from resolver.application.use_cases.incident_similarity import incident_similarity_match
 from resolver.application.use_cases.jira_history import jira_history_search_local
 from resolver.application.use_cases.recovery_evidence import recovery_evidence_lookup
@@ -37,15 +42,16 @@ def _change_window_seconds(environ=None):
     return value if 60 <= value <= 86400 else 3600
 
 
-def _load_open_incidents(database, environment):
+def _load_open_incidents(database, environment, extra_ids=None):
     rows = []
+    extra = {str(item) for item in (extra_ids or []) if item}
     with workspace_sqlite(database) as db:
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "incidents" not in tables:
             return rows
         for row in db.execute("SELECT id, event, state, created, updated FROM incidents ORDER BY updated DESC LIMIT 500"):
             state = str(row["state"] or "").lower()
-            if state in ("resolved", "closed", "test"):
+            if state in ("resolved", "closed", "test") and str(row["id"]) not in extra:
                 continue
             event = {}
             try:
@@ -121,20 +127,27 @@ def _tiered_analysis(evidence_ready, memory_hits, jira_hits, ai_requested, local
 def incident_investigation_run(database, *, user_id, environment="default", incident_id=None, logs=None, changes=None, now=None, ai_requested=False):
     workspace_ensure_schema(database)
     stamp = time.time() if now is None else now
-    incidents = _load_open_incidents(database, environment)
+    overrides = incident_cluster_load_overrides(database, environment)
+    reopened = []
+    for override in overrides:
+        if override.get("kind") == "reopen":
+            reopened.extend(override.get("member_ids") or [])
+    incidents = _load_open_incidents(database, environment, extra_ids=reopened)
     graph = _graph(database)
     correlation = correlate_open_incidents(incidents, now=stamp, dependencies=_parents(graph))
+    correlation = incident_cluster_apply_overrides(correlation, overrides)
     selected = next((row for row in incidents if str(row.get("id")) == str(incident_id)), None) if incident_id else (incidents[0] if incidents else None)
     cluster = None
     if selected:
         cluster = next((row for row in correlation.get("clusters") or [] if str(selected.get("id")) in set(row.get("member_ids") or [])), None)
-    evidence = []
-    if selected:
-        evidence.append({"id": "alert:" + str(selected.get("id")), "kind": "alert", "detail": selected.get("summary")})
-    log_report = log_analyze(logs or [])
-    if log_report["patterns"]:
-        evidence.append({"id": "logs:signatures", "kind": "logs", "detail": str(log_report["unique_signatures"]) + " signatures"})
-    change_report = change_correlate(changes or [], incident_started=(selected or {}).get("observed") or stamp, window_seconds=_change_window_seconds())
+    collected = incident_evidence_collect_live(
+        database, selected or {}, environment=environment, logs=logs, changes=changes, now=stamp,
+    )
+    evidence = list(collected.get("evidence") or [])
+    log_report = collected.get("log_report") or log_analyze(logs or [])
+    change_report = collected.get("change_report") or change_correlate(
+        changes or [], incident_started=(selected or {}).get("observed") or stamp, window_seconds=_change_window_seconds(),
+    )
     context = {
         "root_cause_candidates": [],
         "monitoring_evidence": [],
@@ -228,6 +241,8 @@ def incident_investigation_run(database, *, user_id, environment="default", inci
         "cluster": cluster,
         "candidates": candidates,
         "evidence": evidence,
+        "evidence_sources": collected.get("sources") or [],
+        "missing_evidence": collected.get("missing") or [],
         "logs": log_report,
         "changes": change_report,
         "history": similarity,
@@ -262,10 +277,21 @@ def incident_investigation_run(database, *, user_id, environment="default", inci
             "INSERT INTO incident_investigations(id,user_id,environment,incident,lifecycle,payload,created) VALUES (?,?,?,?,?,?,?)",
             (ident, user_id, environment or "default", (selected or {}).get("id"), lifecycle, json.dumps(payload, default=str), stamp),
         )
-    try:
-        workspace_publish_event(database, "incident.diagnosis_completed", str((selected or {}).get("id") or ident), {"lifecycle": lifecycle, "authority": "none"}, now=stamp)
-    except Exception:
-        pass
+    subject = str((selected or {}).get("id") or ident)
+    event_body = {"lifecycle": lifecycle, "environment": environment, "authority": "none", "execution_authorized": False}
+    for event_type, occurrence in (
+        ("incident.detected", "detected:" + ident),
+        ("incident.correlated", "correlated:" + ident),
+        ("incident.evidence_updated", "evidence:" + ident),
+        ("incident.diagnosis_completed", "diagnosed:" + ident),
+        ("recovery.plan_created", "plan:" + ident),
+        ("recovery.authorization_evaluated", "authz:" + ident),
+        ("knowledge.updated", "knowledge:" + ident),
+    ):
+        try:
+            workspace_publish_event(database, event_type, subject, event_body, now=stamp, occurrence=occurrence)
+        except Exception:
+            pass
     payload["investigation_id"] = ident
     return payload
 

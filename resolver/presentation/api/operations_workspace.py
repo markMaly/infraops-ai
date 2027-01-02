@@ -54,6 +54,12 @@ WORKSPACE_POST_PATHS = frozenset({
     "/operations-workspace/intelligence/feedback",
     "/operations-workspace/intelligence/postmortem",
     "/operations-workspace/intelligence/lock",
+    "/operations-workspace/intelligence/merge",
+    "/operations-workspace/intelligence/split",
+    "/operations-workspace/intelligence/reopen",
+    "/operations-workspace/intelligence/runbook/propose",
+    "/operations-workspace/intelligence/runbook/approve",
+    "/operations-workspace/intelligence/postmortem/publish",
     "/operations-workspace/resolve",
     "/operations-workspace/learning/reset",
     "/operations-workspace/problems/bind",
@@ -276,6 +282,49 @@ def operations_workspace_http_dispatch(handler, database, body=None):
             from resolver.application.use_cases.incident_investigation import incident_recovery_lock
             handler.respond(200, json.dumps(incident_recovery_lock(
                 database, body.get("incident"), body.get("action"), owner=user_id,
+            ), default=str))
+            return True
+        if path == "/operations-workspace/intelligence/merge":
+            from resolver.application.use_cases.incident_cluster_lifecycle import incident_cluster_merge
+            handler.respond(200, json.dumps(incident_cluster_merge(
+                database, user_id=user_id, environment=env, member_ids=body.get("member_ids"),
+            ), default=str))
+            return True
+        if path == "/operations-workspace/intelligence/split":
+            from resolver.application.use_cases.incident_cluster_lifecycle import incident_cluster_split
+            handler.respond(200, json.dumps(incident_cluster_split(
+                database, user_id=user_id, environment=env, member_ids=body.get("member_ids"),
+                cluster_id=body.get("cluster_id"),
+            ), default=str))
+            return True
+        if path == "/operations-workspace/intelligence/reopen":
+            from resolver.application.use_cases.incident_cluster_lifecycle import incident_cluster_reopen
+            handler.respond(200, json.dumps(incident_cluster_reopen(
+                database, user_id=user_id, environment=env, member_ids=body.get("member_ids"),
+                cluster_id=body.get("cluster_id"),
+            ), default=str))
+            return True
+        if path == "/operations-workspace/intelligence/runbook/propose":
+            from resolver.application.use_cases.incident_runbook_approval import incident_runbook_propose
+            handler.respond(200, json.dumps(incident_runbook_propose(
+                database, user_id=user_id, environment=env, fingerprint=body.get("fingerprint"),
+            ), default=str))
+            return True
+        if path == "/operations-workspace/intelligence/runbook/approve":
+            from resolver.application.use_cases.incident_runbook_approval import incident_runbook_approve
+            if role not in ("admin", "operator", "machine"):
+                handler.respond(403, json.dumps({"error": "unauthorized", "authority": "none"}))
+                return True
+            handler.respond(200, json.dumps(incident_runbook_approve(
+                database, user_id=user_id, environment=env, runbook_id=body.get("runbook_id"),
+                approved=body.get("approved") is True,
+            ), default=str))
+            return True
+        if path == "/operations-workspace/intelligence/postmortem/publish":
+            from resolver.application.use_cases.incident_postmortem_publication import incident_postmortem_publish
+            handler.respond(200, json.dumps(incident_postmortem_publish(
+                database, user_id=user_id, environment=env, investigation_id=body.get("investigation_id"),
+                issue_key=body.get("issue_key"), role=role,
             ), default=str))
             return True
         if path == "/operations-workspace/simulate":

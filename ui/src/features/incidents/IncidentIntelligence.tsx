@@ -77,6 +77,11 @@ export function IncidentIntelligence() {
       <div className="toolbar">
         <button className="btn" type="button" onClick={() => request("/operations-workspace/intelligence/investigate?environment=default", { incident: null })}>Vyšetriť</button>
         <button className="btn" type="button" onClick={() => row.investigation_id && request("/operations-workspace/intelligence/postmortem?environment=default", { investigation_id: row.investigation_id })}>Postmortem</button>
+        <button className="btn" type="button" onClick={() => request("/operations-workspace/intelligence/merge?environment=default", { member_ids: (row.correlation?.clusters || []).flatMap((cluster) => cluster.member_ids || []).slice(0, 2) })}>Zlúčiť</button>
+        <button className="btn" type="button" onClick={() => request("/operations-workspace/intelligence/split?environment=default", { member_ids: [(row.correlation?.clusters || [])[0]?.member_ids?.[0]].filter(Boolean) })}>Rozdeliť</button>
+        <button className="btn" type="button" onClick={() => request("/operations-workspace/intelligence/reopen?environment=default", { member_ids: [(row.correlation?.clusters || [])[0]?.root_incident_id].filter(Boolean) })}>Znova otvoriť</button>
+        <button className="btn" type="button" onClick={() => request("/operations-workspace/intelligence/runbook/propose?environment=default", {})}>Navrhnúť runbook</button>
+        <button className="btn" type="button" onClick={() => row.investigation_id && request("/operations-workspace/intelligence/postmortem/publish?environment=default", { investigation_id: row.investigation_id, issue_key: row.jira?.[0]?.key || "OPS-PREVIEW" })}>Publikovať postmortem</button>
         <button className="btn" type="button" disabled={!row.execution_authorized}>Vykonať</button>
         <button className="btn" type="button" disabled>Rollback</button>
       </div>
