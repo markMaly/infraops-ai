@@ -29,7 +29,19 @@ def _parse_incident_event(raw):
     return event if isinstance(event, dict) else {}
 
 
-def _load_incidents(database, *, include_closed=False):
+def _parse_incident_labels(raw):
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str) or not raw:
+        return {}
+    try:
+        labels = json.loads(raw)
+    except Exception:
+        return {}
+    return labels if isinstance(labels, dict) else {}
+
+
+def _load_incidents(database, *, include_closed=False, labels_only=False):
     rows = []
     if "incidents_list" in globals():
         try:
@@ -41,12 +53,30 @@ def _load_incidents(database, *, include_closed=False):
     with workspace_sqlite(database) as db:
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not rows and "incidents" in tables:
-            query = "SELECT id,event,state,created,updated FROM incidents"
+            if labels_only:
+                query = "SELECT id, json_extract(event, '$.labels'), state, created, updated FROM incidents"
+            else:
+                query = "SELECT id,event,state,created,updated FROM incidents"
             if not include_closed:
                 query += " WHERE lower(coalesce(state,'')) NOT IN ('resolved','closed','test')"
             query += " ORDER BY updated DESC"
-            for row in db.execute(query):
-                rows.append({"id": row["id"], "event": _parse_incident_event(row["event"]), "state": row["state"], "created": row["created"], "updated": row["updated"]})
+            try:
+                fetched = list(db.execute(query))
+            except Exception:
+                fetched = None
+            if fetched is None:
+                query = "SELECT id,event,state,created,updated FROM incidents"
+                if not include_closed:
+                    query += " WHERE lower(coalesce(state,'')) NOT IN ('resolved','closed','test')"
+                query += " ORDER BY updated DESC"
+                fetched = list(db.execute(query))
+                labels_only = False
+            for row in fetched:
+                if labels_only:
+                    labels = _parse_incident_labels(row[1])
+                    rows.append({"id": row["id"], "labels": labels, "event": {"labels": labels}, "state": row["state"], "created": row["created"], "updated": row["updated"]})
+                else:
+                    rows.append({"id": row["id"], "event": _parse_incident_event(row["event"]), "state": row["state"], "created": row["created"], "updated": row["updated"]})
         if "resolver_cases" in tables:
             columns = {r[1] for r in db.execute("PRAGMA table_info(resolver_cases)")}
             phase_col = "phase" if "phase" in columns else ("state" if "state" in columns else None)
@@ -79,10 +109,11 @@ def _load_incidents(database, *, include_closed=False):
 
 
 def _incident_view(row, now):
-    labels = {}
-    event = row.get("event") if isinstance(row.get("event"), dict) else {}
-    if isinstance(event.get("labels"), dict):
-        labels = event["labels"]
+    labels = row.get("labels") if isinstance(row.get("labels"), dict) else {}
+    if not labels:
+        event = row.get("event") if isinstance(row.get("event"), dict) else {}
+        if isinstance(event.get("labels"), dict):
+            labels = event["labels"]
     state = str(row.get("state") or "").lower()
     created = row.get("created") or row.get("updated") or now
     return {
@@ -109,7 +140,7 @@ def operations_workspace_summary(database, *, user_id, environment="default", no
     workspace_ensure_schema(database)
     stamp = time.time() if now is None else now
     prefs = user_preferences_get(database, user_id, environment)
-    loaded = _load_incidents(database, include_closed=True)
+    loaded = _load_incidents(database, include_closed=True, labels_only=True)
     incidents = []
     for row in loaded:
         view = _incident_view(row, stamp)
