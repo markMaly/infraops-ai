@@ -337,6 +337,7 @@ class OperationsWorkspaceTests(unittest.TestCase):
         self.assertEqual(first["sequence"], dup["sequence"])
         consumed = workspace_consume_pending(self.db)
         self.assertGreaterEqual(consumed["cursor"], 1)
+        self.assertGreaterEqual(consumed["processed"], 1)
 
     def test_resolution_survives_restart_and_rejects_concurrency(self):
         first = resolution_request_begin(self.db, "inc-dns", "r1", config={"v": 1})

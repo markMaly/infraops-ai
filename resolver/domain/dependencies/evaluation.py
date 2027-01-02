@@ -345,18 +345,23 @@ def dependency_recovery_order(graph, unhealthy):
         "authority": "none",
     }
 
-def dependency_criticality(graph, node_id, *, adjacency=None, edges_by_node=None, nodes_by_id=None):
+def dependency_criticality(graph, node_id, *, adjacency=None, edges_by_node=None, nodes_by_id=None, edge_flags=None):
     children, parents, _groups = adjacency if adjacency is not None else _adjacency(graph)
     dependents = children.get(node_id, set())
     if nodes_by_id is None:
         node = next((item for item in graph.get("nodes") or [] if item["id"] == node_id), None)
     else:
         node = nodes_by_id.get(node_id)
-    if edges_by_node is None:
+    if edge_flags is not None:
+        # False means the node has edges and none are incomplete. Missing key means no edges.
+        flag = edge_flags.get(node_id)
+        missing = flag is None or flag
+    elif edges_by_node is None:
         edges = [edge for edge in graph.get("edges") or [] if edge.get("source") == node_id or edge.get("target") == node_id]
+        missing = not edges or any(edge.get("confidence") in ("UNKNOWN", "STALE", "INFERRED") for edge in edges)
     else:
         edges = edges_by_node.get(node_id, [])
-    missing = not edges or any(edge.get("confidence") in ("UNKNOWN", "STALE", "INFERRED") for edge in edges)
+        missing = not edges or any(edge.get("confidence") in ("UNKNOWN", "STALE", "INFERRED") for edge in edges)
     reasons = []
     if not node:
         return {"id": node_id, "level": "UNKNOWN", "reasons": ["Node is not in the persisted graph."], "authority": "none"}

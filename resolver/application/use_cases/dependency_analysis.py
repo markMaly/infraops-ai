@@ -66,16 +66,18 @@ def dependency_map_view(database, now=None):
     nodes = []
     adjacency = dependency_adjacency(graph)
     nodes_by_id = {node["id"]: node for node in graph.get("nodes") or [] if isinstance(node, dict) and node.get("id")}
-    edges_by_node = {}
+    edge_flags = {}
     for edge in graph.get("edges") or []:
         if not isinstance(edge, dict):
             continue
+        incomplete = edge.get("confidence") in ("UNKNOWN", "STALE", "INFERRED")
         for key in ("source", "target"):
             ident = edge.get(key)
-            if ident:
-                edges_by_node.setdefault(ident, []).append(edge)
+            if not ident:
+                continue
+            edge_flags[ident] = bool(edge_flags.get(ident)) or incomplete
     for node in graph.get("nodes") or []:
-        crit = dependency_criticality(graph, node["id"], adjacency=adjacency, edges_by_node=edges_by_node, nodes_by_id=nodes_by_id)
+        crit = dependency_criticality(graph, node["id"], adjacency=adjacency, edge_flags=edge_flags, nodes_by_id=nodes_by_id)
         sample = health.get(node["id"]) if isinstance(health, dict) else None
         state = sample.get("state") if isinstance(sample, dict) else "UNKNOWN"
         nodes.append({**node, "criticality": crit["level"], "criticality_reasons": crit["reasons"], "health": state or "UNKNOWN", "freshness": (sample or {}).get("freshness") or "UNKNOWN"})

@@ -527,7 +527,12 @@ class SqliteEventBus:
             db.commit()
 
     def _trace(self, kind: str, **fields: Any) -> None:
-        self._metrics.trace.append({"kind": kind, "ts": time.time(), **fields})
+        trace = self._metrics.trace
+        trace.append({"kind": kind, "ts": time.time(), **fields})
+        # Metrics expose only the latest 100 entries. Retaining every publish
+        # keeps one dict per event for the life of the process.
+        if len(trace) > 100:
+            del trace[:-100]
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.bus_path, timeout=30.0)

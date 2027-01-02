@@ -130,10 +130,10 @@ def workspace_consume_pending(database, now=None):
     """Idempotent in-order projection. Out-of-order sequences wait for the gap to fill."""
     workspace_ensure_schema(database)
     stamp = time.time() if now is None else now
-    processed = []
+    processed = 0
     last = 0
     while True:
-        batch = []
+        batch = 0
         with workspace_sqlite(database) as db, db:
             db.execute("BEGIN IMMEDIATE")
             cursor_row = db.execute(
@@ -149,7 +149,7 @@ def workspace_consume_pending(database, now=None):
                 if sequence != last + 1:
                     break
                 db.execute("UPDATE workspace_events SET processed=1 WHERE event_id=?", (row["event_id"],))
-                batch.append(row["event_id"])
+                batch += 1
                 last = sequence
             if batch:
                 db.execute(
@@ -157,8 +157,8 @@ def workspace_consume_pending(database, now=None):
                     "ON CONFLICT(consumer) DO UPDATE SET last_sequence=excluded.last_sequence,updated=excluded.updated",
                     ("workspace.projection", last, stamp),
                 )
-        processed.extend(batch)
-        if len(batch) < 50:
+        processed += batch
+        if batch < 50:
             break
     return {"processed": processed, "cursor": last, "authority": "none"}
 
