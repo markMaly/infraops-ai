@@ -115,8 +115,8 @@ FIXTURES = {
             }
         ],
     },
-    "/approvals": [],
-    "/knowledge": [],
+    "/approvals": [{"id": "appr-1", "summary": "Approve DNS TTL change", "state": "pending"}],
+    "/knowledge": [{"id": "kb-1", "title": "DNS recovery notes", "verified": True}],
     "/policy": {"chat_auto": False, "incident_auto": False},
     # Contract matches resolver.topology_graph: nodes are device-id strings, not site objects.
     # Site locality is NOT on /topology — UI must not invent sites from bare ids (UX-FIX-09).
@@ -645,6 +645,10 @@ class Handler(BaseHTTPRequestHandler):
                 }).encode(), "application/json")
             if path.startswith("/operations-workspace/preferences"):
                 return self._send(200, json.dumps({"revision": 1, "preferences": {"widget_order": ["recommendations", "recoveries", "wan", "integrations", "jira", "problems", "cache"], "widget_hidden": [], "widgets": ["recommendations", "wan"]}}).encode(), "application/json")
+            if path.startswith("/operations-workspace/problems"):
+                return self._send(200, json.dumps({"problems": [{"id": "prob-dns", "service": "dns", "occurrences": 3, "recommendation": "Collect scoped recovery evidence."}], "authority": "none"}).encode(), "application/json")
+            if path.startswith("/operations-workspace/timeline"):
+                return self._send(200, json.dumps({"events": [{"id": "evt-1", "kind": "incident.opened", "summary": "WANLatencyHigh"}], "authority": "none"}).encode(), "application/json")
             return self._send(200, json.dumps({"ok": True, "issues": [], "authority": "none"}).encode(), "application/json")
         if path == "/auth/session":
             # Issue a mock admin cookie so subsequent same-origin fetches are credentialed.

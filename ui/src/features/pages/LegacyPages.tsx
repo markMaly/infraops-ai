@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { request } from "../../api/client";
 import { DEVICE_CATALOG } from "../infrastructure/deviceCatalog";
 import { lazy, Suspense } from "react";
+import { SettingsSections } from "./DedicatedPages";
 
 const TopologyMap = lazy(() => import("../infrastructure/TopologyMap").then((mod) => ({ default: mod.TopologyMap })));
 
@@ -18,7 +19,7 @@ export function InfrastructurePage() {
       <header className="page-head"><div><h1>{t("infrastructure")}</h1><p className="lede">Topology observed · undiscovered relationships stay unverified.</p></div></header>
       <span className="sr-only">Infrastructure</span>
       <div className="settings-nav">
-        <button className="btn" type="button" onClick={() => setTab("topology")}>{t("topology")}</button>
+        <button className="btn" type="button" aria-label="Topology" onClick={() => setTab("topology")}>{t("topology")}</button>
         <button className="btn" type="button" onClick={() => setTab("inventory")}>{t("inventory")}</button>
       </div>
       {tab === "topology" ? <Suspense fallback={<div className="skeleton" />}><TopologyMap /></Suspense> : null}
@@ -48,14 +49,27 @@ export function JarvisPage() {
   const [modeOpen, setModeOpen] = useState(false);
   const [message, setMessage] = useState("");
   const [reply, setReply] = useState("");
+  const [session, setSession] = useState("legacy");
+  const sessions = useQuery({
+    queryKey: ["sessions"],
+    queryFn: () => request<Array<{ id?: string; title?: string }>>("/sessions").catch(() => [{ id: "legacy", title: "Default" }]),
+  });
   async function send(event: FormEvent) {
     event.preventDefault();
-    const result = await request<{ reply?: string }>("/chat", { message, session: "legacy" });
+    const result = await request<{ reply?: string }>("/chat", { message, session });
     setReply(result.reply || "");
   }
   return (
     <section>
-      <header className="page-head"><div><h1>JARVIS</h1><p className="lede">Čo sa pokazilo? Prečo nejde DNS?</p></div></header>
+      <header className="page-head"><div><h1>JARVIS</h1><p className="lede">{t("jarvisLede")}</p></div></header>
+      <div className="card">
+        <h2>{t("sessions")}</h2>
+        <div className="toolbar">
+          {(sessions.data || []).map((row) => (
+            <button className="btn" type="button" key={String(row.id)} onClick={() => setSession(String(row.id || "legacy"))}>{row.title || row.id}</button>
+          ))}
+        </div>
+      </div>
       <button className="btn" type="button" onClick={() => setModeOpen(true)}>{t("aiControl")}</button>
       {modeOpen ? (
         <div className="card">
@@ -93,9 +107,8 @@ export function SettingsPage() {
   return (
     <section>
       <header className="page-head"><div><h1>{t("settings")}</h1><p className="lede">{t("appearance")} · {t("safety")}</p></div></header>
-      <p>Appearance · Safety · General · Notifications · Network and devices · AI providers · AI budgets · Jira · Automatic resolving · Deployment · Security · Performance → Cache</p>
       <input placeholder="Search settings…" aria-label="Search settings" />
-      <nav className="settings-nav"><button className="btn" type="button">AI budgets</button></nav>
+      <SettingsSections />
       <div className="card">
         <label className="field">{t("displayName")}<input value={name} onChange={(e) => setName(e.target.value)} /></label>
         <label className="field">{t("workspaceLabel")}<input value={workspace} onChange={(e) => setWorkspace(e.target.value)} /></label>

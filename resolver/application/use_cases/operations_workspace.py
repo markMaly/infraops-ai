@@ -17,7 +17,19 @@ from resolver.domain.incidents.prioritization import incident_priority_rank
 from resolver.application.ports.workspace_store import workspace_port_ensure_schema as workspace_ensure_schema, workspace_port_sqlite as workspace_sqlite
 
 
-def _load_incidents(database):
+def _parse_incident_event(raw):
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str):
+        return {}
+    try:
+        event = json.loads(raw)
+    except Exception:
+        return {}
+    return event if isinstance(event, dict) else {}
+
+
+def _load_incidents(database, *, include_closed=False):
     rows = []
     if "incidents_list" in globals():
         try:
@@ -29,23 +41,12 @@ def _load_incidents(database):
     with workspace_sqlite(database) as db:
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not rows and "incidents" in tables:
-            for row in db.execute("SELECT id,event,state,created,updated FROM incidents WHERE lower(coalesce(state,'')) NOT IN ('resolved','closed','test') ORDER BY updated DESC"):
-                event = {}
-                try:
-                    event = json.loads(row["event"]) if isinstance(row["event"], str) else {}
-                except Exception:
-                    event = {}
-                labels = event.get("labels") if isinstance(event.get("labels"), dict) else {}
-                rows.append({
-                    "id": row["id"],
-                    "event": event,
-                    "labels": labels,
-                    "state": row["state"],
-                    "created": row["created"],
-                    "updated": row["updated"],
-                    "fingerprint": labels.get("fingerprint") or labels.get("alertname") or row["id"],
-                    "service": labels.get("service"),
-                })
+            query = "SELECT id,event,state,created,updated FROM incidents"
+            if not include_closed:
+                query += " WHERE lower(coalesce(state,'')) NOT IN ('resolved','closed','test')"
+            query += " ORDER BY updated DESC"
+            for row in db.execute(query):
+                rows.append({"id": row["id"], "event": _parse_incident_event(row["event"]), "state": row["state"], "created": row["created"], "updated": row["updated"]})
         if "resolver_cases" in tables:
             columns = {r[1] for r in db.execute("PRAGMA table_info(resolver_cases)")}
             phase_col = "phase" if "phase" in columns else ("state" if "state" in columns else None)
@@ -59,9 +60,11 @@ def _load_incidents(database):
             if updated_col:
                 select += " ORDER BY " + updated_col + " DESC"
             try:
+                seen_ids = {item.get("id") for item in rows}
                 for row in db.execute(select):
                     ident = row["id"]
-                    if not any(item.get("id") == ident for item in rows):
+                    if ident not in seen_ids:
+                        seen_ids.add(ident)
                         rows.append({
                             "id": ident,
                             "fingerprint": row["fingerprint"],
@@ -76,11 +79,10 @@ def _load_incidents(database):
 
 
 def _incident_view(row, now):
-    labels = row.get("labels") if isinstance(row.get("labels"), dict) else {}
-    if not labels:
-        event = row.get("event") if isinstance(row.get("event"), dict) else {}
-        if isinstance(event.get("labels"), dict):
-            labels = event["labels"]
+    labels = {}
+    event = row.get("event") if isinstance(row.get("event"), dict) else {}
+    if isinstance(event.get("labels"), dict):
+        labels = event["labels"]
     state = str(row.get("state") or "").lower()
     created = row.get("created") or row.get("updated") or now
     return {
@@ -94,7 +96,7 @@ def _incident_view(row, now):
         "severity": labels.get("severity") or row.get("severity") or "warning",
         "category": labels.get("alertname"),
         "error_signature": labels.get("signature") or labels.get("alertname"),
-        "symptoms": " ".join(v for v in labels.values() if isinstance(v, str)),
+        "symptoms": " ".join(str(v) for v in labels.values() if isinstance(v, str)),
         "summary": labels.get("alertname") or row.get("id"),
         "duration_seconds": max(0, now - float(created)) if created else 0,
         "affected_count": row.get("affected_count") or 1,
@@ -107,10 +109,16 @@ def operations_workspace_summary(database, *, user_id, environment="default", no
     workspace_ensure_schema(database)
     stamp = time.time() if now is None else now
     prefs = user_preferences_get(database, user_id, environment)
-    incidents = [_incident_view(row, stamp) for row in _load_incidents(database)]
-    if environment:
-        incidents = [row for row in incidents if row.get("environment") in (None, "", "default", environment)]
-    open_incidents = [row for row in incidents if row.get("open")]
+    loaded = _load_incidents(database, include_closed=True)
+    incidents = []
+    for row in loaded:
+        view = _incident_view(row, stamp)
+        if not view.get("open"):
+            continue
+        if environment and view.get("environment") not in (None, "", "default", environment):
+            continue
+        incidents.append(view)
+    open_incidents = incidents
     graph = {"nodes": [], "edges": []}
     health = {}
     if "dependency_graph_load" in globals():
@@ -126,11 +134,14 @@ def operations_workspace_summary(database, *, user_id, environment="default", no
             health = {}
     unhealthy = [node for node, state in (health or {}).items() if str(state).upper() in ("FAILED", "DOWN", "UNHEALTHY", "RED")]
     root = impact_analysis_root_cause(graph, unhealthy or [row.get("service") for row in open_incidents if row.get("service")], health)
+    grouped = set(root.get("grouped_symptoms") or [])
+    grouped_count = sum(1 for node in (graph.get("nodes") or []) if node.get("id") in grouped) if grouped else 0
+    probable = root.get("probable_root_cause")
     for row in open_incidents:
-        if root.get("probable_root_cause") and row.get("service") and row.get("service") != root.get("probable_root_cause"):
+        if probable and row.get("service") and row.get("service") != probable:
             row["dependency_impact"] = 1
             row["shared_upstream"] = True
-        row["affected_count"] = max(1, len([n for n in (graph.get("nodes") or []) if n.get("id") in (root.get("grouped_symptoms") or [])]) or row.get("affected_count") or 1)
+        row["affected_count"] = max(1, grouped_count or row.get("affected_count") or 1)
     cached_projection = None
     try:
         from resolver.application.use_cases.workspace_projections import workspace_projection_get
@@ -139,7 +150,7 @@ def operations_workspace_summary(database, *, user_id, environment="default", no
         cached_projection = None
     rec = {"problems": ((cached_projection or {}).get("payload") or {}).get("problems") or []}
     if not rec["problems"]:
-        rec = recurring_problem_detect(database, now=stamp, persist=False)
+        rec = recurring_problem_detect(database, now=stamp, persist=False, incidents=loaded)
     recurring_keys = {str(item.get("service") or item.get("fingerprint")) for item in rec.get("problems") or []}
     for row in open_incidents:
         row["recurring"] = str(row.get("service") or row.get("fingerprint") or "") in recurring_keys

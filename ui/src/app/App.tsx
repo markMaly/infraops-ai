@@ -9,6 +9,10 @@ import { DEVICE_CATALOG } from "../features/infrastructure/deviceCatalog";
 import { Dashboard } from "../features/dashboard/Dashboard";
 import { InfrastructurePage, JarvisPage, SettingsPage } from "../features/pages/LegacyPages";
 import { CachePerformancePage, CommandResults, CredentialsPage, IntegrationsPage, JiraPage, StructuredPage } from "../features/pages/OperationsPages";
+import {
+  ApprovalsPage, BudgetPage, DiagnosticsPage, KnowledgePage, NetworkPage,
+  ProblemsPage, ResolutionsPage, TimelinePage, TopologyPage,
+} from "../features/pages/DedicatedPages";
 import { setLanguage } from "../i18n";
 import "../styles.css";
 
@@ -149,6 +153,30 @@ function PageView({ page }: { page: Page }) {
   if (page === "jira") return <JiraPage />;
   if (page === "credentials") return <CredentialsPage />;
   if (page === "cache") return <CachePerformancePage />;
+  if (page === "approvals" || page === "operations") return <ApprovalsPage />;
+  if (page === "knowledge") return <KnowledgePage />;
+  if (page === "budget") return <BudgetPage />;
+  if (page === "network" || page === "internet") return <NetworkPage />;
+  if (page === "problems") return <ProblemsPage />;
+  if (page === "timeline") return <TimelinePage />;
+  if (page === "resolutions") return <ResolutionsPage />;
+  if (page === "topology") return <TopologyPage />;
+  if (page === "diagnostics") return <DiagnosticsPage titleKey="diagnostics" path="/ready" contract="Advanced Diagnostics" honesty={t("diagnosticsHonesty")} />;
+  if (page === "packetpath") return <DiagnosticsPage titleKey="packetpath" path="/topology" contract="Packet Path Explorer" honesty={t("packetHonesty")} />;
+  if (page === "dnsresolve") return <DiagnosticsPage titleKey="dnsresolve" path="/health" contract="DNS Resolution Explorer" honesty={t("dnsHonesty")} />;
+  if (page === "simulation") return <DiagnosticsPage titleKey="simulation" path="/infrastructure-simulation" contract="Infrastructure Simulation Lab" honesty={t("simulationHonesty")} />;
+  if (page === "replay") return <DiagnosticsPage titleKey="replay" path="/incident-analytics" contract="Historical Incident Replay" honesty={t("replayHonesty")} />;
+  if (page === "opmemory") return <DiagnosticsPage titleKey="opmemory" path="/history" contract="Operational Memory" honesty={t("memoryHonesty")} />;
+  if (page === "offline") return <DiagnosticsPage titleKey="offlineMode" contract="Offline Emergency Mode" honesty={t("offline")} />;
+  if (page === "watchdog") return <DiagnosticsPage titleKey="watchdog" path="/control-plane-brief" contract="Control Plane Watchdog" honesty={t("watchdogHonesty")} />;
+  if (page === "recpackage") return <DiagnosticsPage titleKey="recpackage" path="/recovery-readiness" contract="Emergency Recovery Package" honesty={t("recoveryHonesty")} />;
+  if (page === "automation") return <DiagnosticsPage titleKey="automation" path="/personal-automation" contract="Automation Builder" honesty={t("automationHonesty")} />;
+  if (page === "profiles") return <DiagnosticsPage titleKey="profiles" path="/integrations" contract="Infrastructure Profiles" honesty={t("profilesHonesty")} />;
+  if (page === "maintprep") return <DiagnosticsPage titleKey="maintprep" path="/capacity-predictions" contract="Maintenance Preparation" honesty={t("maintenanceHonesty")} />;
+  if (page === "plathealth") return <DiagnosticsPage titleKey="plathealth" path="/platform-reliability" contract="Platform Health" honesty={t("platformHonesty")} />;
+  if (page === "readiness") return <DiagnosticsPage titleKey="readiness" path="/ready" contract="Production Readiness" honesty={t("readinessHonesty")} />;
+  if (page === "dns") return <DiagnosticsPage titleKey="dns" path="/health" contract="DNS" honesty={t("dnsHonesty")} />;
+  if (page === "ai") return <DiagnosticsPage titleKey="aiControl" path="/hybrid-ai" contract="AI Control" honesty={t("aiHonesty")} />;
   if (page === "deployment") {
     return (
       <section>

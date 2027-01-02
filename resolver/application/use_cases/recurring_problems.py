@@ -77,8 +77,7 @@ def recurring_problem_detect(database, *, now=None, service=None, persist=True, 
                     event = json.loads(raw) if isinstance(raw, str) else {}
                 except Exception:
                     event = {}
-                labels = event.get("labels") if isinstance(event.get("labels"), dict) else {}
-                incident_rows.append({"id": incident_id, "created": created, "labels": labels, "event": event})
+                incident_rows.append({"id": incident_id, "event": event, "created": created})
         else:
             incident_rows = []
         for item in incident_rows:
@@ -96,7 +95,15 @@ def recurring_problem_detect(database, *, now=None, service=None, persist=True, 
             scoped = str(key) + "|" + str(site) + "|" + str(environment)
             if service and key != service:
                 continue
-            _remember(scoped, "incident:" + str(incident_id), {"source": "local", "incident": incident_id, "site": site, "environment": environment, "service": key})
+            marker = "incident:" + str(incident_id)
+            known = seen.get(scoped)
+            if known is not None and marker in known:
+                continue
+            source = None
+            bucket = groups.get(scoped)
+            if bucket is None or len(bucket["sources"]) < 20:
+                source = {"source": "local", "incident": incident_id, "site": site, "environment": environment, "service": key}
+            _remember(scoped, marker, source or {"source": "local", "incident": incident_id})
         if "jira_history_issues" in tables:
             for issue_key, issue_service, summary, created, site, environment in db.execute("SELECT issue_key, service, summary, created, site, environment FROM jira_history_issues WHERE accessible=1 AND (created IS NULL OR created>=?)", (window_start,)):
                 if created is not None and float(created) < window_start:

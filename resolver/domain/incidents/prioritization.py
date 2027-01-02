@@ -56,6 +56,7 @@ def incident_priority_rank(incidents, *, now=None):
     ranked = []
     for item in incidents or []:
         ranking = incident_priority_score(item, now=now)
-        ranked.append({**item, "ranking": ranking})
+        item["ranking"] = ranking
+        ranked.append(item)
     ranked.sort(key=lambda row: (-row["ranking"]["score"], str(row.get("id") or "")))
     return ranked
