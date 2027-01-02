@@ -686,13 +686,48 @@ def adaptive_stability_release_claim(database, item, *, error=None, now=None, su
     return {"released": True, "backoff_seconds": delay}
 
 
+def _write_memory_outcome(db, incident, generation, outcome, stability_seconds=None):
+    """Existing finalization writer: outcome change and integrity stay together."""
+    adaptive_recovery_ensure_schema(db)
+    current = db.execute(
+        "SELECT outcome_state FROM adaptive_incident_memory WHERE incident=? AND generation=?",
+        (incident, int(generation)),
+    ).fetchone()
+    relapsed = current and (
+        current[0] == "RELAPSED"
+        or db.execute(
+            "SELECT 1 FROM adaptive_stability WHERE incident=? AND generation=? AND projection='relapsed' LIMIT 1",
+            (incident, int(generation)),
+        ).fetchone()
+    )
+    if not current or (relapsed and outcome != "RELAPSED"):
+        raise RuntimeError("learning_finalize_conflict")
+    db.execute(
+        "UPDATE adaptive_incident_memory SET outcome_state=?, stability_seconds=COALESCE(?, stability_seconds) WHERE incident=? AND generation=?",
+        (outcome, stability_seconds, incident, int(generation)),
+    )
+    full = db.execute(
+        """SELECT id,incident,generation,site,device,service,fingerprint,enrollment_digest,category,symptoms,
+                  confirmed_root_cause,suspected_root_cause,diagnostic_evidence,selected_remediation,
+                  execution_result,verification_result,recovery_seconds,stability_seconds,recurrence,
+                  operator_feedback,evidence_ts,confidence,uncertainty,outcome_state,action_id,dispatch_id,
+                  integrity,created FROM adaptive_incident_memory WHERE incident=? AND generation=?""",
+        (incident, int(generation)),
+    ).fetchone()
+    updated = _row_to_record(full)
+    updated["outcome_state"] = outcome
+    if stability_seconds is not None:
+        updated["stability_seconds"] = float(stability_seconds)
+    db.execute("UPDATE adaptive_incident_memory SET integrity=? WHERE id=?", (_integrity(updated), updated["id"]))
+
+
 def adaptive_recovery_finalize_relapse_transaction(database, item, now=None):
-    """Record relapse cooldown, outcome, and lifecycle in one immediate transaction."""
+    """Record relapse cooldown, outcome, integrity, and lifecycle in one write."""
     stamp = observation_time(now)
     digest = item.get("enrollment_digest")
     fingerprint = item.get("fingerprint")
-    with closing(_adaptive_sqlite(database)) as db:
-        db.execute("BEGIN IMMEDIATE")
+
+    def writer(db):
         adaptive_recovery_ensure_schema(db)
         if digest and fingerprint and item.get("action_id"):
             cfg = adaptive_recovery_config()
@@ -707,11 +742,43 @@ def adaptive_recovery_finalize_relapse_transaction(database, item, now=None):
             (item["incident"], int(item["generation"])),
         ).fetchone()
         if row:
-            db.execute(
-                "UPDATE adaptive_incident_memory SET outcome_state=? WHERE incident=? AND generation=?",
-                ("RELAPSED", item["incident"], int(item["generation"])),
-            )
-        db.commit()
+            _write_memory_outcome(db, item["incident"], item["generation"], "RELAPSED")
+
+    build = globals().get("recovery_learning_event")
+    write_with_event = globals().get("publish_recovery_write")
+    if not callable(build) or not callable(write_with_event):
+        try:
+            from resolver.application.ports.recovery_events import publish_recovery_write as write_with_event
+            from resolver.domain.contracts.recovery_lifecycle_events import recovery_learning_event as build
+        except Exception:
+            build = None
+            write_with_event = None
+    if callable(write_with_event) and callable(build):
+        follow = build(
+            event_type="recovery.learning_updated",
+            incident=str(item["incident"]),
+            generation=int(item["generation"]),
+            outcome="RELAPSED",
+            observed_at=stamp,
+        )
+        write_with_event(
+            database,
+            build(
+                event_type="recovery.relapsed",
+                incident=str(item["incident"]),
+                generation=int(item["generation"]),
+                outcome="RELAPSED",
+                observed_at=stamp,
+            ),
+            writer,
+            _adaptive_sqlite,
+            followups=[follow],
+        )
+    else:
+        with closing(_adaptive_sqlite(database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            writer(db)
+            db.commit()
     return {"updated": True, "outcome_state": "RELAPSED", "transactional": True, "authority": "none"}
 
 
@@ -1080,31 +1147,7 @@ def adaptive_memory_finalize(database, incident, generation, outcome, stability_
         db.rollback()
 
     def writer(db):
-        adaptive_recovery_ensure_schema(db)
-        current = db.execute("SELECT outcome_state FROM adaptive_incident_memory WHERE incident=? AND generation=?", (incident, int(generation))).fetchone()
-        relapsed = current and (current[0] == "RELAPSED" or db.execute(
-            "SELECT 1 FROM adaptive_stability WHERE incident=? AND generation=? AND projection='relapsed' LIMIT 1",
-            (incident, int(generation)),
-        ).fetchone())
-        if not current or (relapsed and outcome != "RELAPSED"):
-            raise RuntimeError("learning_finalize_conflict")
-        db.execute(
-            "UPDATE adaptive_incident_memory SET outcome_state=?, stability_seconds=COALESCE(?, stability_seconds) WHERE incident=? AND generation=?",
-            (outcome, stability_seconds, incident, int(generation)),
-        )
-        full = db.execute(
-            """SELECT id,incident,generation,site,device,service,fingerprint,enrollment_digest,category,symptoms,
-                      confirmed_root_cause,suspected_root_cause,diagnostic_evidence,selected_remediation,
-                      execution_result,verification_result,recovery_seconds,stability_seconds,recurrence,
-                      operator_feedback,evidence_ts,confidence,uncertainty,outcome_state,action_id,dispatch_id,
-                      integrity,created FROM adaptive_incident_memory WHERE incident=? AND generation=?""",
-            (incident, int(generation)),
-        ).fetchone()
-        updated = _row_to_record(full)
-        updated["outcome_state"] = outcome
-        if stability_seconds is not None:
-            updated["stability_seconds"] = float(stability_seconds)
-        db.execute("UPDATE adaptive_incident_memory SET integrity=? WHERE id=?", (_integrity(updated), updated["id"]))
+        _write_memory_outcome(db, incident, generation, outcome, stability_seconds)
 
     publish = globals().get("publish_recovery_lifecycle")
     build = globals().get("recovery_learning_event")

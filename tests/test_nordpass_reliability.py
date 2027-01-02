@@ -339,6 +339,22 @@ class NordPassReliabilityTests(unittest.TestCase):
         accepted = resolution_request_begin(self.db, "inc-recovery-ok", "req-recovery-ok")
         self.assertTrue(accepted["accepted"])
 
+    def test_abandoned_concurrency_reservation_expires(self):
+        from resolver.infrastructure.secrets import nordpass_provider as provider
+
+        provider._reserve_budget()
+        with self.assertRaises(NordPassProviderError) as blocked:
+            provider._reserve_budget()
+        self.assertEqual(str(blocked.exception), "RATE_LIMITED")
+        import sqlite3
+        with sqlite3.connect(os.environ["INFRAOPS_NORDPASS_STATE"]) as conn:
+            conn.execute("UPDATE nordpass_reservations SET expires_at=?", (0,))
+            conn.commit()
+        reservation = provider._reserve_budget()
+        self.assertTrue(reservation)
+        provider._release_budget(reservation)
+        nordpass_run(["--version"])
+
     def test_symlink_and_traversal_are_rejected(self):
         with self.assertRaises(NordPassProviderError):
             nordpass_write_provisioned_secret("../escape", b"nope")

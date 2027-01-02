@@ -456,10 +456,27 @@ class OperationsWorkspaceAcceptanceTests(unittest.TestCase):
         adaptive_stability_observe(self.db, "rel", 1, "m5", self._bound(incident="rel", status="unhealthy"), NOW + 300)
         item = {"incident": "rel", "generation": 1, "site": "malachov", "device": "dns1", "action_id": "linux_service_start", "enrollment_digest": "c" * 64, "fingerprint": "fp"}
         from resolver.infrastructure.persistence.recovery_memory import adaptive_recovery_finalize_relapse_transaction
+        from resolver.infrastructure.persistence.recovery_memory import adaptive_memory_lookup, adaptive_memory_record
+        adaptive_memory_record(self.db, {
+            "incident": "rel", "generation": 1, "site": "malachov", "device": "dns1", "service": "dns",
+            "fingerprint": "fp", "enrollment_digest": "c" * 64, "outcome_state": "UNVERIFIED",
+            "action_id": "linux_service_start", "dispatch_id": "d1", "evidence_ts": NOW,
+        }, now=NOW)
+        from resolver.infrastructure.persistence.recovery_event_bus import attach_recovery_event_bus
+        bus = attach_recovery_event_bus(self.db)
+        self.addCleanup(bus.request_shutdown)
         result = adaptive_recovery_finalize_relapse_transaction(self.db, item, NOW + 300)
         self.assertTrue(result["transactional"])
         cool = adaptive_cooldown_get(self.db, "malachov", "dns1", "fp", "linux_service_start", "c" * 64, NOW + 301)
         self.assertTrue(cool["active"])
+        found = adaptive_memory_lookup(self.db, site="malachov", device="dns1", fingerprint="fp", enrollment_digest="c" * 64, service="dns", now=NOW + 301)
+        self.assertEqual(found["status"], "OK")
+        self.assertEqual(found["exact"][0]["outcome_state"], "RELAPSED")
+        self.assertFalse(found["exact"][0].get("corrupt"))
+        with sqlite3.connect(self.db) as db:
+            types = [json.loads(row[0]).get("type") for row in db.execute("SELECT body FROM bus_outbox ORDER BY sequence")]
+        self.assertIn("recovery.relapsed", types)
+        self.assertIn("recovery.learning_updated", types)
 
 
 class GeneratedRuntimeAcceptanceTests(unittest.TestCase):

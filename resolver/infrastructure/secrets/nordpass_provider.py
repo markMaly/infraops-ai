@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+import uuid
 from contextlib import closing
 from pathlib import Path
 
@@ -106,6 +107,9 @@ def _coord(environ=None):
     db.execute("CREATE TABLE IF NOT EXISTS nordpass_requests (ts REAL NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS nordpass_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS nordpass_metrics (key TEXT PRIMARY KEY, value REAL NOT NULL)")
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS nordpass_reservations (id TEXT PRIMARY KEY, owner TEXT NOT NULL, expires_at REAL NOT NULL)"
+    )
     db.commit()
     return db
 
@@ -252,30 +256,42 @@ def _circuit_record(success, environ=None):
 def _reserve_budget(environ=None):
     limits = nordpass_limits(environ)
     now = time.time()
+    reservation = uuid.uuid4().hex
+    owner = "%s:%s" % (os.getpid(), threading.get_ident())
+    expires_at = now + float(limits["request_timeout_seconds"])
     with closing(_coord(environ)) as db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("DELETE FROM nordpass_requests WHERE ts<?", (now - 60,))
+        db.execute("DELETE FROM nordpass_reservations WHERE expires_at<=?", (now,))
         used = db.execute("SELECT COUNT(*) FROM nordpass_requests").fetchone()[0]
-        inflight = int((db.execute("SELECT value FROM nordpass_state WHERE key='inflight'").fetchone() or ["0"])[0])
+        inflight = db.execute("SELECT COUNT(*) FROM nordpass_reservations").fetchone()[0]
         if used >= limits["max_requests_per_minute"] or inflight >= limits["max_concurrent_requests"]:
             db.execute("ROLLBACK")
             _metric_add("rate_limited_total", environ=environ)
             raise NordPassProviderError("RATE_LIMITED", retry_after=max(1, 60 - int(now % 60)))
         db.execute("INSERT INTO nordpass_requests(ts) VALUES (?)", (now,))
         db.execute(
+            "INSERT INTO nordpass_reservations(id, owner, expires_at) VALUES (?, ?, ?)",
+            (reservation, owner, expires_at),
+        )
+        db.execute(
             "INSERT INTO nordpass_state(key, value) VALUES ('inflight', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             (str(inflight + 1),),
         )
         db.commit()
+    return reservation
 
 
-def _release_budget(environ=None):
+def _release_budget(reservation, environ=None):
+    if not reservation:
+        return
     with closing(_coord(environ)) as db:
         db.execute("BEGIN IMMEDIATE")
-        inflight = int((db.execute("SELECT value FROM nordpass_state WHERE key='inflight'").fetchone() or ["1"])[0])
+        db.execute("DELETE FROM nordpass_reservations WHERE id=?", (reservation,))
+        inflight = db.execute("SELECT COUNT(*) FROM nordpass_reservations").fetchone()[0]
         db.execute(
             "INSERT INTO nordpass_state(key, value) VALUES ('inflight', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (str(max(0, inflight - 1)),),
+            (str(inflight),),
         )
         db.commit()
 
@@ -364,11 +380,11 @@ def nordpass_run(args, *, timeout=None, environ=None):
         attempt = 0
         while True:
             try:
-                _reserve_budget(environ)
+                reservation = _reserve_budget(environ)
                 try:
                     result = _execute_cli(command, timeout, environ)
                 finally:
-                    _release_budget(environ)
+                    _release_budget(reservation, environ)
                 _circuit_record(True, environ)
                 break
             except NordPassProviderError as exc:

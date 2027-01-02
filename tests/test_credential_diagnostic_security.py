@@ -145,6 +145,99 @@ class CredentialDiagnosticSecurityTests(unittest.TestCase):
         self.assertEqual(_Fixture.hits, [])
         self.assertNotIn("PRIVATE-KEY-MATERIAL", json.dumps(result))
 
+    def test_enrolled_ssh_host_key_is_verified_before_authentication(self):
+        import io
+        import socket
+        import threading
+        import paramiko
+        from resolver.application.use_cases.connection_diagnostics import _ssh_live_probe, ssh_enroll_host_key
+
+        host_key = paramiko.RSAKey.generate(2048)
+        client_key = paramiko.RSAKey.generate(2048)
+        buf = io.StringIO()
+        client_key.write_private_key(buf)
+        private = buf.getvalue()
+
+        class Server(paramiko.ServerInterface):
+            def check_auth_publickey(self, username, key):
+                if key.get_base64() == client_key.get_base64():
+                    return paramiko.AUTH_SUCCESSFUL
+                return paramiko.AUTH_FAILED
+
+            def check_channel_request(self, kind, chanid):
+                return paramiko.OPEN_SUCCEEDED
+
+            def check_channel_exec_request(self, channel, command):
+                channel.send(b"Linux\n")
+                channel.send_exit_status(0)
+                return True
+
+            def get_allowed_auths(self, username):
+                return "publickey"
+
+        sock = socket.socket()
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(5)
+        port = sock.getsockname()[1]
+        stop = threading.Event()
+
+        def serve():
+            sock.settimeout(0.2)
+            while not stop.is_set():
+                try:
+                    conn, _addr = sock.accept()
+                except socket.timeout:
+                    continue
+                def handle(conn=conn):
+                    conn.settimeout(0.4)
+                    try:
+                        incoming = conn.recv(16, socket.MSG_PEEK)
+                    except socket.timeout:
+                        incoming = b""
+                    except OSError:
+                        conn.close()
+                        return
+                    if not incoming.startswith(b"SSH-"):
+                        try:
+                            conn.sendall(b"SSH-2.0-InfraOpsTest\r\n")
+                        except OSError:
+                            pass
+                        conn.close()
+                        return
+                    conn.settimeout(None)
+                    transport = paramiko.Transport(conn)
+                    transport.add_server_key(host_key)
+                    try:
+                        transport.start_server(server=Server())
+                        channel = transport.accept(3)
+                        if channel is not None:
+                            stop.wait(1)
+                    except Exception:
+                        pass
+                    finally:
+                        transport.close()
+                threading.Thread(target=handle, daemon=True).start()
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        self.addCleanup(sock.close)
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(stop.set)
+        store = IntegrationManagementStore(self.db)
+        fingerprint = host_key.get_fingerprint().hex()
+        ssh_enroll_host_key(self.db, "127.0.0.1", port, fingerprint, confirm=True, actor="alice")
+        profile = {"credential_type": "ssh_private_key", "username": "infraops"}
+        matched = _ssh_live_probe("ssh://127.0.0.1:%s" % port, private, profile, store)
+        self.assertTrue(matched["auth_ok"], matched)
+        self.assertTrue(matched["capability_ok"], matched)
+        self.assertEqual(matched["host_fingerprint"], fingerprint)
+        store.ssh_trust_put("127.0.0.1", port, "00" * 16, "trusted")
+        mismatched = _ssh_live_probe("ssh://127.0.0.1:%s" % port, private, profile, store)
+        self.assertFalse(mismatched["auth_ok"])
+        self.assertFalse(mismatched["capability_ok"])
+        self.assertNotEqual(mismatched.get("host_fingerprint"), "00" * 16)
+
     def test_incompatible_ssh_credential_rejected_before_secret_retrieval(self):
         self._profile("api-token", credential_type="api_token", allowed_integrations=["ssh"])
         integration_management_save(

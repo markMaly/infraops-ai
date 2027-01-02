@@ -261,9 +261,19 @@ def _ssh_live_probe(endpoint, secret, profile, store):
             continue
     if key is None or not trust or trust.get("state") != "trusted":
         return evidence
+    expected = str(trust.get("fingerprint") or "")
     client = paramiko.SSHClient()
+
+    class _EnrolledHostKey(paramiko.MissingHostKeyPolicy):
+        def missing_host_key(self, _client, _hostname, remote_key):
+            observed = remote_key.get_fingerprint()
+            observed_text = observed.hex() if hasattr(observed, "hex") else str(observed)
+            evidence["host_fingerprint"] = observed_text
+            if not expected or observed_text != expected:
+                raise paramiko.SSHException("host_key_mismatch")
+
     try:
-        client.set_missing_host_key_policy(paramiko.RejectPolicy())
+        client.set_missing_host_key_policy(_EnrolledHostKey())
         username = (profile or {}).get("username") or "infraops"
         client.connect(host, port=port, username=username, pkey=key, timeout=3, banner_timeout=3, auth_timeout=3, allow_agent=False, look_for_keys=False)
         transport = client.get_transport()
@@ -271,6 +281,10 @@ def _ssh_live_probe(endpoint, secret, profile, store):
         remote = transport.get_remote_server_key() if transport else None
         if remote is not None:
             evidence["host_fingerprint"] = remote.get_fingerprint().hex() if hasattr(remote.get_fingerprint(), "hex") else str(remote.get_fingerprint())
+        if evidence["host_fingerprint"] != expected:
+            evidence["auth_ok"] = False
+            evidence["capability_ok"] = False
+            return evidence
         if evidence["auth_ok"]:
             _stdin, stdout, _stderr = client.exec_command("uname -s", timeout=3)
             evidence["capability_ok"] = bool(stdout.read(64))

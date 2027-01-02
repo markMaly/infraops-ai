@@ -42,6 +42,7 @@ class ObservedBeforeStateAuthorityTests(unittest.TestCase):
         self.assertEqual(rt.mutate(action="fail", dispatch="0" * 64)["status"], "applied")
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), rt.Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
 

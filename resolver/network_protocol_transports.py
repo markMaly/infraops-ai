@@ -379,6 +379,7 @@ class RfcSnmpV3Transport:
             self._target = None
             self._deadline_mono = None
             self._session_used = False
+            thread = self._loop_thread
             self._loop = None
             self._loop_thread = None
         if engine is not None and loop is not None:
@@ -399,6 +400,10 @@ class RfcSnmpV3Transport:
                 loop.call_soon_threadsafe(loop.stop)
             except Exception:
                 pass
+            if thread is not None:
+                thread.join(timeout=2.0)
+            if not loop.is_running() and not loop.is_closed():
+                loop.close()
 
     def __enter__(self) -> "RfcSnmpV3Transport":
         return self
@@ -703,6 +708,10 @@ class MikrotikRestTransport:
                     raise TransportError("mikrotik_redirect_refused")
                 raw = resp.read(1_048_576)
         except urllib.error.HTTPError as exc:
+            try:
+                exc.close()
+            except Exception:
+                pass
             raise TransportError(f"mikrotik_http:{exc.code}") from exc
         except TransportError:
             raise

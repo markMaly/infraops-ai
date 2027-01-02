@@ -31,6 +31,7 @@ class RecoveryTargetTests(unittest.TestCase):
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
+        self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
     def tearDown(self):
