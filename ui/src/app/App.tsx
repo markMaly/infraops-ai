@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { Component, Fragment, lazy, Suspense, useEffect, useMemo, useState, type ErrorInfo, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MantineProvider } from "@mantine/core";
 import { useTranslation } from "react-i18next";
@@ -337,11 +337,30 @@ function Shell() {
   );
 }
 
+class ShellRecovery extends Component<{ children: ReactNode }, { generation: number; failed: boolean }> {
+  state = { generation: 0, failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(_error: Error, _info: ErrorInfo) {
+    queueMicrotask(() => this.setState((current) => ({ failed: false, generation: current.generation + 1 })));
+  }
+
+  render() {
+    if (this.state.failed) return <div className="skeleton" />;
+    return <Fragment key={this.state.generation}>{this.props.children}</Fragment>;
+  }
+}
+
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <MantineProvider defaultColorScheme="dark" withCssVariables={false} withGlobalClasses={false}>
-        <Shell />
+        <ShellRecovery>
+          <Shell />
+        </ShellRecovery>
       </MantineProvider>
     </QueryClientProvider>
   );
