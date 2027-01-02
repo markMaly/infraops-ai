@@ -1,14 +1,14 @@
 """Cache port. Infrastructure registers L1/L2 implementations."""
 
-_CACHE_IMPL = {}
+_WORKSPACE_CACHE_IMPL = {}
 
 
 def bind_cache(**functions):
-    _CACHE_IMPL.update(functions)
+    _WORKSPACE_CACHE_IMPL.update(functions)
 
 
 def invoke_cache(name, *args, **kwargs):
-    fn = _CACHE_IMPL.get(name)
+    fn = _WORKSPACE_CACHE_IMPL.get(name)
     if not callable(fn):
         fn = globals().get(name)
     if not callable(fn):

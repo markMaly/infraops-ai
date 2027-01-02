@@ -120,6 +120,9 @@ def _csp_src(tag: str) -> str:
     bundled = _bundled_csp_sources(tag)
     html = globals().get("HTML")
     if isinstance(html, str) and "/assets/" in html:
+        # Hashed SPA assets are same-origin. 'none' must not sit beside 'self'.
+        if bundled == "'none'":
+            return "'self'"
         return "'self' " + bundled
     return bundled
 

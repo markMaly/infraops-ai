@@ -47,56 +47,56 @@ SECURITY_EVENTS = frozenset({
     "authentication.failed",
 })
 
-_LOCK = threading.RLock()
-_PENDING_TAGS = set()
-_LAST_FLUSH = 0.0
-_DIAGNOSTICS = []
-_WORKER_REVISION = 0
-_MODE = "normal"
-_PREFETCH_CANCEL = threading.Event()
+_CACHE_INVALIDATION_LOCK = threading.RLock()
+_CACHE_INVALIDATION_PENDING_TAGS = set()
+_CACHE_INVALIDATION_LAST_FLUSH = 0.0
+_CACHE_INVALIDATION_DIAGNOSTICS = []
+_CACHE_INVALIDATION_WORKER_REVISION = 0
+_CACHE_INVALIDATION_MODE = "normal"
+_CACHE_INVALIDATION_PREFETCH_CANCEL = threading.Event()
 
 
 def cache_invalidation_diagnostics(limit=20):
-    with _LOCK:
-        return list(_DIAGNOSTICS[-max(1, min(int(limit or 20), 100)):])
+    with _CACHE_INVALIDATION_LOCK:
+        return list(_CACHE_INVALIDATION_DIAGNOSTICS[-max(1, min(int(limit or 20), 100)):])
 
 
 def cache_performance_mode():
-    return _MODE
+    return _CACHE_INVALIDATION_MODE
 
 
 def cache_set_performance_mode(mode):
-    global _MODE
+    global _CACHE_INVALIDATION_MODE
     if mode in ("normal", "incident_storm", "resource_pressure"):
-        _MODE = mode
-    return _MODE
+        _CACHE_INVALIDATION_MODE = mode
+    return _CACHE_INVALIDATION_MODE
 
 
 def cache_prefetch_cancel():
-    _PREFETCH_CANCEL.set()
+    _CACHE_INVALIDATION_PREFETCH_CANCEL.set()
 
 
 def cache_prefetch_reset():
-    _PREFETCH_CANCEL.clear()
+    _CACHE_INVALIDATION_PREFETCH_CANCEL.clear()
 
 
 def cache_prefetch_cancelled():
-    return _PREFETCH_CANCEL.is_set()
+    return _CACHE_INVALIDATION_PREFETCH_CANCEL.is_set()
 
 
-def _record(reason, tags, event_type=None, subject=None):
+def _cache_invalidation_record(reason, tags, event_type=None, subject=None):
     row = {
         "reason": reason,
         "tags": list(tags),
         "event_type": event_type,
         "subject": subject,
         "at": time.time(),
-        "mode": _MODE,
+        "mode": _CACHE_INVALIDATION_MODE,
     }
-    with _LOCK:
-        _DIAGNOSTICS.append(row)
-        if len(_DIAGNOSTICS) > 200:
-            del _DIAGNOSTICS[:-200]
+    with _CACHE_INVALIDATION_LOCK:
+        _CACHE_INVALIDATION_DIAGNOSTICS.append(row)
+        if len(_CACHE_INVALIDATION_DIAGNOSTICS) > 200:
+            del _CACHE_INVALIDATION_DIAGNOSTICS[:-200]
     return row
 
 
@@ -134,9 +134,9 @@ def cache_invalidate_event(event_type, subject=None, payload=None, *, now=None, 
         tags.extend(cache_transitive_tags(topology, payload.get("service")))
     tags = tuple(dict.fromkeys(tags))
     security = event_type in SECURITY_EVENTS or event_type.endswith(".revoked")
-    if not security and _MODE != "normal":
-        with _LOCK:
-            _PENDING_TAGS.update(tags)
+    if not security and _CACHE_INVALIDATION_MODE != "normal":
+        with _CACHE_INVALIDATION_LOCK:
+            _CACHE_INVALIDATION_PENDING_TAGS.update(tags)
         cache_metric_add("cache_invalidation_coalesced_total")
         return {"queued": True, "tags": list(tags), "security": False}
     return cache_flush_invalidation(tags, event_type=event_type, subject=subject, now=stamp)
@@ -149,7 +149,7 @@ def cache_flush_invalidation(tags, *, event_type=None, subject=None, now=None):
     redis = cache_redis_invalidate_tags(tags)
     cache_redis_publish_invalidation({"tags": list(tags), "event_type": event_type, "at": now or time.time()})
     cache_metric_add("cache_invalidation_batches_total")
-    _record("event_invalidation", tags, event_type, subject)
+    _cache_invalidation_record("event_invalidation", tags, event_type, subject)
     elapsed = time.perf_counter() - started
     return {
         "tags": list(tags),
@@ -161,9 +161,9 @@ def cache_flush_invalidation(tags, *, event_type=None, subject=None, now=None):
 
 
 def cache_flush_pending():
-    with _LOCK:
-        tags = tuple(_PENDING_TAGS)
-        _PENDING_TAGS.clear()
+    with _CACHE_INVALIDATION_LOCK:
+        tags = tuple(_CACHE_INVALIDATION_PENDING_TAGS)
+        _CACHE_INVALIDATION_PENDING_TAGS.clear()
     if not tags:
         return {"count": 0}
     return cache_flush_invalidation(tags, event_type="coalesced")
@@ -171,14 +171,14 @@ def cache_flush_pending():
 
 def cache_invalidate_user(user_id, environment=None):
     result = cache_port_clear_scope(environment=environment, user_id=user_id)
-    _record("user_scope", ["user:" + str(user_id)], subject=user_id)
+    _cache_invalidation_record("user_scope", ["user:" + str(user_id)], subject=user_id)
     return result
 
 
 def cache_invalidate_environment(environment):
     result = cache_port_clear_scope(environment=environment)
     cache_redis_invalidate_tags(["dashboard:" + str(environment), "incidents:" + str(environment)])
-    _record("environment_scope", ["environment:" + str(environment)])
+    _cache_invalidation_record("environment_scope", ["environment:" + str(environment)])
     return result
 
 
@@ -206,7 +206,7 @@ def cache_transitive_tags(graph, service, *, limit=64):
         seen.add(current)
         if len(seen) > limit:
             tags.extend(["health", "topology", "dashboard", "recommendations"])
-            _record("traversal_limit", tags, subject=service)
+            _cache_invalidation_record("traversal_limit", tags, subject=service)
             break
         tags.append("service:" + str(current))
         tags.append("dependency:" + str(current))
@@ -225,9 +225,9 @@ def cache_admin_status():
     return {
         "cache": stats,
         "config": {k: v for k, v in cfg.items() if k != "redis_url_configured" or True},
-        "mode": _MODE,
+        "mode": _CACHE_INVALIDATION_MODE,
         "diagnostics": cache_invalidation_diagnostics(10),
-        "prefetch_enabled": cfg["prefetch_enabled"] and _MODE == "normal",
+        "prefetch_enabled": cfg["prefetch_enabled"] and _CACHE_INVALIDATION_MODE == "normal",
         "production_go": False,
         "authority": "none",
         "payloads_exposed": False,
@@ -235,8 +235,8 @@ def cache_admin_status():
 
 
 def cache_observe_revision(worker_revision, current_revision):
-    global _WORKER_REVISION
-    _WORKER_REVISION = int(worker_revision or 0)
+    global _CACHE_INVALIDATION_WORKER_REVISION
+    _CACHE_INVALIDATION_WORKER_REVISION = int(worker_revision or 0)
     if int(current_revision or 0) > int(worker_revision or 0):
         cache_metric_add("cache_revision_mismatches_total")
         cache_metric_add("cache_reconciliation_total")

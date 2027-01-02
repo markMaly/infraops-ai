@@ -1,8 +1,8 @@
 """Prometheus text for cache, SSE, and workspace performance. No high-cardinality labels."""
-from resolver.infrastructure.cache.memory import cache_stats
+from resolver.infrastructure.cache.memory import workspace_cache_stats as cache_stats
 from resolver.infrastructure.cache.redis_cache import cache_redis_stats
 
-_COUNTERS = {
+_WORKSPACE_CACHE_COUNTERS = {
     "sqlite_connections_total": 0,
     "event_delivery_duration_seconds": 0.0,
     "sse_connected_clients": 0,
@@ -18,20 +18,20 @@ _COUNTERS = {
 
 
 def cache_metric_add(name, amount=1):
-    if name not in _COUNTERS:
+    if name not in _WORKSPACE_CACHE_COUNTERS:
         return
-    _COUNTERS[name] = _COUNTERS[name] + amount
+    _WORKSPACE_CACHE_COUNTERS[name] = _WORKSPACE_CACHE_COUNTERS[name] + amount
 
 
 def cache_metric_set(name, value):
-    if name in _COUNTERS:
-        _COUNTERS[name] = value
+    if name in _WORKSPACE_CACHE_COUNTERS:
+        _WORKSPACE_CACHE_COUNTERS[name] = value
 
 
 def cache_metrics_snapshot():
     stats = cache_stats()
     redis = cache_redis_stats()
-    return {**stats, "redis": redis, **_COUNTERS}
+    return {**stats, "redis": redis, **_WORKSPACE_CACHE_COUNTERS}
 
 
 def cache_metrics_text():

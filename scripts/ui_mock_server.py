@@ -624,6 +624,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps({"active_incidents": 1, "production_go": False, "health_statement": "degraded"}).encode(), "application/json")
             if path.startswith("/operations-workspace/cache"):
                 return self._send(200, json.dumps({"cache": {"enabled": True, "hits": 0}, "production_go": False, "payloads_exposed": False}).encode(), "application/json")
+            if path.startswith("/operations-workspace/preferences"):
+                return self._send(200, json.dumps({"revision": 1, "preferences": {"widget_order": ["health", "incidents", "alerts", "recommendations", "recoveries", "wan", "storage", "integrations", "jira", "problems", "cache", "summary"], "widget_hidden": [], "widgets": ["health", "incidents"]}}).encode(), "application/json")
             return self._send(200, json.dumps({"ok": True, "issues": [], "authority": "none"}).encode(), "application/json")
         if path == "/auth/session":
             # Issue a mock admin cookie so subsequent same-origin fetches are credentialed.

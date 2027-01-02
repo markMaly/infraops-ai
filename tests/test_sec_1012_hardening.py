@@ -19,7 +19,10 @@ class Sec1012ContractTests(unittest.TestCase):
             "PASS",
             msg=result.get("findings"),
         )
-        self.assertEqual(result["npm_audit"], "not_applicable_no_package_json")
+        if (ROOT / "ui" / "package.json").is_file() or (ROOT / "package.json").is_file():
+            self.assertEqual(result["npm_audit"], "pass")
+        else:
+            self.assertEqual(result["npm_audit"], "not_applicable_no_package_json")
 
     def test_dockerfile_non_root_and_loopback_default(self):
         text = (ROOT / "staging" / "Dockerfile.agent").read_text(encoding="utf-8")

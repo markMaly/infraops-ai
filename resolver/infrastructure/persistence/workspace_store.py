@@ -269,6 +269,10 @@ def workspace_replay_events(database, after_sequence=0, limit=100):
 
 from resolver.infrastructure.cache import memory as _cache_memory_bind  # noqa: F401
 from resolver.infrastructure.cache import redis_cache as _cache_redis_bind  # noqa: F401
+try:
+    _cache_redis_bind.cache_redis_start_listener()
+except Exception:
+    pass
 from resolver.infrastructure.monitoring import cache_metrics as _cache_metrics_bind  # noqa: F401
 from resolver.application.ports.workspace_store import bind_workspace_store
 from resolver.infrastructure.persistence.workspace_event_bus import (

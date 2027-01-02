@@ -12,6 +12,9 @@ WORKSPACE_LANDINGS = (
 WORKSPACE_WIDGETS = (
     "status", "incidents", "approvals", "quick", "activity", "budget",
     "summary", "favorites", "notifications", "recommendations",
+    "health", "alerts", "recoveries", "wan", "servers", "storage",
+    "docker", "smarthome", "integrations", "credentials", "jira",
+    "problems", "cache", "eventbus",
 )
 _WORKSPACE_PREF_ID = re.compile(r"[A-Za-z0-9_.:@-]{1,128}")
 _WORKSPACE_PREF_SITE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")

@@ -13,7 +13,12 @@ from resolver.application.use_cases.cache_invalidation import cache_invalidate_e
 from resolver.application.use_cases.cache_runtime import cache_aside_get, cache_heal_corrupt
 from resolver.application.use_cases.operations_workspace import operations_workspace_events, operations_workspace_summary
 from resolver.application.use_cases.workspace_event_hub import workspace_event_hub_snapshot, workspace_event_hub_subscribe, workspace_event_hub_unsubscribe
-from resolver.infrastructure.cache.memory import cache_get, cache_memory_reset, cache_set, cache_stats
+from resolver.infrastructure.cache.memory import (
+    workspace_cache_get as cache_get,
+    workspace_cache_memory_reset as cache_memory_reset,
+    workspace_cache_set as cache_set,
+    workspace_cache_stats as cache_stats,
+)
 from resolver.infrastructure.cache import redis_cache as _redis_cache_bind  # noqa: F401
 from resolver.infrastructure.monitoring import cache_metrics as _cache_metrics_bind  # noqa: F401
 from resolver.infrastructure.persistence.workspace_store import workspace_ensure_schema
@@ -120,6 +125,13 @@ class WorkspaceCacheTests(unittest.TestCase):
         snap = workspace_event_hub_snapshot()
         self.assertGreaterEqual(snap["clients"], 1)
         workspace_event_hub_unsubscribe()
+
+    def test_remote_invalidation_clears_local_entry(self):
+        from resolver.infrastructure.cache.redis_cache import cache_redis_apply_invalidation
+        cache_set("dash", {"v": 1}, ttl_seconds=30, tags=("dashboard",), kind="dashboard")
+        self.assertIsNotNone(cache_get("dash"))
+        cache_redis_apply_invalidation({"tags": ["dashboard"]})
+        self.assertIsNone(cache_get("dash"))
 
     def test_stats_bounded(self):
         cache_set("a", {"v": 1}, ttl_seconds=10, kind="dashboard")

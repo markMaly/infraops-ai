@@ -1354,6 +1354,12 @@ def patch_agent(source: str) -> str:
             "JARVIS_OFFLINE = "
             + repr((ROOT / "ui" / "offline.html").read_text(encoding="utf-8"))
             + "\n"
+            "PREMIUM_UX_OVERHAUL = "
+            + repr((ROOT / "ui" / "modules" / "ux-overhaul.js").read_text(encoding="utf-8"))
+            + "\n"
+            "PREMIUM_UX_REACT_CATALOG = "
+            + repr((ROOT / "ui" / "src" / "features" / "infrastructure" / "deviceCatalog.ts").read_text(encoding="utf-8"))
+            + "\n"
         )
         lines[n.lineno - 1 : n.end_lineno] = [pwa]
         source = "".join(lines)

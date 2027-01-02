@@ -180,6 +180,8 @@ def compare_device_catalogs(
     index_ids = extract_device_catalog_ids(index_source)
     overhaul_ids = extract_device_catalog_ids(overhaul_source)
     divergences: list[str] = []
+    if not index_ids or not overhaul_ids:
+        divergences.append("catalog_missing")
     if index_ids != overhaul_ids:
         only_index = sorted(set(index_ids) - set(overhaul_ids))
         only_overhaul = sorted(set(overhaul_ids) - set(index_ids))
@@ -219,11 +221,21 @@ def load_repo_catalog_authority(repo_root: Path | None = None) -> CatalogAuthori
             index = embedded
     if overhaul_path.is_file():
         overhaul = overhaul_path.read_text(encoding="utf-8")
-    elif index:
-        # Built index embeds ux-overhaul.js; catalog authority uses the same owner.
-        overhaul = index
-    if react_catalog.is_file() and "DEVICE_CATALOG" not in index:
+    else:
+        embedded_overhaul = globals().get("PREMIUM_UX_OVERHAUL")
+        if isinstance(embedded_overhaul, str) and embedded_overhaul:
+            overhaul = embedded_overhaul
+        elif index:
+            # Built index embeds ux-overhaul.js; catalog authority uses the same owner.
+            overhaul = index
+    react_source = ""
+    if react_catalog.is_file():
         react_source = react_catalog.read_text(encoding="utf-8")
+    else:
+        embedded_react = globals().get("PREMIUM_UX_REACT_CATALOG")
+        if isinstance(embedded_react, str):
+            react_source = embedded_react
+    if react_source and "DEVICE_CATALOG" not in index:
         react_ids = tuple(re.findall(r'id:\s*"([^"]+)"', react_source))
         overhaul_ids = extract_device_catalog_ids(overhaul)
         # React catalog is the production owner; compare identity sets with the retained catalog source.

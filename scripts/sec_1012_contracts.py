@@ -9,6 +9,8 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -504,6 +506,51 @@ def check_secret_examples() -> list[str]:
     return errors
 
 
+def frontend_package_json() -> Path | None:
+    for candidate in (ROOT / "ui" / "package.json", ROOT / "package.json"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def run_npm_audit() -> tuple[str, list[str]]:
+    """Audit the frontend lockfile when a package.json exists. Fail closed."""
+    package = frontend_package_json()
+    if package is None:
+        return "not_applicable_no_package_json", []
+    npm = shutil.which("npm")
+    if not npm:
+        return "npm_unavailable", ["npm_audit_unavailable"]
+    lock = package.parent / "package-lock.json"
+    if not lock.is_file():
+        return "lockfile_missing", ["npm_audit_lockfile_missing"]
+    try:
+        completed = subprocess.run(
+            [npm, "audit", "--package-lock-only", "--audit-level=high", "--json"],
+            cwd=str(package.parent),
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "npm_audit_failed", ["npm_audit_execution_failed"]
+    payload = {}
+    try:
+        payload = json.loads(completed.stdout or "{}")
+    except json.JSONDecodeError:
+        return "npm_audit_unreadable", ["npm_audit_unreadable"]
+    metadata = payload.get("metadata") or {}
+    vulns = metadata.get("vulnerabilities") or {}
+    high = int(vulns.get("high") or 0)
+    critical = int(vulns.get("critical") or 0)
+    if completed.returncode not in (0, 1):
+        return "npm_audit_failed", ["npm_audit_execution_failed"]
+    if high or critical or completed.returncode == 1:
+        return "vulnerabilities_found", ["npm_audit_high_or_critical"]
+    return "pass", []
+
+
 def review() -> dict:
     findings = []
     for check in (
@@ -519,12 +566,15 @@ def review() -> dict:
     ):
         for code in check():
             findings.append({"check": check.__name__, "code": code})
+    npm_audit, audit_errors = run_npm_audit()
+    for code in audit_errors:
+        findings.append({"check": "run_npm_audit", "code": code})
     return {
         "status": "FAIL" if findings else "PASS",
         "scope": "sec_10_11_12_static_contracts",
         "findings": findings,
         "release_authorized": False,
-        "npm_audit": "not_applicable_no_package_json",
+        "npm_audit": npm_audit,
         "auto_merge": False,
         "auto_deploy": False,
     }
