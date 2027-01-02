@@ -338,8 +338,11 @@ def dependency_discover(database, observations=None, now=None, allow_network=Fal
     if topo_rows is None:
         try:
             with closing(_dependency_sqlite(database)) as db:
-                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topology_observations'").fetchone():
-                    topo_rows = db.execute("SELECT device,relation,peer,source,observed FROM topology_observations ORDER BY observed DESC LIMIT 500").fetchall()
+                from resolver.topology_memory import ensure_topology_observation_schema, topology_neighbor_table
+                ensure_topology_observation_schema(database)
+                table = topology_neighbor_table(db)
+                if table:
+                    topo_rows = db.execute("SELECT device,relation,peer,source,observed FROM %s ORDER BY observed DESC LIMIT 500" % table).fetchall()
                 else:
                     topo_rows = []
         except sqlite3.Error:

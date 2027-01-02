@@ -85,7 +85,7 @@
    workspaceSource.onerror=()=>{
     try{workspaceSource.close();}catch(_e){}
     workspaceSource=null;
-    if(!workspaceReconnect)workspaceReconnect=setTimeout(()=>{workspaceReconnect=null;connectWorkspaceEvents();},15000);
+    if(!workspaceReconnect)workspaceReconnect=setTimeout(()=>{workspaceReconnect=null;connectWorkspaceEvents();},4000);
    };
   }catch(_e){}
  }

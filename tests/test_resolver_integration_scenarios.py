@@ -74,8 +74,8 @@ class CrossModuleTests(unittest.TestCase):
         graph = topology_graph_snapshot(db)
         self.assertEqual(graph["nodes"], [])
         with sqlite3.connect(db) as conn:
-            host = conn.execute("SELECT ip FROM topology_host_observations").fetchone()
-            cols = {row[1] for row in conn.execute("PRAGMA table_info(topology_observations)")}
+            host = conn.execute("SELECT ip FROM topology_observations").fetchone()
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(topology_neighbor_observations)")}
         self.assertEqual(host[0], "192.0.2.8")
         self.assertIn("device", cols)
 

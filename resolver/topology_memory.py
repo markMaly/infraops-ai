@@ -6,26 +6,56 @@ import sqlite3
 import time
 from contextlib import closing
 
-def ensure_topology_observation_schema(database):
-    """Keep neighbor observations separate from the legacy host-lookup table.
+_NEIGHBOR_DDL = (
+    "CREATE TABLE IF NOT EXISTS {table} ("
+    "device TEXT,relation TEXT,peer TEXT,source TEXT,observed REAL,"
+    "PRIMARY KEY(device,relation,peer,source))"
+)
 
-    Startup still creates topology_observations(ip, observed, evidence). The graph
-    reader expects device/relation/peer/source. Rename the legacy table before
-    creating the neighbor schema so /topology does not fail on a missing column.
+
+def _table_columns(db, table):
+    return {item[1] for item in db.execute("PRAGMA table_info(%s)" % table)}
+
+
+def _table_exists(db, table):
+    return db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (table,),
+    ).fetchone() is not None
+
+
+def topology_neighbor_table(db):
+    """Return the neighbor-observation table, or None when only host lookup exists."""
+    if _table_exists(db, "topology_neighbor_observations") and "device" in _table_columns(db, "topology_neighbor_observations"):
+        return "topology_neighbor_observations"
+    if _table_exists(db, "topology_observations") and "device" in _table_columns(db, "topology_observations"):
+        return "topology_observations"
+    return None
+
+
+def ensure_topology_observation_schema(database):
+    """Keep reviewed host-lookup SQL on topology_observations.
+
+    Startup still creates topology_observations(ip, observed, evidence). Neighbor
+    rows use that name only when the host-lookup schema is absent. Otherwise they
+    use topology_neighbor_observations so locate_host keeps its reviewed body.
     """
     with closing(sqlite3.connect(database)) as db, db:
-        row = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topology_observations'").fetchone()
-        if row:
-            cols = {item[1] for item in db.execute("PRAGMA table_info(topology_observations)")}
-            if "device" not in cols:
-                host = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topology_host_observations'").fetchone()
-                if host:
-                    db.execute("INSERT OR IGNORE INTO topology_host_observations(ip, observed, evidence) SELECT ip, observed, evidence FROM topology_observations")
-                    db.execute("DROP TABLE topology_observations")
-                else:
-                    db.execute("ALTER TABLE topology_observations RENAME TO topology_host_observations")
-        db.execute("CREATE TABLE IF NOT EXISTS topology_observations (device TEXT,relation TEXT,peer TEXT,source TEXT,observed REAL,PRIMARY KEY(device,relation,peer,source))")
-        db.execute("CREATE TABLE IF NOT EXISTS topology_host_observations (ip TEXT PRIMARY KEY, observed REAL NOT NULL, evidence TEXT NOT NULL)")
+        # A previous migration renamed the host table. Put it back before graph reads.
+        if _table_exists(db, "topology_host_observations"):
+            if _table_exists(db, "topology_observations") and "device" in _table_columns(db, "topology_observations"):
+                if not _table_exists(db, "topology_neighbor_observations"):
+                    db.execute("ALTER TABLE topology_observations RENAME TO topology_neighbor_observations")
+                db.execute("ALTER TABLE topology_host_observations RENAME TO topology_observations")
+            elif not _table_exists(db, "topology_observations"):
+                db.execute("ALTER TABLE topology_host_observations RENAME TO topology_observations")
+        if _table_exists(db, "topology_observations") and "device" not in _table_columns(db, "topology_observations"):
+            db.execute(_NEIGHBOR_DDL.format(table="topology_neighbor_observations"))
+            return
+        if not _table_exists(db, "topology_observations"):
+            db.execute(_NEIGHBOR_DDL.format(table="topology_observations"))
+        elif "device" not in _table_columns(db, "topology_observations"):
+            db.execute(_NEIGHBOR_DDL.format(table="topology_neighbor_observations"))
 
 
 class TopologyMemory:
@@ -43,10 +73,16 @@ class TopologyMemory:
         if not 0<stamp<=time.time()+5:
             raise ValueError("Invalid observation time")
         with closing(sqlite3.connect(self.database)) as db,db:
-            db.execute("INSERT INTO topology_observations VALUES (?,?,?,?,?) ON CONFLICT(device,relation,peer,source) DO UPDATE SET observed=MAX(observed,excluded.observed)",(device,relation,peer,source,stamp))
+            table = topology_neighbor_table(db)
+            if table is None:
+                raise ValueError("Neighbor observation schema unavailable")
+            db.execute("INSERT INTO %s VALUES (?,?,?,?,?) ON CONFLICT(device,relation,peer,source) DO UPDATE SET observed=MAX(observed,excluded.observed)" % table,(device,relation,peer,source,stamp))
     def recent(self,device,max_age=3600):
         with closing(sqlite3.connect(self.database)) as db:
-            return [dict(zip(("device","relation","peer","source","observed"),row)) for row in db.execute("SELECT * FROM topology_observations WHERE device=? AND observed>=? ORDER BY observed DESC LIMIT 100",(device,time.time()-max_age))]
+            table = topology_neighbor_table(db)
+            if table is None:
+                return []
+            return [dict(zip(("device","relation","peer","source","observed"),row)) for row in db.execute("SELECT * FROM %s WHERE device=? AND observed>=? ORDER BY observed DESC LIMIT 100" % table,(device,time.time()-max_age))]
 
 def enrolled_infrastructure_observations(database,now=None):
     """Project administrator enrollments into observational twin edges. Never physical proof."""

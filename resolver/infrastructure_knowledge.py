@@ -111,8 +111,10 @@ def infrastructure_knowledge(database,fingerprint,device=None,now=None):
                     except (ValueError,TypeError,AttributeError):
                         continue
         if isinstance(device,str) and 0<len(device)<=128:
-            if "topology_observations" in tables:
-                rows=db.execute("SELECT device,relation,peer,source,observed FROM topology_observations WHERE (device=? OR peer=? OR substr(device,1,length(?)+1)=?||'/') AND observed BETWEEN ? AND ? ORDER BY observed DESC LIMIT 20",(device,device,device,device,now-3600,now+5))
+            from resolver.topology_memory import topology_neighbor_table
+            neighbor = topology_neighbor_table(db)
+            if neighbor:
+                rows=db.execute("SELECT device,relation,peer,source,observed FROM %s WHERE (device=? OR peer=? OR substr(device,1,length(?)+1)=?||'/') AND observed BETWEEN ? AND ? ORDER BY observed DESC LIMIT 20" % neighbor,(device,device,device,device,now-3600,now+5))
                 result["topology"]=[dict(zip(("device","relation","peer","source","observed"),row)) for row in rows]
             if "config_drift_events" in tables:
                 rows=db.execute("SELECT added,removed,first_observed FROM config_drift_events WHERE device=? AND changed=1 AND first_observed BETWEEN ? AND ? ORDER BY first_observed DESC LIMIT 10",(device,now-86400,now))
