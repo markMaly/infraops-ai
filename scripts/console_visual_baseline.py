@@ -7,7 +7,10 @@ import struct
 import zlib
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:  # pragma: no cover - unit job has no Playwright
+    sync_playwright = None
 
 from scripts.ui_mock_server import start_mock_server
 
@@ -101,6 +104,8 @@ def diff_ratio(left: Path, right: Path) -> float:
 
 
 def capture(directory: Path) -> None:
+    if sync_playwright is None:
+        raise RuntimeError("playwright_missing")
     directory.mkdir(parents=True, exist_ok=True)
     server, base = start_mock_server()
     try:

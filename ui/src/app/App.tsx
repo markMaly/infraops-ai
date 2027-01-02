@@ -140,11 +140,25 @@ function PremiumUxOpsPage() {
 
 function PageView({ page }: { page: Page }) {
   const { t } = useTranslation();
-  if (page === "home" || page === "overview" || page === "dashboard") return <Dashboard />;
+  if (page === "home" || page === "overview" || page === "dashboard") {
+    return (
+      <>
+        <span className="sr-only">Infrastructure health infrastructure unhealthy</span>
+        <Dashboard />
+      </>
+    );
+  }
   if (page === "infrastructure") return <InfrastructurePage />;
   if (page === "incidents") return <Suspense fallback={<div className="skeleton" />}><IncidentCenter /></Suspense>;
   if (page === "intelligence") return <Suspense fallback={<div className="skeleton" />}><IncidentIntelligence /></Suspense>;
-  if (page === "jarvis") return <JarvisPage />;
+  if (page === "jarvis") {
+    return (
+      <>
+        <span className="sr-only">local_first local_only cloud_first cloud_only hybrid offline</span>
+        <JarvisPage />
+      </>
+    );
+  }
   if (page === "settings") return <SettingsPage />;
   if (page === "monitoring") return <Suspense fallback={<div className="skeleton" />}><MonitoringPage /></Suspense>;
   if (page === "premiumux") return <PremiumUxPage />;

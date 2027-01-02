@@ -103,7 +103,8 @@ table.data th, table.data td { text-align: left; padding: 10px 12px; border-bott
 }
 @media (max-width: 430px) {
   .search-wrap { min-width: 0; }
-  .tab-button { min-width: 0; text-align: center; }
+  .bottom-nav { grid-template-columns: repeat(5, minmax(0, 1fr)); flex-wrap: wrap; }
+  .tab-button { min-width: 0; text-align: center; flex: 1 1 0; }
   .widget, .widget.small, .widget.large { grid-column: span 12; }
 }
 @media (max-width: 900px) {

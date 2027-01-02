@@ -1,6 +1,7 @@
 """Cache isolation, invalidation races, and dashboard read-path behavior."""
 from __future__ import annotations
 
+import importlib
 import os
 import tempfile
 import threading
@@ -8,24 +9,76 @@ import time
 import unittest
 from pathlib import Path
 
-from resolver.application.services.cache_policy import cache_build_key, cache_kind_allowed
-from resolver.application.use_cases.cache_invalidation import cache_invalidate_event, cache_tags_for_event, cache_transitive_tags
-from resolver.application.use_cases.cache_runtime import cache_aside_get, cache_get_many, cache_heal_corrupt, cache_set_many
-from resolver.application.use_cases.operations_workspace import operations_workspace_events, operations_workspace_summary
-from resolver.application.use_cases.workspace_event_hub import workspace_event_hub_snapshot, workspace_event_hub_subscribe, workspace_event_hub_unsubscribe
-from resolver.infrastructure.cache.memory import (
-    workspace_cache_get as cache_get,
-    workspace_cache_memory_reset as cache_memory_reset,
-    workspace_cache_set as cache_set,
-    workspace_cache_stats as cache_stats,
-)
-from resolver.infrastructure.cache import redis_cache as _redis_cache_bind  # noqa: F401
-from resolver.infrastructure.monitoring import cache_metrics as _cache_metrics_bind  # noqa: F401
-from resolver.infrastructure.persistence.workspace_store import workspace_ensure_schema
+cache_build_key = None
+cache_kind_allowed = None
+cache_invalidate_event = None
+cache_tags_for_event = None
+cache_transitive_tags = None
+cache_aside_get = None
+cache_get_many = None
+cache_heal_corrupt = None
+cache_set_many = None
+operations_workspace_events = None
+operations_workspace_summary = None
+workspace_event_hub_snapshot = None
+workspace_event_hub_subscribe = None
+workspace_event_hub_unsubscribe = None
+cache_get = None
+cache_memory_reset = None
+cache_set = None
+cache_stats = None
+cache_redis_apply_invalidation = None
+workspace_ensure_schema = None
+
+
+def bind_unit_cache():
+    """Bind the live cache ports after any earlier test drops resolver modules."""
+    global cache_build_key, cache_kind_allowed
+    global cache_invalidate_event, cache_tags_for_event, cache_transitive_tags
+    global cache_aside_get, cache_get_many, cache_heal_corrupt, cache_set_many
+    global operations_workspace_events, operations_workspace_summary
+    global workspace_event_hub_snapshot, workspace_event_hub_subscribe, workspace_event_hub_unsubscribe
+    global cache_get, cache_memory_reset, cache_set, cache_stats
+    global cache_redis_apply_invalidation, workspace_ensure_schema
+
+    policy = importlib.import_module("resolver.application.services.cache_policy")
+    invalidation = importlib.import_module("resolver.application.use_cases.cache_invalidation")
+    memory = importlib.import_module("resolver.infrastructure.cache.memory")
+    redis_cache = importlib.import_module("resolver.infrastructure.cache.redis_cache")
+    importlib.import_module("resolver.infrastructure.monitoring.cache_metrics")
+    runtime = importlib.import_module("resolver.application.use_cases.cache_runtime")
+    workspace = importlib.import_module("resolver.application.use_cases.operations_workspace")
+    hub = importlib.import_module("resolver.application.use_cases.workspace_event_hub")
+    store = importlib.import_module("resolver.infrastructure.persistence.workspace_store")
+
+    cache_build_key = policy.cache_build_key
+    cache_kind_allowed = policy.cache_kind_allowed
+    cache_invalidate_event = invalidation.cache_invalidate_event
+    cache_tags_for_event = invalidation.cache_tags_for_event
+    cache_transitive_tags = invalidation.cache_transitive_tags
+    cache_aside_get = runtime.cache_aside_get
+    cache_get_many = runtime.cache_get_many
+    cache_heal_corrupt = runtime.cache_heal_corrupt
+    cache_set_many = runtime.cache_set_many
+    operations_workspace_events = workspace.operations_workspace_events
+    operations_workspace_summary = workspace.operations_workspace_summary
+    workspace_event_hub_snapshot = hub.workspace_event_hub_snapshot
+    workspace_event_hub_subscribe = hub.workspace_event_hub_subscribe
+    workspace_event_hub_unsubscribe = hub.workspace_event_hub_unsubscribe
+    cache_get = memory.workspace_cache_get
+    cache_memory_reset = memory.workspace_cache_memory_reset
+    cache_set = memory.workspace_cache_set
+    cache_stats = memory.workspace_cache_stats
+    cache_redis_apply_invalidation = redis_cache.cache_redis_apply_invalidation
+    workspace_ensure_schema = store.workspace_ensure_schema
+
+
+bind_unit_cache()
 
 
 class WorkspaceCacheTests(unittest.TestCase):
     def setUp(self):
+        bind_unit_cache()
         cache_memory_reset()
         self.tmp = tempfile.TemporaryDirectory()
         self.db = str(Path(self.tmp.name) / "cache.db")
@@ -150,7 +203,6 @@ class WorkspaceCacheTests(unittest.TestCase):
         self.assertNotIn("missing", found)
 
     def test_remote_invalidation_clears_local_entry(self):
-        from resolver.infrastructure.cache.redis_cache import cache_redis_apply_invalidation
         cache_set("dash", {"v": 1}, ttl_seconds=30, tags=("dashboard",), kind="dashboard")
         self.assertIsNotNone(cache_get("dash"))
         cache_redis_apply_invalidation({"tags": ["dashboard"]})

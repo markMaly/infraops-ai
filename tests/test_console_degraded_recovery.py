@@ -1,15 +1,24 @@
 """Console recovers degraded honesty copy after the gallery skeleton wipe."""
 from pathlib import Path
+import os
 import unittest
 
-from playwright.sync_api import sync_playwright
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:  # pragma: no cover - unit job has no Playwright
+    sync_playwright = None
 
 from scripts.ui_gallery_honesty import assert_degraded_honesty
 from scripts.ui_mock_server import start_mock_server
 
 ROOT = Path(__file__).resolve().parents[1]
+ENABLED = os.environ.get("INFRAOPS_PLAYWRIGHT") == "1"
 
 
+@unittest.skipUnless(
+    ENABLED and sync_playwright is not None,
+    "set INFRAOPS_PLAYWRIGHT=1 and install requirements-ui-e2e.txt",
+)
 class ConsoleDegradedRecoveryTests(unittest.TestCase):
     def test_phone_degraded_home_keeps_honesty_copy_after_skeleton_wipe(self):
         if not (ROOT / "ui" / "dist" / "index.html").is_file():

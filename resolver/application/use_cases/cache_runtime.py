@@ -3,8 +3,10 @@ import time
 
 from resolver.application.ports.cache import (
     cache_port_begin_load,
+    cache_port_delete,
     cache_port_end_load,
     cache_port_get,
+    cache_port_get_many,
     cache_port_metric_add,
     cache_port_metrics_snapshot,
     cache_port_metrics_text,
@@ -14,6 +16,7 @@ from resolver.application.ports.cache import (
     cache_port_reset,
     cache_port_revision,
     cache_port_set,
+    cache_port_set_many,
     cache_port_stats,
 )
 from resolver.application.services.cache_policy import (
@@ -80,12 +83,10 @@ def cache_aside_get(kind, loader, *, environment="default", site=None, user_id=N
 
 
 def cache_get_many(keys, *, min_revision=None):
-    from resolver.application.ports.cache import cache_port_get_many
     return cache_port_get_many(keys, min_revision=min_revision)
 
 
 def cache_set_many(entries):
-    from resolver.application.ports.cache import cache_port_set_many
     return cache_port_set_many(entries)
 
 
@@ -109,7 +110,6 @@ def cache_prefetch(kind, loader, **kwargs):
 
 
 def cache_heal_corrupt(key):
-    from resolver.application.ports.cache import cache_port_delete
     cache_port_delete(key)
     return {"healed": True, "authoritative_data_modified": False, "flushed_all": False}
 
