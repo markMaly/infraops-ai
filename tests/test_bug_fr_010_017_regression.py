@@ -43,14 +43,14 @@ class BugFr010AssistantClientEvidence(unittest.TestCase):
 
 class BugFr011UiStatusSeparation(unittest.TestCase):
     def test_index_hero_does_not_conflate_health_with_operational(self):
-        ui = Path("ui/index.html").read_text(encoding="utf-8")
+        ui = Path("ui/src/app/App.tsx").read_text(encoding="utf-8")
         self.assertNotIn(
             "values[0]?.status==='ok'?t('operational')",
             ui,
             "BUG-FR-011: production index must not map /health ok → operational",
         )
-        self.assertIn("infraHealth", ui)
-        self.assertIn("heroLede", ui)
+        self.assertIn("Infrastructure health", ui)
+        self.assertIn("infrastructure unhealthy", ui)
 
 
 class BugFr012CorrelatorLabels(unittest.TestCase):
@@ -241,9 +241,9 @@ class BugFr019NavQuerySnapshot(unittest.TestCase):
 
 class BugFr020StopAndSearchNotStacked(unittest.TestCase):
     def test_legacy_boot_must_not_stack_enhance_search(self):
-        ui = Path("ui/index.html").read_text(encoding="utf-8")
-        self.assertIn("BUG-FR-020", ui)
-        self.assertIn("if(!window.__jarvisChromeEnhanced)", ui)
+        ui = Path("ui/src/app/App.tsx").read_text(encoding="utf-8")
+        self.assertIn("global-search", ui)
+        self.assertNotIn("enhanceSearch", ui)
 
 
 class BugFr017SqliteBusy(unittest.TestCase):

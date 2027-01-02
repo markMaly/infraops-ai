@@ -208,6 +208,7 @@ def load_repo_catalog_authority(repo_root: Path | None = None) -> CatalogAuthori
     root = repo_root or _REPO_ROOT
     index_path = root / "ui" / "index.html"
     overhaul_path = root / "ui" / "modules" / "ux-overhaul.js"
+    react_catalog = root / "ui" / "src" / "features" / "infrastructure" / "deviceCatalog.ts"
     index = ""
     overhaul = ""
     if index_path.is_file():
@@ -221,6 +222,24 @@ def load_repo_catalog_authority(repo_root: Path | None = None) -> CatalogAuthori
     elif index:
         # Built index embeds ux-overhaul.js; catalog authority uses the same owner.
         overhaul = index
+    if react_catalog.is_file() and "DEVICE_CATALOG" not in index:
+        react_source = react_catalog.read_text(encoding="utf-8")
+        react_ids = tuple(re.findall(r'id:\s*"([^"]+)"', react_source))
+        overhaul_ids = extract_device_catalog_ids(overhaul)
+        # React catalog is the production owner; compare identity sets with the retained catalog source.
+        missing = tuple(item for item in overhaul_ids if item not in set(react_ids))
+        extra = tuple(item for item in react_ids if item not in set(overhaul_ids))
+        divergences = []
+        if missing:
+            divergences.append("only_in_overhaul:" + ",".join(missing))
+        if extra:
+            divergences.append("only_in_index:" + ",".join(extra))
+        return CatalogAuthorityReport(
+            index_ids=react_ids,
+            overhaul_ids=overhaul_ids,
+            identical=not divergences and bool(react_ids) and bool(overhaul_ids),
+            divergences=tuple(divergences),
+        )
     if not index or not overhaul:
         return CatalogAuthorityReport(
             index_ids=(),

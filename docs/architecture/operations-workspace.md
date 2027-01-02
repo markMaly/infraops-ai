@@ -28,6 +28,8 @@ Workspace HTTP handlers require a verified request identity. Preferences, search
 
 Workspace domain events are published through the existing SQLite Event Bus. Occurrence identity keeps HEALTHY → DEGRADED → HEALTHY as distinct events, and replaying the final occurrence does not duplicate effects.
 
+Dashboard GET reads projections and optional L1/L2 cache. Recurring-problem detection on the read path does not persist or publish. Cache invalidation is event-driven; TTL is a fallback. Redis is optional. SSE clients share one notification hub and do not drain projections while idle. The production UI is the React console built by `scripts/build_ui.py`; Node.js is required only at build time.
+
 ## Safety
 
 Adaptive recovery stays `DISABLED` by default. Stability checkpoints remain 300 and 1800 seconds. Historical success never authorizes execution. NOC mode is read-only for state-changing actions. `production_go` remains false.

@@ -29,7 +29,7 @@ def _load_incidents(database):
     with workspace_sqlite(database) as db:
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not rows and "incidents" in tables:
-            for row in db.execute("SELECT id,event,state,created,updated FROM incidents ORDER BY updated DESC LIMIT 50"):
+            for row in db.execute("SELECT id,event,state,created,updated FROM incidents ORDER BY updated DESC"):
                 event = {}
                 try:
                     event = json.loads(row["event"]) if isinstance(row["event"], str) else {}
@@ -48,7 +48,6 @@ def _load_incidents(database):
             select += " FROM resolver_cases"
             if updated_col:
                 select += " ORDER BY " + updated_col + " DESC"
-            select += " LIMIT 50"
             try:
                 for row in db.execute(select):
                     ident = row["id"]
@@ -121,11 +120,26 @@ def operations_workspace_summary(database, *, user_id, environment="default", no
             row["dependency_impact"] = 1
             row["shared_upstream"] = True
         row["affected_count"] = max(1, len([n for n in (graph.get("nodes") or []) if n.get("id") in (root.get("grouped_symptoms") or [])]) or row.get("affected_count") or 1)
-    rec = recurring_problem_detect(database, now=stamp)
+    cached_projection = None
+    rec = recurring_problem_detect(database, now=stamp, persist=False)
     recurring_keys = {str(item.get("service") or item.get("fingerprint")) for item in rec.get("problems") or []}
     for row in open_incidents:
         row["recurring"] = str(row.get("service") or row.get("fingerprint") or "") in recurring_keys
     ranked = incident_priority_rank(open_incidents, now=stamp)
+    try:
+        from resolver.application.use_cases.workspace_projections import workspace_projection_get, workspace_projection_rebuild
+        cached_projection = workspace_projection_get(database, "dashboard_summary", environment or "default")
+        if cached_projection is None:
+            workspace_projection_rebuild(
+                database,
+                environment=environment or "default",
+                incidents=incidents,
+                health=health,
+                problems=rec.get("problems") or [],
+                now=stamp,
+            )
+    except Exception:
+        cached_projection = None
     top = ranked[0] if ranked else None
     history = incident_similarity_match(database, top) if top else {"matches": [], "classification": "INSUFFICIENT_EVIDENCE"}
     ranking = resolution_ranking_for_incident(database, {**(top or {}), "shared_upstream": bool(root.get("probable_root_cause")), "service": (top or {}).get("service") or ("dns" if root.get("probable_root_cause") else None)}, graph=graph, health=health, now=stamp) if top else {"candidates": []}
@@ -185,6 +199,8 @@ def operations_workspace_summary(database, *, user_id, environment="default", no
         "invented_history": False,
         "authority": "none",
         "observed_at": stamp,
+        "read_path_business_writes": False,
+        "projection_revision": None if not cached_projection else cached_projection.get("revision"),
     }
 
 
@@ -237,17 +253,33 @@ def operations_workspace_jira_sync(database, client=None, project=None):
     return jira_history_sync(database, client, project)
 
 
-def _redact_inaccessible_jira(database, payload):
+def _jira_visibility_map(database, keys):
+    keys = [key for key in keys if key]
+    if not keys:
+        return {}
+    placeholders = ",".join("?" for _ in keys)
+    with workspace_sqlite(database) as db:
+        rows = db.execute(
+            "SELECT issue_key, accessible FROM jira_history_issues WHERE issue_key IN (" + placeholders + ")",
+            list(keys),
+        ).fetchall()
+    return {row["issue_key"]: bool(row["accessible"]) for row in rows}
+
+
+def _candidate_jira_key(payload):
     if not isinstance(payload, dict):
-        return payload
+        return None
     key = payload.get("issue_key") or payload.get("jira_problem_key")
     subject = payload.get("subject")
-    candidate = key or (subject if isinstance(subject, str) and "-" in subject else None)
+    return key or (subject if isinstance(subject, str) and "-" in subject else None)
+
+
+def _redact_payload(payload, visibility):
+    candidate = _candidate_jira_key(payload)
     if not candidate:
         return payload
-    with workspace_sqlite(database) as db:
-        row = db.execute("SELECT accessible FROM jira_history_issues WHERE issue_key=?", (candidate,)).fetchone()
-    if row is not None and not row["accessible"]:
+    accessible = visibility.get(candidate)
+    if accessible is False:
         redacted = dict(payload)
         for field in ("issue_key", "jira_problem_key", "summary", "description", "comments"):
             if field in redacted:
@@ -257,11 +289,28 @@ def _redact_inaccessible_jira(database, payload):
     return payload
 
 
+def _redact_inaccessible_jira(database, payload):
+    if not isinstance(payload, dict):
+        return payload
+    candidate = _candidate_jira_key(payload)
+    visibility = _jira_visibility_map(database, [candidate] if candidate else [])
+    return _redact_payload(payload, visibility)
+
+
 def operations_workspace_events(database, cursor=0, *, user_id=None, environment=None):
-    snapshot = workspace_event_snapshot(database, after_sequence=cursor)
+    snapshot = workspace_event_snapshot(database, after_sequence=cursor, consume=False)
     events = []
+    pending = []
+    keys = []
     for event in snapshot.get("events") or []:
-        payload = _redact_inaccessible_jira(database, {**(event.get("payload") or {}), "subject": event.get("subject")})
+        payload = {**(event.get("payload") or {}), "subject": event.get("subject")}
+        pending.append((event, payload))
+        candidate = _candidate_jira_key(payload)
+        if candidate:
+            keys.append(candidate)
+    visibility = _jira_visibility_map(database, keys)
+    for event, payload in pending:
+        payload = _redact_payload(payload, visibility)
         if environment and isinstance(event.get("payload"), dict) and event["payload"].get("environment") not in (None, "", environment, "default"):
             continue
         events.append({**event, "payload": payload, "user_id": user_id, "environment": environment})
@@ -276,8 +325,15 @@ def operations_workspace_timeline(database, **kwargs):
     environment = kwargs.pop("environment", None)
     timeline = unified_incident_timeline(database, **kwargs)
     events = []
-    for event in timeline.get("events") or []:
-        evidence = _redact_inaccessible_jira(database, event.get("evidence") or {})
+    keys = []
+    raw_events = list(timeline.get("events") or [])
+    for event in raw_events:
+        candidate = _candidate_jira_key(event.get("evidence") or {})
+        if candidate:
+            keys.append(candidate)
+    visibility = _jira_visibility_map(database, keys)
+    for event in raw_events:
+        evidence = _redact_payload(event.get("evidence") or {}, visibility)
         if environment and evidence.get("environment") not in (None, "", "default", environment):
             continue
         events.append({**event, "evidence": evidence})

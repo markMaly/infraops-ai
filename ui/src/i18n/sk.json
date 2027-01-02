@@ -1,0 +1,19 @@
+{
+  "app": "JARVIS",
+  "home": "Domov",
+  "overview": "Prehľad",
+  "incidents": "Opravy",
+  "infrastructure": "Infra",
+  "jarvis": "JARVIS",
+  "settings": "Nastavenia",
+  "more": "Viac",
+  "search": "Hľadať",
+  "unhealthy": "infrastructure unhealthy",
+  "health": "Infrastructure health",
+  "capacity": "Capacity forecasts",
+  "pic": "Personal Intelligence Center",
+  "savePrefs": "Save my preferences",
+  "displayName": "Display name",
+  "workspace": "Workspace label",
+  "density": "Layout density"
+}

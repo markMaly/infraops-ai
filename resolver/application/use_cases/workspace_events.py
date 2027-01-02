@@ -123,6 +123,13 @@ def workspace_publish_event(database, event_type, subject, payload=None, *, corr
         except Exception as exc:
             workspace_mark_event_processed(database, stored["event_id"], ok=False, error=type(exc).__name__, now=stamp)
             return {**stored, "event": contract, "bus_published": False, "authority": "none"}
+    try:
+        from resolver.application.use_cases.cache_invalidation import cache_invalidate_event
+        from resolver.application.use_cases.workspace_event_hub import workspace_event_hub_notify
+        cache_invalidate_event(event_type, subject, body, now=stamp)
+        workspace_event_hub_notify(stored.get("sequence"))
+    except Exception:
+        pass
     return {**stored, "event": contract, "bus_published": published, "authority": "none"}
 
 
@@ -158,13 +165,20 @@ def workspace_consume_pending(database, now=None):
                     ("workspace.projection", last, stamp),
                 )
         processed += batch
+        if batch:
+            try:
+                from resolver.application.use_cases.workspace_projections import workspace_projection_apply_event
+                workspace_projection_apply_event(database, {"sequence": last}, now=stamp)
+            except Exception:
+                pass
         if batch < 50:
             break
     return {"processed": processed, "cursor": last, "authority": "none"}
 
 
-def workspace_event_snapshot(database, after_sequence=0, limit=100):
-    workspace_consume_pending(database)
+def workspace_event_snapshot(database, after_sequence=0, limit=100, consume=True):
+    if consume:
+        workspace_consume_pending(database)
     events = workspace_replay_events(database, after_sequence=after_sequence, limit=limit)
     cursor = events[-1]["sequence"] if events else after_sequence
     return {

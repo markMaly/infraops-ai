@@ -117,12 +117,58 @@ def jira_history_normalize_issue(issue, *, include_description=False, include_co
     }
 
 
+def _jira_content_tuple(record, project, accessible, permission_scope):
+    return (
+        record["issue_key"], project, record.get("summary"), record.get("status"), record.get("resolution"),
+        record.get("issue_type"), record.get("priority"), json.dumps(record.get("components") or []),
+        json.dumps(record.get("labels") or []), record.get("created"), record.get("resolved"), record.get("updated"),
+        record.get("fingerprint"), record.get("service"), record.get("environment"), record.get("site"),
+        record.get("root_cause"), record.get("error_signature"), record.get("recovery_action"),
+        record.get("outcome_state"), record.get("description"), json.dumps(record.get("comments") or []),
+        1 if accessible else 0, permission_scope,
+    )
+
+
+def _jira_row_unchanged(row, record, accessible, permission_scope):
+    if row is None:
+        return False
+    current = (
+        row["summary"], row["status"], row["resolution"], row["issue_type"], row["priority"],
+        row["components"], row["labels"], row["created"], row["resolved"], row["updated"],
+        row["fingerprint"], row["service"], row["environment"], row["site"], row["root_cause"],
+        row["error_signature"], row["recovery_action"], row["outcome_state"], row["description"],
+        row["comments"], int(row["accessible"] or 0), row["permission_scope"],
+    )
+    incoming = (
+        record.get("summary"), record.get("status"), record.get("resolution"), record.get("issue_type"),
+        record.get("priority"), json.dumps(record.get("components") or []), json.dumps(record.get("labels") or []),
+        record.get("created"), record.get("resolved"), record.get("updated"), record.get("fingerprint"),
+        record.get("service"), record.get("environment"), record.get("site"), record.get("root_cause"),
+        record.get("error_signature"), record.get("recovery_action"), record.get("outcome_state"),
+        record.get("description"), json.dumps(record.get("comments") or []), 1 if accessible else 0, permission_scope,
+    )
+    return current == incoming
+
+
 def jira_history_upsert(database, project, record, *, accessible=True, permission_scope="enrolled", now=None):
+    return jira_history_upsert_batch(
+        database, project, [record], accessible=accessible, permission_scope=permission_scope, now=now
+    )["keys"][0]
+
+
+def jira_history_upsert_batch(database, project, records, *, accessible=True, permission_scope="enrolled", now=None):
     workspace_ensure_schema(database)
     stamp = time.time() if now is None else now
-    with workspace_sqlite(database) as db, db:
-        result = db.execute(
-            """INSERT INTO jira_history_issues(
+    keys = [record["issue_key"] for record in records]
+    existing = {}
+    if keys:
+        placeholders = ",".join("?" for _ in keys)
+        with workspace_sqlite(database) as db:
+            for row in db.execute("SELECT * FROM jira_history_issues WHERE issue_key IN (" + placeholders + ")", keys):
+                existing[row["issue_key"]] = row
+    changed = []
+    unchanged = 0
+    sql = """INSERT INTO jira_history_issues(
                 issue_key,project,summary,status,resolution,issue_type,priority,components,labels,created,resolved,updated,
                 fingerprint,service,environment,site,root_cause,error_signature,recovery_action,outcome_state,description,comments,
                 accessible,permission_scope,indexed_at
@@ -139,25 +185,34 @@ def jira_history_upsert(database, project, record, *, accessible=True, permissio
                 (excluded.updated IS NOT NULL AND excluded.updated > jira_history_issues.updated) OR
                 (excluded.updated IS NOT NULL AND jira_history_issues.updated IS NOT NULL AND excluded.updated = jira_history_issues.updated
                  AND excluded.status = jira_history_issues.status)
-            """,
-            (
-                record["issue_key"], project, record.get("summary"), record.get("status"), record.get("resolution"),
-                record.get("issue_type"), record.get("priority"), json.dumps(record.get("components") or []),
-                json.dumps(record.get("labels") or []), record.get("created"), record.get("resolved"), record.get("updated"),
-                record.get("fingerprint"), record.get("service"), record.get("environment"), record.get("site"),
-                record.get("root_cause"), record.get("error_signature"), record.get("recovery_action"),
-                record.get("outcome_state"), record.get("description"), json.dumps(record.get("comments") or []),
-                1 if accessible else 0, permission_scope, stamp,
-            ),
-        )
-        changed = result.rowcount > 0
-    if changed:
+            """
+    pending = []
+    for record in records:
+        row = existing.get(record["issue_key"])
+        if _jira_row_unchanged(row, record, accessible, permission_scope):
+            unchanged += 1
+            continue
+        pending.append(record)
+    if pending:
+        with workspace_sqlite(database) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            for record in pending:
+                result = db.execute(sql, _jira_content_tuple(record, project, accessible, permission_scope) + (stamp,))
+                if result.rowcount > 0:
+                    changed.append(record)
+    for record in changed:
         workspace_publish_event(
             database, "incident.history_indexed", record["issue_key"],
             {"project": project, "status": record.get("status"), "updated": record.get("updated")},
             now=stamp,
         )
-    return record["issue_key"]
+    try:
+        from resolver.application.ports.cache import cache_port_metric_add
+        if unchanged:
+            cache_port_metric_add("jira_unchanged_issues_total", unchanged)
+    except Exception:
+        pass
+    return {"keys": keys, "changed": len(changed), "unchanged": unchanged}
 
 
 def jira_history_mark_inaccessible(database, issue_key, now=None):
@@ -305,6 +360,7 @@ def jira_history_sync(database, client, project, *, now=None, max_pages=3, sleep
             issues = page.get("issues") if isinstance(page, dict) else None
             if not isinstance(issues, list):
                 raise ValueError("invalid_jira_page")
+            page_records = []
             for issue in issues:
                 try:
                     record = jira_history_normalize_issue(
@@ -314,7 +370,7 @@ def jira_history_sync(database, client, project, *, now=None, max_pages=3, sleep
                     )
                 except ValueError:
                     continue
-                jira_history_upsert(database, project, record, now=stamp)
+                page_records.append(record)
                 indexed += 1
                 updated = (issue.get("fields") or {}).get("updated")
                 updated_ts = _jira_ts(updated)
@@ -322,6 +378,8 @@ def jira_history_sync(database, client, project, *, now=None, max_pages=3, sleep
                     raise ValueError("invalid_jira_updated_timestamp")
                 if latest is None or _jira_ts(latest) is None or updated_ts > _jira_ts(latest):
                     latest = updated
+            if page_records:
+                jira_history_upsert_batch(database, project, page_records, now=stamp)
             token = page.get("nextPageToken")
             complete = page.get("isLast") is True or not token
             _checkpoint_write(

@@ -1,0 +1,19 @@
+{
+  "app": "JARVIS",
+  "home": "Home",
+  "overview": "Overview",
+  "incidents": "Incidents",
+  "infrastructure": "Infrastructure",
+  "jarvis": "JARVIS",
+  "settings": "Settings",
+  "more": "More",
+  "search": "Search",
+  "unhealthy": "infrastructure unhealthy",
+  "health": "Infrastructure health",
+  "capacity": "Capacity forecasts",
+  "pic": "Personal Intelligence Center",
+  "savePrefs": "Save my preferences",
+  "displayName": "Display name",
+  "workspace": "Workspace label",
+  "density": "Layout density"
+}

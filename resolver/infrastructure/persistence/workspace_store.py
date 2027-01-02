@@ -14,10 +14,11 @@ def workspace_sqlite(database):
 
 
 _SCHEMA_READY = set()
+_SCHEMA_VERSION = 2
 
 
 def workspace_ensure_schema(database):
-    key = str(database)
+    key = str(database) + ":" + str(_SCHEMA_VERSION)
     if key in _SCHEMA_READY:
         return
     with workspace_sqlite(database) as db, db:
@@ -153,7 +154,28 @@ def workspace_ensure_schema(database):
             CREATE INDEX IF NOT EXISTS idx_workspace_events_seq ON workspace_events(sequence);
             CREATE INDEX IF NOT EXISTS idx_workspace_events_pending ON workspace_events(processed, sequence);
             CREATE INDEX IF NOT EXISTS idx_jira_history_service ON jira_history_issues(service, environment);
+            CREATE INDEX IF NOT EXISTS idx_jira_history_project_updated ON jira_history_issues(project, updated);
+            CREATE INDEX IF NOT EXISTS idx_jira_history_accessible ON jira_history_issues(accessible, issue_key);
             CREATE INDEX IF NOT EXISTS idx_recovery_experience_fp ON recovery_experience(fingerprint);
+            CREATE TABLE IF NOT EXISTS workspace_projections (
+                name TEXT NOT NULL,
+                environment TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                checkpoint INTEGER NOT NULL,
+                updated REAL NOT NULL,
+                PRIMARY KEY (name, environment)
+            );
+            CREATE TABLE IF NOT EXISTS workspace_projection_checkpoints (
+                consumer TEXT PRIMARY KEY,
+                last_sequence INTEGER NOT NULL,
+                updated REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS cache_revision_log (
+                scope TEXT PRIMARY KEY,
+                revision INTEGER NOT NULL,
+                updated REAL NOT NULL
+            );
             """
         )
         db.execute("BEGIN IMMEDIATE")
@@ -245,6 +267,9 @@ def workspace_replay_events(database, after_sequence=0, limit=100):
     return events
 
 
+from resolver.infrastructure.cache import memory as _cache_memory_bind  # noqa: F401
+from resolver.infrastructure.cache import redis_cache as _cache_redis_bind  # noqa: F401
+from resolver.infrastructure.monitoring import cache_metrics as _cache_metrics_bind  # noqa: F401
 from resolver.application.ports.workspace_store import bind_workspace_store
 from resolver.infrastructure.persistence.workspace_event_bus import (
     attach_workspace_event_bus,

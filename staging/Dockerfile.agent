@@ -7,6 +7,13 @@
 # JARVIS 3.0 P2-H: multi-stage lean prod-candidate (Debian stays for compose).
 # NUC Ubuntu-compatible; no privileged defaults; USER 10001; loopback bind.
 
+FROM node:22-bookworm-slim AS frontend
+WORKDIR /ui
+COPY ui/package.json ui/package-lock.json /ui/
+RUN npm ci
+COPY ui /ui
+RUN npm run build
+
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -42,6 +49,8 @@ COPY --from=builder /usr/local/bin /usr/local/bin
 COPY resolver /app/resolver
 COPY scripts /app/scripts
 COPY staging /app/staging
+COPY --from=frontend /ui/dist /app/ui/dist
+COPY ui/sw.js ui/manifest.webmanifest ui/offline.html ui/icon.svg /app/ui/
 RUN chown -R infraops:infraops /app
 
 ENV PYTHONPATH=/app \

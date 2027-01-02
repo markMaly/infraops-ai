@@ -599,7 +599,15 @@ class Handler(BaseHTTPRequestHandler):
         qs = parse_qs(parsed.query or "")
         scenario = self._scenario(qs)
         if path in ("/", "/index.html"):
-            return self._send(200, (UI / "index.html").read_bytes(), "text/html; charset=utf-8")
+            built = UI / "dist" / "index.html"
+            target = built if built.is_file() else (UI / "index.html")
+            return self._send(200, target.read_bytes(), "text/html; charset=utf-8")
+        if path.startswith("/assets/"):
+            asset = UI / "dist" / path.lstrip("/")
+            if asset.is_file() and UI / "dist" in asset.resolve().parents:
+                ctype = "application/javascript; charset=utf-8" if asset.suffix == ".js" else "text/css; charset=utf-8"
+                return self._send(200, asset.read_bytes(), ctype)
+            return self._send(404, b'{"error":"not_found"}', "application/json")
         if path == "/sw.js":
             return self._send(200, (UI / "sw.js").read_bytes(), "application/javascript; charset=utf-8")
         if path == "/manifest.webmanifest":
@@ -608,6 +616,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, (UI / "icon.svg").read_bytes(), "image/svg+xml")
         if path == "/offline.html":
             return self._send(200, (UI / "offline.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/operations-workspace/events":
+            body = b"event: snapshot\ndata: {\"cursor\":0}\n\nevent: heartbeat\ndata: {\"ok\":true,\"cursor\":0}\n\n"
+            return self._send(200, body, "text/event-stream")
+        if path.startswith("/operations-workspace"):
+            if path == "/operations-workspace" or path.startswith("/operations-workspace?"):
+                return self._send(200, json.dumps({"active_incidents": 1, "production_go": False, "health_statement": "degraded"}).encode(), "application/json")
+            if path.startswith("/operations-workspace/cache"):
+                return self._send(200, json.dumps({"cache": {"enabled": True, "hits": 0}, "production_go": False, "payloads_exposed": False}).encode(), "application/json")
+            return self._send(200, json.dumps({"ok": True, "issues": [], "authority": "none"}).encode(), "application/json")
         if path == "/auth/session":
             # Issue a mock admin cookie so subsequent same-origin fetches are credentialed.
             # Missing cookie on later API reads still fail closed.

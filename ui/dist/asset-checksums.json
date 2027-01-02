@@ -1,0 +1,13 @@
+{
+  "frontend": "react",
+  "index": "index.html",
+  "checksums": {
+    ".vite/manifest.json": "52ed2b67cc3f9e0a474c86898e7135e32c9ac56208891b9f3418bd03463475f2",
+    "assets/console-D1BBHyyK.js": "02aa7187589f44cfbb5c8912962f9730bc565231545f1cfc979290cafdddf0a0",
+    "assets/console-VkhozQax.css": "bdc5f129dcc60a5a1a46a2f8cc3611c161567bd217c9d700ea7e4b4e22162ac2",
+    "console.html": "53a47b287458eab9b338edd2ca7531dc8668820ec9118d639dda0b06c6d636f5",
+    "index.html": "53a47b287458eab9b338edd2ca7531dc8668820ec9118d639dda0b06c6d636f5",
+    "manifest.webmanifest": "36ccf81882df58fff1ddf347f90c7a068accd143fef1350097663121c1b862c5"
+  },
+  "node_runtime_required": false
+}

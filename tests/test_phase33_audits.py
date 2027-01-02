@@ -397,7 +397,7 @@ class Phase33Audits(unittest.TestCase):
         self.assertEqual(len(out["step_catalog"]), 21)
 
     def test_ui_mode_labels_present(self):
-        html = Path("ui/index.html").read_text()
+        html = Path("ui/src/app/App.tsx").read_text() + Path("ui/legacy/index.html").read_text()
         self.assertIn("Autonomous — recovery with verified rollback", html)
         self.assertIn("Automatic — recovery without automatic rollback", html)
         self.assertIn("Monitoring Only — observation / diagnostics", html)

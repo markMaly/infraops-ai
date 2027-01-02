@@ -28,6 +28,10 @@ _FLIGHT = {}
 _FLIGHT_LOCK = threading.Lock()
 _READ_CACHE = {}
 _READ_LOCK = threading.Lock()
+_METRIC_LOCK = threading.Lock()
+_METRIC_MEMORY = {}
+_METRIC_LAST_FLUSH = 0.0
+_METRIC_SCHEMA_READY = set()
 
 
 class NordPassProviderError(RuntimeError):
@@ -104,22 +108,55 @@ def _coord(environ=None):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, timeout=30)
     db.execute("PRAGMA busy_timeout=30000")
-    db.execute("CREATE TABLE IF NOT EXISTS nordpass_requests (ts REAL NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS nordpass_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS nordpass_metrics (key TEXT PRIMARY KEY, value REAL NOT NULL)")
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS nordpass_reservations (id TEXT PRIMARY KEY, owner TEXT NOT NULL, expires_at REAL NOT NULL)"
-    )
-    db.commit()
+    key = str(path)
+    if key not in _METRIC_SCHEMA_READY:
+        db.execute("CREATE TABLE IF NOT EXISTS nordpass_requests (ts REAL NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS nordpass_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS nordpass_metrics (key TEXT PRIMARY KEY, value REAL NOT NULL)")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS nordpass_reservations (id TEXT PRIMARY KEY, owner TEXT NOT NULL, expires_at REAL NOT NULL)"
+        )
+        db.commit()
+        _METRIC_SCHEMA_READY.add(key)
     return db
 
 
+def _metric_flush_seconds(environ=None):
+    return _env_int("INFRAOPS_METRICS_FLUSH_SECONDS", 30, 1, 3600, environ)
+
+
+def nordpass_metrics_flush(environ=None, *, force=False):
+    global _METRIC_LAST_FLUSH
+    stamp = time.time()
+    with _METRIC_LOCK:
+        if not force and stamp - _METRIC_LAST_FLUSH < _metric_flush_seconds(environ):
+            pending = dict(_METRIC_MEMORY)
+            if not pending:
+                return {"flushed": False, "pending": 0}
+        pending = dict(_METRIC_MEMORY)
+        _METRIC_MEMORY.clear()
+        _METRIC_LAST_FLUSH = stamp
+    if not pending:
+        return {"flushed": False, "pending": 0}
+    try:
+        with closing(_coord(environ)) as db, db:
+            for key, amount in pending.items():
+                db.execute(
+                    "INSERT INTO nordpass_metrics(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=value+excluded.value",
+                    (key, float(amount)),
+                )
+        return {"flushed": True, "pending": len(pending)}
+    except Exception:
+        with _METRIC_LOCK:
+            for key, amount in pending.items():
+                _METRIC_MEMORY[key] = float(_METRIC_MEMORY.get(key) or 0) + float(amount)
+        return {"flushed": False, "pending": len(pending), "metrics_unavailable": True}
+
+
 def _metric_add(key, amount=1, environ=None):
-    with closing(_coord(environ)) as db, db:
-        db.execute(
-            "INSERT INTO nordpass_metrics(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=value+excluded.value",
-            (key, float(amount)),
-        )
+    with _METRIC_LOCK:
+        _METRIC_MEMORY[key] = float(_METRIC_MEMORY.get(key) or 0) + float(amount)
+    nordpass_metrics_flush(environ)
 
 
 def nordpass_metric_set(key, value, environ=None):
@@ -145,9 +182,13 @@ def _state_set(key, value, environ=None):
 
 
 def nordpass_metrics_snapshot(environ=None):
+    nordpass_metrics_flush(environ, force=True)
     with closing(_coord(environ)) as db:
         rows = dict(db.execute("SELECT key, value FROM nordpass_metrics").fetchall())
         recent = db.execute("SELECT COUNT(*) FROM nordpass_requests WHERE ts>=?", (time.time() - 60,)).fetchone()[0]
+    with _METRIC_LOCK:
+        for key, amount in _METRIC_MEMORY.items():
+            rows[key] = float(rows.get(key) or 0) + float(amount)
     circuit = _state_get("circuit", environ) or "CLOSED"
     return {
         "requests_total": int(rows.get("requests_total") or 0),

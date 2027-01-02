@@ -969,6 +969,15 @@ def _intelligent_infrastructure_modules() -> str:
         "application/use_cases/jira_integration_config",
         "application/use_cases/credential_recommendations",
         "presentation/api/integration_management",
+        "application/ports/cache",
+        "application/services/cache_policy",
+        "infrastructure/cache/memory",
+        "infrastructure/cache/redis_cache",
+        "infrastructure/monitoring/cache_metrics",
+        "application/use_cases/cache_invalidation",
+        "application/use_cases/workspace_projections",
+        "application/use_cases/workspace_event_hub",
+        "application/use_cases/cache_runtime",
     ):
         parts.append(_load(name))
     # event_store reads DR_EVENT_TYPES. Flattening disaster_recovery.py would
@@ -1262,7 +1271,7 @@ def patch_agent(source: str) -> str:
         "            if not row:\n"
         "                return self.respond(401,json.dumps({'authenticated':False}))\n"
         "            return self.respond(200,json.dumps({'authenticated':True,'username':row['username'],'role':row.get('role'),'csrf':row['csrf'],'identity_provider':'local','sso':False}))\n"
-        "        public=self.path in ('/health','/health/inventory','/offline.html','/manifest.webmanifest','/sw.js','/ui-icon.svg','/auth/session') or self.path.split('?',1)[0]=='/'",
+        "        public=self.path in ('/health','/health/inventory','/offline.html','/manifest.webmanifest','/sw.js','/ui-icon.svg','/auth/session') or self.path.split('?',1)[0]=='/' or self.path.split('?',1)[0].startswith('/assets/')",
     )
     # Idempotent: if older session injection still returns str(exc), sanitize it.
     source = once_if_present(
@@ -1318,9 +1327,20 @@ def patch_agent(source: str) -> str:
     if len(nodes) == 1:
         n = nodes[0]
         lines = source.splitlines(keepends=True)
+        dist_index = ROOT / "ui" / "dist" / "index.html"
+        html_source = dist_index if dist_index.is_file() else (ROOT / "ui" / "index.html")
+        assets = {}
+        assets_dir = ROOT / "ui" / "dist" / "assets"
+        if assets_dir.is_dir():
+            for asset in sorted(assets_dir.rglob("*")):
+                if asset.is_file():
+                    assets["/assets/" + asset.relative_to(assets_dir).as_posix()] = asset.read_text(encoding="utf-8")
         pwa = (
             "HTML = "
-            + repr((ROOT / "ui" / "index.html").read_text(encoding="utf-8"))
+            + repr(html_source.read_text(encoding="utf-8"))
+            + "\n"
+            "FRONTEND_ASSETS = "
+            + repr(assets)
             + "\n"
             "JARVIS_MANIFEST = "
             + repr((ROOT / "ui" / "manifest.webmanifest").read_text(encoding="utf-8"))
@@ -1347,6 +1367,16 @@ def patch_agent(source: str) -> str:
         source,
         "with LOCK: answer=chat(msg,sid)",
         "with LOCK: answer=(workspace_chat_answer(msg,sid) if 'workspace_chat_answer' in globals() else (dependency_chat_answer(msg,sid) if 'dependency_chat_answer' in globals() else chat(msg,sid)))",
+    )
+    source = once_if_present(
+        source,
+        "if self.path.split('?',1)[0]=='/': return self.respond(200,HTML,'text/html; charset=utf-8')",
+        "if self.path.split('?',1)[0].startswith('/assets/') and 'FRONTEND_ASSETS' in globals():\n"
+        "            _asset=FRONTEND_ASSETS.get(self.path.split('?',1)[0])\n"
+        "            if _asset is None: return self.respond(404,'{\"error\":\"not_found\"}')\n"
+        "            _ctype='text/css; charset=utf-8' if self.path.split('?',1)[0].endswith('.css') else 'application/javascript; charset=utf-8'\n"
+        "            return self.respond(200,_asset,_ctype)\n"
+        "        if self.path.split('?',1)[0]=='/': return self.respond(200,HTML,'text/html; charset=utf-8')",
     )
     source = once_if_present(source, "'version': '2.37'", "'version': '2.38'")
     # F-01 dual /ready (probe + full) embeds two spaced version literals — bump all.
