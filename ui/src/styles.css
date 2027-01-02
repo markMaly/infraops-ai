@@ -75,6 +75,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .search-wrap { min-width: 220px; flex: 1; position: relative; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .skeleton { height: 16px; background: var(--raised); border-radius: 6px; margin: 8px 0; }
+.skeleton-page { display: grid; gap: 8px; }
+.skeleton-card { min-height: 72px; background: var(--raised); border-radius: 10px; }
 .login-gate { max-width: 440px; margin: 12vh auto; }
 .widget-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 12px; }
 .widget { grid-column: span 6; }

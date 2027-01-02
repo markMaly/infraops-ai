@@ -6,11 +6,11 @@ from resolver.application.ports.cache import (
     cache_port_clear_scope,
     cache_port_delete,
     cache_port_invalidate_tags,
-    cache_port_metric_add as cache_metric_add,
-    cache_port_redis_delete as cache_redis_delete,
-    cache_port_redis_invalidate_tags as cache_redis_invalidate_tags,
-    cache_port_redis_publish as cache_redis_publish_invalidation,
-    cache_port_revision as cache_revision,
+    cache_port_metric_add,
+    cache_port_redis_delete,
+    cache_port_redis_invalidate_tags,
+    cache_port_redis_publish,
+    cache_port_revision,
     cache_port_stats,
 )
 from resolver.application.services.cache_policy import cache_runtime_config
@@ -145,7 +145,7 @@ def cache_invalidate_event(event_type, subject=None, payload=None, *, now=None, 
     if not security and _CACHE_INVALIDATION_MODE != "normal":
         with _CACHE_INVALIDATION_LOCK:
             _CACHE_INVALIDATION_PENDING_TAGS.update(tags)
-        cache_metric_add("cache_invalidation_coalesced_total")
+        cache_port_metric_add("cache_invalidation_coalesced_total")
         return {"queued": True, "tags": list(tags), "security": False}
     return cache_flush_invalidation(tags, event_type=event_type, subject=subject, now=stamp)
 
@@ -154,9 +154,9 @@ def cache_flush_invalidation(tags, *, event_type=None, subject=None, now=None):
     started = time.perf_counter()
     tags = tuple(dict.fromkeys(str(tag) for tag in (tags or ()) if tag))
     local = cache_port_invalidate_tags(tags)
-    redis = cache_redis_invalidate_tags(tags)
-    cache_redis_publish_invalidation({"tags": list(tags), "event_type": event_type, "at": now or time.time()})
-    cache_metric_add("cache_invalidation_batches_total")
+    redis = cache_port_redis_invalidate_tags(tags)
+    cache_port_redis_publish({"tags": list(tags), "event_type": event_type, "at": now or time.time()})
+    cache_port_metric_add("cache_invalidation_batches_total")
     _cache_invalidation_record("event_invalidation", tags, event_type, subject)
     elapsed = time.perf_counter() - started
     return {
@@ -185,15 +185,15 @@ def cache_invalidate_user(user_id, environment=None):
 
 def cache_invalidate_environment(environment):
     result = cache_port_clear_scope(environment=environment)
-    cache_redis_invalidate_tags(["dashboard:" + str(environment), "incidents:" + str(environment)])
+    cache_port_redis_invalidate_tags(["dashboard:" + str(environment), "incidents:" + str(environment)])
     _cache_invalidation_record("environment_scope", ["environment:" + str(environment)])
     return result
 
 
 def cache_invalidate_key(key):
     local = cache_port_delete(key)
-    redis = cache_redis_delete(key)
-    return {"local": local, "redis": redis, "revision": cache_revision(key)}
+    redis = cache_port_redis_delete(key)
+    return {"local": local, "redis": redis, "revision": cache_port_revision(key)}
 
 
 def cache_transitive_tags(graph, service, *, limit=64):
@@ -246,7 +246,7 @@ def cache_observe_revision(worker_revision, current_revision):
     global _CACHE_INVALIDATION_WORKER_REVISION
     _CACHE_INVALIDATION_WORKER_REVISION = int(worker_revision or 0)
     if int(current_revision or 0) > int(worker_revision or 0):
-        cache_metric_add("cache_revision_mismatches_total")
-        cache_metric_add("cache_reconciliation_total")
+        cache_port_metric_add("cache_revision_mismatches_total")
+        cache_port_metric_add("cache_reconciliation_total")
         return {"reconcile": True, "lag": int(current_revision) - int(worker_revision)}
     return {"reconcile": False, "lag": 0}

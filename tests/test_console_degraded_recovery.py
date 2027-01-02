@@ -21,15 +21,16 @@ class ConsoleDegradedRecoveryTests(unittest.TestCase):
                 page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
                 page.goto(base + "/#home", wait_until="networkidle")
                 page.wait_for_selector("#main")
-                page.evaluate(
-                    "() => { const main = document.getElementById('main');"
-                    " if (main) { main.replaceChildren();"
-                    " main.innerHTML = '<div class=skeleton-page><div class=skeleton-card></div></div>'; } }"
-                )
+                errors = []
+                page.on("pageerror", lambda err: errors.append(str(err)))
+                page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+                page.evaluate("() => window.__jarvisGallerySkeleton()")
+                page.wait_for_selector("#main .skeleton-page", state="attached", timeout=5000)
                 page.evaluate("(route) => { if (typeof navigate === 'function') return navigate(route); location.hash = route; }", "settings")
                 page.wait_for_timeout(900)
                 page.evaluate("(route) => { if (typeof navigate === 'function') return navigate(route); location.hash = route; }", "home")
                 page.wait_for_selector("[data-hero-lede]", timeout=8000)
+                self.assertFalse(any("removeChild" in item for item in errors), errors)
                 text = page.evaluate(
                     """() => {
                       const main = document.querySelector('#main');

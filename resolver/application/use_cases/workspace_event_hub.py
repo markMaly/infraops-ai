@@ -2,7 +2,7 @@
 import threading
 import time
 
-from resolver.application.ports.cache import cache_port_metric_set as cache_metric_set
+from resolver.application.ports.cache import cache_port_metric_set
 
 _WORKSPACE_EVENT_HUB_LOCK = threading.RLock()
 _WORKSPACE_EVENT_HUB_CONDITION = threading.Condition(_WORKSPACE_EVENT_HUB_LOCK)
@@ -27,7 +27,7 @@ def workspace_event_hub_subscribe():
         if _WORKSPACE_EVENT_HUB_CLIENTS >= _WORKSPACE_EVENT_HUB_MAX_CLIENTS:
             return {"accepted": False, "reason": "too_many_clients"}
         _WORKSPACE_EVENT_HUB_CLIENTS += 1
-        cache_metric_set("sse_connected_clients", _WORKSPACE_EVENT_HUB_CLIENTS)
+        cache_port_metric_set("sse_connected_clients", _WORKSPACE_EVENT_HUB_CLIENTS)
         return {"accepted": True, "clients": _WORKSPACE_EVENT_HUB_CLIENTS, "cursor": _WORKSPACE_EVENT_HUB_LAST_SEQUENCE}
 
 
@@ -35,7 +35,7 @@ def workspace_event_hub_unsubscribe():
     global _WORKSPACE_EVENT_HUB_CLIENTS
     with _WORKSPACE_EVENT_HUB_CONDITION:
         _WORKSPACE_EVENT_HUB_CLIENTS = max(0, _WORKSPACE_EVENT_HUB_CLIENTS - 1)
-        cache_metric_set("sse_connected_clients", _WORKSPACE_EVENT_HUB_CLIENTS)
+        cache_port_metric_set("sse_connected_clients", _WORKSPACE_EVENT_HUB_CLIENTS)
         return {"clients": _WORKSPACE_EVENT_HUB_CLIENTS}
 
 

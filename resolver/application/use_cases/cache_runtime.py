@@ -2,17 +2,17 @@
 import time
 
 from resolver.application.ports.cache import (
-    cache_port_begin_load as cache_begin_load,
-    cache_port_end_load as cache_end_load,
+    cache_port_begin_load,
+    cache_port_end_load,
     cache_port_get,
-    cache_port_metric_add as cache_metric_add,
-    cache_port_metrics_snapshot as cache_metrics_snapshot,
-    cache_port_metrics_text as cache_metrics_text,
-    cache_port_redis_get as cache_redis_get,
-    cache_port_redis_set as cache_redis_set,
-    cache_port_redis_stats as cache_redis_stats,
-    cache_port_reset as cache_memory_reset,
-    cache_port_revision as cache_revision,
+    cache_port_metric_add,
+    cache_port_metrics_snapshot,
+    cache_port_metrics_text,
+    cache_port_redis_get,
+    cache_port_redis_set,
+    cache_port_redis_stats,
+    cache_port_reset,
+    cache_port_revision,
     cache_port_set,
     cache_port_stats,
 )
@@ -40,23 +40,23 @@ def cache_aside_get(kind, loader, *, environment="default", site=None, user_id=N
         kind=kind, environment=environment, site=site, user_id=user_id,
         entity=entity, filters=filters, revisions=revisions,
     )
-    revision = cache_revision(key)
+    revision = cache_port_revision(key)
     hit = cache_port_get(key, min_revision=revision)
     if hit is None:
-        redis_hit = cache_redis_get(key, min_revision=revision)
+        redis_hit = cache_port_redis_get(key, min_revision=revision)
         if redis_hit:
             hit = redis_hit
             cache_port_set(key, redis_hit.get("value"), ttl_seconds=5, revision=redis_hit.get("revision") or revision, tags=tags, kind=kind)
     if hit is not None:
-        cache_metric_add("queries_avoided_total")
+        cache_port_metric_add("queries_avoided_total")
         return {"value": hit.get("value"), "cached": True, "revision": hit.get("revision"), "freshness": hit.get("freshness") or "fresh"}
-    flight = cache_begin_load(key, revision)
+    flight = cache_port_begin_load(key, revision)
     try:
         if not flight["owner"]:
             raced = cache_port_get(key, min_revision=revision)
             if raced is not None:
                 return {"value": raced.get("value"), "cached": True, "revision": raced.get("revision"), "freshness": "fresh"}
-        started_revision = cache_revision(key)
+        started_revision = cache_port_revision(key)
         value = loader()
         ttl = cache_ttl_for(kind, incident_active=cache_performance_mode() != "normal")
         negative = value in (None, [], {}, ())
@@ -67,7 +67,7 @@ def cache_aside_get(kind, loader, *, environment="default", site=None, user_id=N
             tags=tags, kind=kind, negative=negative,
         )
         if stored.get("stored"):
-            cache_redis_set(key, value, ttl_seconds=ttl["ttl_seconds"], revision=started_revision, tags=tags, kind=kind)
+            cache_port_redis_set(key, value, ttl_seconds=ttl["ttl_seconds"], revision=started_revision, tags=tags, kind=kind)
         return {
             "value": value,
             "cached": False,
@@ -76,7 +76,7 @@ def cache_aside_get(kind, loader, *, environment="default", site=None, user_id=N
             "swr_allowed": cache_swr_allowed(kind),
         }
     finally:
-        cache_end_load(key)
+        cache_port_end_load(key)
 
 
 def cache_get_many(keys, *, min_revision=None):
@@ -115,12 +115,12 @@ def cache_heal_corrupt(key):
 
 
 def cache_explain(question, metrics=None):
-    snap = metrics or cache_metrics_snapshot()
+    snap = metrics or cache_port_metrics_snapshot()
     text = str(question or "").strip().lower()
     diagnostics = cache_invalidation_diagnostics(5)
     last = diagnostics[-1] if diagnostics else None
     if "redis" in text:
-        redis = cache_redis_stats()
+        redis = cache_port_redis_stats()
         return {"answer": "Redis is available." if redis.get("available") else "Redis is unavailable; L1 and authoritative reads continue.", "evidence": redis}
     if "star" in text or "staré" in text or "old" in text:
         return {
@@ -130,7 +130,7 @@ def cache_explain(question, metrics=None):
         }
     if "ušetr" in text or "saved" in text or "queries" in text:
         return {"answer": "Avoided database work is counted only from measured cache hits.", "queries_avoided_total": snap.get("queries_avoided_total"), "measured": True}
-    return {"answer": "Cache diagnostics use current metrics and recorded invalidation events.", "status": cache_admin_status(), "prometheus": cache_metrics_text()}
+    return {"answer": "Cache diagnostics use current metrics and recorded invalidation events.", "status": cache_admin_status(), "prometheus": cache_port_metrics_text()}
 
 
 def cache_admin_action(action, payload=None):
@@ -143,9 +143,9 @@ def cache_admin_action(action, payload=None):
     if action == "reconcile":
         return cache_flush_pending()
     if action == "validate_redis":
-        return cache_redis_stats()
+        return cache_port_redis_stats()
     if action == "reset_stats":
-        cache_memory_reset()
+        cache_port_reset()
         return {"reset": True}
     if action == "status":
         return cache_admin_status()

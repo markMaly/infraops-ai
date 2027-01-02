@@ -229,6 +229,7 @@ function Shell() {
   const [palette, setPalette] = useState(false);
   const [command, setCommand] = useState("");
   const [offline, setOffline] = useState(!navigator.onLine);
+  const [gallerySkeleton, setGallerySkeleton] = useState(false);
   const client = useQueryClient();
 
   useEffect(() => {
@@ -242,6 +243,7 @@ function Shell() {
       return false;
     });
     (window as unknown as { ensureSession?: () => Promise<boolean> }).ensureSession = refreshSession;
+    (window as unknown as { __jarvisGallerySkeleton?: () => void }).__jarvisGallerySkeleton = () => setGallerySkeleton(true);
     refreshSession();
     const onOff = () => setOffline(!navigator.onLine);
     window.addEventListener("online", onOff);
@@ -262,8 +264,13 @@ function Shell() {
       window.removeEventListener("offline", onOff);
       window.removeEventListener("keydown", onKey);
       source?.close();
+      delete (window as unknown as { __jarvisGallerySkeleton?: () => void }).__jarvisGallerySkeleton;
     };
   }, [client]);
+
+  useEffect(() => {
+    setGallerySkeleton(false);
+  }, [page]);
 
   const searchHits = useMemo(() => DEVICE_CATALOG.filter((row) => row.name.toLowerCase().includes(search.toLowerCase())), [search]);
 
@@ -319,7 +326,7 @@ function Shell() {
         </header>
         {offline ? <p className="banner" role="status">{t("offline")}</p> : null}
         <main id="main" className="main">
-          <PageView page={page} />
+          {gallerySkeleton ? <div className="skeleton-page"><div className="skeleton-card" /></div> : <PageView page={page} />}
         </main>
         <nav className="bottom-nav" id="bottom-nav">
           {PRIMARY.map(([id, label]) => (
