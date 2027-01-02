@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { request } from "../../api/client";
 
 type Investigation = {
@@ -21,6 +22,7 @@ type Investigation = {
 };
 
 export function IncidentIntelligence() {
+  const { t } = useTranslation();
   const [feedback, setFeedback] = useState("");
   const data = useQuery({
     queryKey: ["incident-intelligence"],
@@ -28,24 +30,24 @@ export function IncidentIntelligence() {
   });
   const row = data.data;
   if (data.isLoading) return <div className="skeleton" />;
-  if (data.isError || !row) return <p>Vyšetrovanie incidentu nie je dostupné.</p>;
+  if (data.isError || !row) return <p>{t("intel.unavailable")}</p>;
   return (
     <section>
       <header className="page-head">
         <div>
-          <h1>Incidentová inteligencia</h1>
-          <p className="lede">Čo sa stalo, prečo, čo je zasiahnuté a či je obnova bezpečná.</p>
+          <h1>{t("intel.title")}</h1>
+          <p className="lede">{t("intel.lede")}</p>
         </div>
       </header>
       <div className="status-strip">
-        <article className="card"><p className="muted">Čo sa stalo?</p><h2>{row.what_happened}</h2></article>
-        <article className="card"><p className="muted">Prečo?</p><h2>{row.why}</h2></article>
-        <article className="card"><p className="muted">Čo je zasiahnuté?</p><h2>{(row.affected || []).join(", ") || "Neznáme"}</h2></article>
+        <article className="card"><p className="muted">{t("intel.what")}</p><h2>{row.what_happened}</h2></article>
+        <article className="card"><p className="muted">{t("intel.why")}</p><h2>{row.why}</h2></article>
+        <article className="card"><p className="muted">{t("intel.affected")}</p><h2>{(row.affected || []).join(", ") || t("unknown")}</h2></article>
       </div>
       <article className="card">
-        <h2>Ďalší krok</h2>
+        <h2>{t("intel.next")}</h2>
         <p>{row.recommended_next_step}</p>
-        <p>{row.safe_to_resolve ? "JARVIS môže navrhnúť obnovu." : "JARVIS teraz bezpečne neobnoví službu."}</p>
+        <p>{row.safe_to_resolve ? t("intel.next") : t("intel.unsafe")}</p>
         <p className="muted">Režim {row.autonomy_mode}. Vykonanie ostáva vypnuté, kým politika a schválenie nepovolia akciu.</p>
         <p className="muted">Stabilita {row.stability_windows_seconds?.m5}s / {row.stability_windows_seconds?.m30}s. Stav {row.lifecycle}.</p>
       </article>
@@ -75,17 +77,17 @@ export function IncidentIntelligence() {
         <p>Reštart zdravých závislých služieb: {row.plan?.restart_healthy_dependents ? "áno" : "nie"}</p>
       </article>
       <div className="toolbar">
-        <button className="btn" type="button" onClick={() => request("/operations-workspace/intelligence/investigate?environment=default", { incident: null })}>Vyšetriť</button>
-        <button className="btn" type="button" onClick={() => row.investigation_id && request("/operations-workspace/intelligence/postmortem?environment=default", { investigation_id: row.investigation_id })}>Postmortem</button>
-        <button className="btn" type="button" onClick={() => request("/operations-workspace/intelligence/merge?environment=default", { member_ids: (row.correlation?.clusters || []).flatMap((cluster) => cluster.member_ids || []).slice(0, 2) })}>Zlúčiť</button>
-        <button className="btn" type="button" onClick={() => request("/operations-workspace/intelligence/split?environment=default", { member_ids: [(row.correlation?.clusters || [])[0]?.member_ids?.[0]].filter(Boolean) })}>Rozdeliť</button>
-        <button className="btn" type="button" onClick={() => request("/operations-workspace/intelligence/reopen?environment=default", { member_ids: [(row.correlation?.clusters || [])[0]?.root_incident_id].filter(Boolean) })}>Znova otvoriť</button>
-        <button className="btn" type="button" onClick={() => request("/operations-workspace/intelligence/runbook/propose?environment=default", {})}>Navrhnúť runbook</button>
-        <button className="btn" type="button" onClick={() => row.investigation_id && request("/operations-workspace/intelligence/postmortem/publish?environment=default", { investigation_id: row.investigation_id, issue_key: row.jira?.[0]?.key || "OPS-PREVIEW" })}>Publikovať postmortem</button>
-        <button className="btn" type="button" disabled={!row.execution_authorized}>Vykonať</button>
-        <button className="btn" type="button" disabled>Rollback</button>
+        <button className="btn" type="button" onClick={() => request("/operations-workspace/intelligence/investigate?environment=default", { incident: null })}>{t("intel.investigate")}</button>
+        <button className="btn" type="button" onClick={() => row.investigation_id && request("/operations-workspace/intelligence/postmortem?environment=default", { investigation_id: row.investigation_id })}>{t("intel.postmortem")}</button>
+        <button className="btn" type="button" onClick={() => request("/operations-workspace/intelligence/merge?environment=default", { member_ids: (row.correlation?.clusters || []).flatMap((cluster) => cluster.member_ids || []).slice(0, 2) })}>{t("intel.merge")}</button>
+        <button className="btn" type="button" onClick={() => request("/operations-workspace/intelligence/split?environment=default", { member_ids: [(row.correlation?.clusters || [])[0]?.member_ids?.[0]].filter(Boolean) })}>{t("intel.split")}</button>
+        <button className="btn" type="button" onClick={() => request("/operations-workspace/intelligence/reopen?environment=default", { member_ids: [(row.correlation?.clusters || [])[0]?.root_incident_id].filter(Boolean) })}>{t("intel.reopen")}</button>
+        <button className="btn" type="button" onClick={() => request("/operations-workspace/intelligence/runbook/propose?environment=default", {})}>{t("intel.runbook")}</button>
+        <button className="btn" type="button" onClick={() => row.investigation_id && request("/operations-workspace/intelligence/postmortem/publish?environment=default", { investigation_id: row.investigation_id, issue_key: row.jira?.[0]?.key || "OPS-PREVIEW" })}>{t("intel.publish")}</button>
+        <button className="btn" type="button" disabled={!row.execution_authorized}>{t("intel.execute")}</button>
+        <button className="btn" type="button" disabled>{t("intel.rollback")}</button>
       </div>
-      <label className="field">Spätná väzba
+      <label className="field">{t("intel.feedback")}
         <select value={feedback} onChange={(event) => setFeedback(event.target.value)}>
           <option value="">Vyberte</option>
           <option value="correct_diagnosis">Správna diagnóza</option>

@@ -24,4 +24,6 @@ docs/v2381/evidence/**
 build/
 ui/node_modules/
 ui/dist/.vite/
+ui/storybook-static/
+artifacts/console-quality/
 

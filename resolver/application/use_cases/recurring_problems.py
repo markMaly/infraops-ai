@@ -24,7 +24,7 @@ def recurring_problem_config(environ=None):
     }
 
 
-def recurring_problem_detect(database, *, now=None, service=None, persist=True):
+def recurring_problem_detect(database, *, now=None, service=None, persist=True, incidents=None):
     workspace_ensure_schema(database)
     stamp = time.time() if now is None else now
     cfg = recurring_problem_config()
@@ -67,23 +67,36 @@ def recurring_problem_detect(database, *, now=None, service=None, persist=True):
                             bucket["sources"].append(item)
             except Exception:
                 pass
-        if "incidents" in tables:
+        if incidents is not None:
+            incident_rows = incidents
+        elif "incidents" in tables:
+            incident_rows = []
             for incident_id, raw, created in db.execute("SELECT id, event, created FROM incidents WHERE created IS NULL OR created>=?", (window_start,)):
-                if created is not None and float(created) < window_start:
-                    continue
                 event = {}
                 try:
                     event = json.loads(raw) if isinstance(raw, str) else {}
                 except Exception:
                     event = {}
                 labels = event.get("labels") if isinstance(event.get("labels"), dict) else {}
-                key = labels.get("service") or labels.get("alertname") or incident_id
-                site = labels.get("site") or "default"
-                environment = labels.get("environment") or "default"
-                scoped = str(key) + "|" + str(site) + "|" + str(environment)
-                if service and key != service:
-                    continue
-                _remember(scoped, "incident:" + str(incident_id), {"source": "local", "incident": incident_id, "site": site, "environment": environment, "service": key})
+                incident_rows.append({"id": incident_id, "created": created, "labels": labels, "event": event})
+        else:
+            incident_rows = []
+        for item in incident_rows:
+            created = item.get("created")
+            if created is not None and float(created) < window_start:
+                continue
+            labels = item.get("labels") if isinstance(item.get("labels"), dict) else {}
+            if not labels:
+                event = item.get("event") if isinstance(item.get("event"), dict) else {}
+                labels = event.get("labels") if isinstance(event.get("labels"), dict) else {}
+            incident_id = item.get("id")
+            key = labels.get("service") or labels.get("alertname") or incident_id
+            site = labels.get("site") or "default"
+            environment = labels.get("environment") or "default"
+            scoped = str(key) + "|" + str(site) + "|" + str(environment)
+            if service and key != service:
+                continue
+            _remember(scoped, "incident:" + str(incident_id), {"source": "local", "incident": incident_id, "site": site, "environment": environment, "service": key})
         if "jira_history_issues" in tables:
             for issue_key, issue_service, summary, created, site, environment in db.execute("SELECT issue_key, service, summary, created, site, environment FROM jira_history_issues WHERE accessible=1 AND (created IS NULL OR created>=?)", (window_start,)):
                 if created is not None and float(created) < window_start:

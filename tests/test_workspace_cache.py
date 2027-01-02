@@ -10,7 +10,7 @@ from pathlib import Path
 
 from resolver.application.services.cache_policy import cache_build_key, cache_kind_allowed
 from resolver.application.use_cases.cache_invalidation import cache_invalidate_event, cache_tags_for_event, cache_transitive_tags
-from resolver.application.use_cases.cache_runtime import cache_aside_get, cache_heal_corrupt
+from resolver.application.use_cases.cache_runtime import cache_aside_get, cache_get_many, cache_heal_corrupt, cache_set_many
 from resolver.application.use_cases.operations_workspace import operations_workspace_events, operations_workspace_summary
 from resolver.application.use_cases.workspace_event_hub import workspace_event_hub_snapshot, workspace_event_hub_subscribe, workspace_event_hub_unsubscribe
 from resolver.infrastructure.cache.memory import (
@@ -125,6 +125,29 @@ class WorkspaceCacheTests(unittest.TestCase):
         snap = workspace_event_hub_snapshot()
         self.assertGreaterEqual(snap["clients"], 1)
         workspace_event_hub_unsubscribe()
+
+    def test_fifty_sse_clients_share_the_hub(self):
+        accepted = 0
+        for _ in range(50):
+            result = workspace_event_hub_subscribe()
+            self.assertTrue(result["accepted"])
+            accepted += 1
+        snap = workspace_event_hub_snapshot()
+        self.assertEqual(snap["clients"], 50)
+        for _ in range(accepted):
+            workspace_event_hub_unsubscribe()
+        self.assertEqual(workspace_event_hub_snapshot()["clients"], 0)
+
+    def test_cache_many_helpers_round_trip(self):
+        stored = cache_set_many([
+            {"key": "dash-a", "value": {"n": 1}, "ttl_seconds": 10, "kind": "dashboard", "tags": ("dashboard",)},
+            {"key": "dash-b", "value": {"n": 2}, "ttl_seconds": 10, "kind": "dashboard", "tags": ("dashboard",)},
+        ])
+        self.assertEqual(stored["count"], 2)
+        found = cache_get_many(["dash-a", "dash-b", "missing"])
+        self.assertEqual(found["dash-a"]["value"]["n"], 1)
+        self.assertEqual(found["dash-b"]["value"]["n"], 2)
+        self.assertNotIn("missing", found)
 
     def test_remote_invalidation_clears_local_entry(self):
         from resolver.infrastructure.cache.redis_cache import cache_redis_apply_invalidation

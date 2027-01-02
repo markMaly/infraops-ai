@@ -357,6 +357,44 @@ class IncidentIntelligenceRecoveryTests(unittest.TestCase):
         self.assertEqual((other_env.get("incident") or {}).get("id"), "other-env")
         self.assertNotIn("db-0", str(other_env.get("correlation")))
 
+    def test_redis_outage_does_not_block_investigation(self):
+        os.environ["INFRAOPS_CACHE_REDIS_ENABLED"] = "true"
+        os.environ["INFRAOPS_CACHE_REDIS_URL"] = "redis://127.0.0.1:6399/0"
+        result = incident_investigation_run(self.db, user_id="alice", environment="lab", incident_id="db-0")
+        self.assertFalse(result["execution_authorized"])
+        self.assertEqual(result["autonomy_mode"], "DISABLED")
+        os.environ["INFRAOPS_CACHE_REDIS_ENABLED"] = "false"
+
+    def test_event_bus_interruption_keeps_investigation_advisory(self):
+        class BrokenBus:
+            def publish(self, _event):
+                raise RuntimeError("bus_interrupted")
+
+        from resolver.application.use_cases.workspace_events import workspace_publish_event
+        published = workspace_publish_event(
+            self.db, "incident.detected", "db-0", {"authority": "none"}, bus=BrokenBus(), occurrence="bus-fail",
+        )
+        self.assertFalse(published.get("bus_published"))
+        result = incident_investigation_run(self.db, user_id="alice", environment="lab", incident_id="db-0")
+        self.assertFalse(result["execution_authorized"])
+        self.assertIn(result["lifecycle"], ("DIAGNOSED", "CORRELATED", "DETECTED"))
+
+    def test_failed_rollback_is_not_recorded_as_success(self):
+        recorded = recovery_evidence_record(self.db, {
+            "fingerprint": "db-down",
+            "incident": "db-0",
+            "selected_action": "rollback",
+            "execution_result": "failed",
+            "verification_result": "VERIFIED_FAILURE",
+            "stability": {"rollback": "failed"},
+        })
+        self.assertTrue(recorded["persisted"])
+        self.assertFalse(recorded["execution_authorized"])
+        result = incident_investigation_run(self.db, user_id="alice", environment="lab", incident_id="db-0")
+        self.assertFalse(result["safe_to_resolve"])
+        self.assertFalse(result["execution_authorized"])
+        self.assertTrue(result["recovery_memory"]["executed_is_not_success"])
+
 
 if __name__ == "__main__":
     unittest.main()

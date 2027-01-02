@@ -22,8 +22,16 @@ def cache_port_get(*args, **kwargs):
     return invoke_cache("cache_get", *args, **kwargs)
 
 
+def cache_port_get_many(*args, **kwargs):
+    return invoke_cache("cache_get_many", *args, **kwargs) or {}
+
+
 def cache_port_set(*args, **kwargs):
     return invoke_cache("cache_set", *args, **kwargs)
+
+
+def cache_port_set_many(*args, **kwargs):
+    return invoke_cache("cache_set_many", *args, **kwargs) or {"stored": [], "count": 0}
 
 
 def cache_port_delete(*args, **kwargs):

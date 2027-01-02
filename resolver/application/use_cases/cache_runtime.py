@@ -79,6 +79,16 @@ def cache_aside_get(kind, loader, *, environment="default", site=None, user_id=N
         cache_end_load(key)
 
 
+def cache_get_many(keys, *, min_revision=None):
+    from resolver.application.ports.cache import cache_port_get_many
+    return cache_port_get_many(keys, min_revision=min_revision)
+
+
+def cache_set_many(entries):
+    from resolver.application.ports.cache import cache_port_set_many
+    return cache_port_set_many(entries)
+
+
 def cache_warmup(database, loader, *, environment="default"):
     cfg = cache_runtime_config()
     if not cfg["warmup_enabled"] or not cfg["enabled"]:

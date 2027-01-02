@@ -28,7 +28,7 @@ Workspace HTTP handlers require a verified request identity. Preferences, search
 
 Workspace domain events are published through the existing SQLite Event Bus. Occurrence identity keeps HEALTHY → DEGRADED → HEALTHY as distinct events, and replaying the final occurrence does not duplicate effects.
 
-Dashboard GET reads projections and optional L1/L2 cache. Recurring-problem detection on the read path does not persist or publish. Cache invalidation is event-driven; TTL is a fallback. Redis is optional. SSE clients share one notification hub and do not drain projections while idle. Staging Prometheus scrapes the authenticated agent `/metrics` endpoint, which now includes workspace cache counters used by the Grafana cache dashboard. The production UI is the React console built by `scripts/build_ui.py`; Node.js is required only at build time.
+Dashboard GET reads projections and optional L1/L2 cache. Recurring-problem detection on the read path does not persist or publish. Cache invalidation is event-driven; TTL is a fallback. Redis is optional. SSE clients share one notification hub and do not drain projections while idle. Staging Prometheus scrapes the authenticated agent `/metrics` endpoint, which now includes workspace cache counters used by the Grafana cache dashboard. The production UI is the React console built by `scripts/build_ui.py`; Node.js is required only at build time. Screen parity is listed in `docs/architecture/console-parity.md`. Browser axe, visual, and Web Vital checks are `scripts/console_browser_quality.py`.
 
 ## Safety
 

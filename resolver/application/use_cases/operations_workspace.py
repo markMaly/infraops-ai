@@ -35,7 +35,17 @@ def _load_incidents(database):
                     event = json.loads(row["event"]) if isinstance(row["event"], str) else {}
                 except Exception:
                     event = {}
-                rows.append({"id": row["id"], "event": event, "state": row["state"], "created": row["created"], "updated": row["updated"]})
+                labels = event.get("labels") if isinstance(event.get("labels"), dict) else {}
+                rows.append({
+                    "id": row["id"],
+                    "event": event,
+                    "labels": labels,
+                    "state": row["state"],
+                    "created": row["created"],
+                    "updated": row["updated"],
+                    "fingerprint": labels.get("fingerprint") or labels.get("alertname") or row["id"],
+                    "service": labels.get("service"),
+                })
         if "resolver_cases" in tables:
             columns = {r[1] for r in db.execute("PRAGMA table_info(resolver_cases)")}
             phase_col = "phase" if "phase" in columns else ("state" if "state" in columns else None)
@@ -66,10 +76,11 @@ def _load_incidents(database):
 
 
 def _incident_view(row, now):
-    labels = {}
-    event = row.get("event") if isinstance(row.get("event"), dict) else {}
-    if isinstance(event.get("labels"), dict):
-        labels = event["labels"]
+    labels = row.get("labels") if isinstance(row.get("labels"), dict) else {}
+    if not labels:
+        event = row.get("event") if isinstance(row.get("event"), dict) else {}
+        if isinstance(event.get("labels"), dict):
+            labels = event["labels"]
     state = str(row.get("state") or "").lower()
     created = row.get("created") or row.get("updated") or now
     return {
@@ -83,7 +94,7 @@ def _incident_view(row, now):
         "severity": labels.get("severity") or row.get("severity") or "warning",
         "category": labels.get("alertname"),
         "error_signature": labels.get("signature") or labels.get("alertname"),
-        "symptoms": " ".join(str(v) for v in labels.values() if isinstance(v, str)),
+        "symptoms": " ".join(v for v in labels.values() if isinstance(v, str)),
         "summary": labels.get("alertname") or row.get("id"),
         "duration_seconds": max(0, now - float(created)) if created else 0,
         "affected_count": row.get("affected_count") or 1,

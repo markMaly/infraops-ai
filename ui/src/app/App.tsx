@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MantineProvider } from "@mantine/core";
 import { useTranslation } from "react-i18next";
+import { useLocation, useNavigate } from "react-router-dom";
 import "@mantine/core/styles.css";
 import { ensureSession, loginWithPassword, request, type SessionState } from "../api/client";
 import { DEVICE_CATALOG } from "../features/infrastructure/deviceCatalog";
@@ -79,21 +80,22 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 4000 } },
 });
 
-function hashPage(): Page {
-  return (location.hash || "#home").replace(/^#/, "") || "home";
+function hashPage(pathname = location.pathname, hash = location.hash): Page {
+  const fromPath = (pathname || "").replace(/^\//, "");
+  if (fromPath && fromPath !== "") return fromPath;
+  return (hash || "#home").replace(/^#\/?/, "") || "home";
 }
 
 function useHashPage(): [Page, (page: Page) => void] {
-  const [page, setPage] = useState<Page>(hashPage);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const page = hashPage(location.pathname, location.hash);
   useEffect(() => {
-    const onHash = () => setPage(hashPage());
-    window.addEventListener("hashchange", onHash);
     (window as unknown as { navigate?: (name: string) => void }).navigate = (name: string) => {
-      location.hash = name;
+      navigate("/" + name.replace(/^#\/?/, ""));
     };
-    return () => window.removeEventListener("hashchange", onHash);
-  }, []);
-  return [page, (next: Page) => { location.hash = next; setPage(next); }];
+  }, [navigate]);
+  return [page, (next: Page) => { navigate("/" + next.replace(/^#\/?/, "")); }];
 }
 
 function PremiumUxPage() {

@@ -143,6 +143,33 @@ def workspace_cache_set(key, value, *, ttl_seconds, revision=0, tags=None, kind=
         return {"stored": True, "revision": entry["revision"], "expires_at": entry["expires_at"]}
 
 
+def workspace_cache_get_many(keys, *, min_revision=None):
+    found = {}
+    for key in keys or ():
+        hit = workspace_cache_get(key, min_revision=min_revision)
+        if hit is not None:
+            found[key] = hit
+    return found
+
+
+def workspace_cache_set_many(entries):
+    stored = []
+    for entry in entries or ():
+        if not isinstance(entry, dict) or not entry.get("key"):
+            continue
+        result = workspace_cache_set(
+            entry["key"],
+            entry.get("value"),
+            ttl_seconds=entry.get("ttl_seconds") or 5,
+            revision=entry.get("revision") or 0,
+            tags=entry.get("tags"),
+            kind=entry.get("kind"),
+            negative=entry.get("negative") is True,
+        )
+        stored.append({"key": entry["key"], **result})
+    return {"stored": stored, "count": len(stored)}
+
+
 def workspace_cache_delete(key):
     with _WORKSPACE_CACHE_LOCK:
         existed = key in _WORKSPACE_CACHE_STORE
@@ -254,7 +281,9 @@ from resolver.application.ports.cache import bind_cache
 
 bind_cache(
     cache_get=workspace_cache_get,
+    cache_get_many=workspace_cache_get_many,
     cache_set=workspace_cache_set,
+    cache_set_many=workspace_cache_set_many,
     cache_delete=workspace_cache_delete,
     cache_invalidate_tags=workspace_cache_invalidate_tags,
     cache_stats=workspace_cache_stats,

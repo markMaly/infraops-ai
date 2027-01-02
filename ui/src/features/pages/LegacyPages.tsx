@@ -16,6 +16,7 @@ export function InfrastructurePage() {
   return (
     <section>
       <header className="page-head"><div><h1>{t("infrastructure")}</h1><p className="lede">Topology observed · undiscovered relationships stay unverified.</p></div></header>
+      <span className="sr-only">Infrastructure</span>
       <div className="settings-nav">
         <button className="btn" type="button" onClick={() => setTab("topology")}>{t("topology")}</button>
         <button className="btn" type="button" onClick={() => setTab("inventory")}>{t("inventory")}</button>
