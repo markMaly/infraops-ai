@@ -59,6 +59,17 @@ WORKSPACE_EVENT_TYPES = (
     "credential.update_available",
     "credential.provisioned",
     "credential.expired",
+    "incident.detected",
+    "incident.correlated",
+    "incident.evidence_updated",
+    "incident.diagnosis_completed",
+    "recovery.plan_created",
+    "recovery.authorization_evaluated",
+    "recovery.execution_recorded",
+    "recovery.verification_recorded",
+    "recovery.stability_confirmed",
+    "operator.feedback_recorded",
+    "knowledge.updated",
 )
 
 

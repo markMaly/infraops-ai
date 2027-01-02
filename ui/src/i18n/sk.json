@@ -85,5 +85,8 @@
   "wanUnknown": "Stav WAN nie je overený.",
   "cachePolicy": "Udalosti zneplatňujú cache. TTL ostáva záloha.",
   "productionLocked": "Produkčné nasadenie nie je povolené.",
-  "agentReachable": "Agent je dostupný. Infraštruktúra nie je zdravá."
+  "agentReachable": "Agent je dostupný. Infraštruktúra nie je zdravá.",
+  "incident.wanLatency": "Vysoká latencia WAN",
+  "forecast.qnapVolume": "Rast zväzku QNAP",
+  "severity.critical": "kritická"
 }

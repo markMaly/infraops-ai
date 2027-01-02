@@ -624,6 +624,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps({"active_incidents": 1, "production_go": False, "health_statement": "degraded"}).encode(), "application/json")
             if path.startswith("/operations-workspace/cache"):
                 return self._send(200, json.dumps({"cache": {"enabled": True, "hits": 0}, "production_go": False, "payloads_exposed": False}).encode(), "application/json")
+            if path.startswith("/operations-workspace/intelligence"):
+                return self._send(200, json.dumps({
+                    "what_happened": "Vysoká latencia WAN",
+                    "why": "UNKNOWN",
+                    "affected": ["wan"],
+                    "recommended_next_step": "collect_live_evidence",
+                    "safe_to_resolve": False,
+                    "lifecycle": "DIAGNOSED",
+                    "autonomy_mode": "DISABLED",
+                    "execution_authorized": False,
+                    "candidates": [{"root_cause": "UNKNOWN", "claim_kind": "unknown", "confidence": {"assessment": "UNKNOWN", "sample_size": 0}}],
+                    "evidence": [],
+                    "jira": [],
+                    "plan": {"actions": [], "restart_healthy_dependents": False},
+                    "correlation": {"clusters": []},
+                    "stability_windows_seconds": {"m5": 300, "m30": 1800},
+                    "production_go": False,
+                    "authority": "none",
+                }).encode(), "application/json")
             if path.startswith("/operations-workspace/preferences"):
                 return self._send(200, json.dumps({"revision": 1, "preferences": {"widget_order": ["recommendations", "recoveries", "wan", "integrations", "jira", "problems", "cache"], "widget_hidden": [], "widgets": ["recommendations", "wan"]}}).encode(), "application/json")
             return self._send(200, json.dumps({"ok": True, "issues": [], "authority": "none"}).encode(), "application/json")

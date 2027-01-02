@@ -32,4 +32,6 @@ Dashboard GET reads projections and optional L1/L2 cache. Recurring-problem dete
 
 ## Safety
 
+Incident intelligence reuses `correlate_open_incidents`, `rca_assess`, recovery memory, Jira search, and the existing decision rules. `/operations-workspace/intelligence` is advisory. Temporal proximity alone does not merge independent critical failures. Autonomy aliases OBSERVE, RECOMMEND, ASSISTED, AUTO_SAFE, and AUTO_POLICY map onto DISABLED, SHADOW, and ENFORCED and do not grant execution.
+
 Adaptive recovery stays `DISABLED` by default. Stability checkpoints remain 300 and 1800 seconds. Historical success never authorizes execution. NOC mode is read-only for state-changing actions. `production_go` remains false.

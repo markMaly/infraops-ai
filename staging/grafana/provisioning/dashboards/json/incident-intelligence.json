@@ -1,0 +1,33 @@
+{
+  "uid": "incident-intelligence",
+  "title": "JARVIS incident intelligence",
+  "schemaVersion": 39,
+  "timezone": "browser",
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Investigations with sample size",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"refId": "A", "expr": "infraops_incident_investigations_total"}],
+      "gridPos": {"x": 0, "y": 0, "w": 8, "h": 6}
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Recovery success rate unavailable until verified samples exist",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"refId": "A", "expr": "infraops_recovery_verified_success_ratio"}],
+      "gridPos": {"x": 8, "y": 0, "w": 8, "h": 6}
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "AI provider available",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"refId": "A", "expr": "infraops_ai_provider_available"}],
+      "gridPos": {"x": 16, "y": 0, "w": 8, "h": 6}
+    }
+  ]
+}

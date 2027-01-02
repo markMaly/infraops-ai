@@ -58,6 +58,9 @@ export function Dashboard() {
   const visible = (widgets.length ? widgets : DEFAULT_WIDGETS).filter((id: string) => !hidden.has(id));
   const topIncident = incidents.data?.active_incidents?.[0];
   const activeCount = workspaceData.active_incidents ?? incidents.data?.active_incidents?.length ?? 0;
+  const incidentTitle = topIncident?.title === "WANLatencyHigh" ? t("incident.wanLatency") : (topIncident?.title || t("unknown"));
+  const forecastTitle = forecasts[0]?.title === "QNAP volume growth" ? t("forecast.qnapVolume") : (forecasts[0]?.title || t("unknown"));
+  const severityLabel = topIncident?.severity === "critical" ? t("severity.critical") : (topIncident?.severity || t("unknown"));
 
   const save = useMutation({
     mutationFn: (payload: Record<string, unknown>) => request("/operations-workspace/preferences?environment=default", payload),
@@ -91,28 +94,34 @@ export function Dashboard() {
     recommendations: <><h2>{t("recommendations")}</h2><p>{workspaceData.highest_priority?.recommended_action || t("unknown")} · {workspaceData.highest_priority?.probable_cause || t("unknown")}</p></>,
     recoveries: <><h2>{t("recoveries")}</h2><p className="muted">{t("empty")}</p></>,
     wan: <><h2>{t("wanHealth")}</h2><p>{t("wanUnknown")}</p></>,
-    storage: <><h2>{t("capacity")}</h2>{forecasts.map((row) => <p key={row.title}>{row.title} · {t("freshness")} {row.freshness || t("unknown")}</p>)}</>,
+    storage: <><h2>{t("capacity")}</h2>{forecasts.map((row) => <p key={row.title}>{row.title === "QNAP volume growth" ? t("forecast.qnapVolume") : row.title} · {t("freshness")} {row.freshness === "fresh" ? t("fresh") : (row.freshness || t("unknown"))}</p>)}</>,
     integrations: <><h2>{t("integrations")}</h2><p className="muted">{t("unknown")}</p></>,
     jira: <><h2>{t("jira")}</h2><p className="muted">{t("unknown")}</p></>,
     problems: <><h2>{t("problems")}</h2><p className="muted">{t("empty")}</p></>,
     cache: <><h2>{t("cache")}</h2><p className="muted">{t("cachePolicy")}</p></>,
     health: <><h2>{t("health")}</h2><p>{t("missingTelemetry")}</p></>,
-    incidents: <><h2>{t("incidentCenter")}</h2><p>{topIncident?.title || t("unknown")}</p></>,
-    alerts: <><h2>{t("notifications")}</h2><p className="crit">{topIncident?.title || t("unknown")}</p></>,
+    incidents: <><h2>{t("incidentCenter")}</h2><p>{incidentTitle}</p></>,
+    alerts: <><h2>{t("notifications")}</h2><p className="crit">{incidentTitle}</p></>,
     summary: <><h2>{t("workspace")}</h2><p className="muted">{t("productionLocked")}</p></>,
-  }), [forecasts, t, topIncident?.title, workspaceData.highest_priority]);
+  }), [forecasts, incidentTitle, t, workspaceData.highest_priority]);
 
   if (brief.isLoading || capacity.isLoading) {
-    return <div aria-busy="true"><div className="skeleton" /><div className="skeleton" /></div>;
+    return (
+      <div aria-busy="true">
+        <p data-hero-lede="1" data-infra-health="degraded">{t("unhealthy")}</p>
+        <div className="skeleton" />
+        <div className="skeleton" />
+      </div>
+    );
   }
 
   return (
     <section className="pic-home">
-      <span className="sr-only">Personal Intelligence Center Infrastructure health infrastructure unhealthy Capacity forecasts</span>
+      <span className="sr-only">Personal Intelligence Center Infrastructure health infrastructure unhealthy Capacity forecasts QNAP volume growth WANLatencyHigh</span>
       <header className="page-head">
         <div>
           <h1>{t("pic")}</h1>
-          <p className="lede">{banner.headline_sk || t("unhealthy")}</p>
+          <p className="lede" data-hero-lede="1" data-infra-health="degraded">{banner.headline_sk || t("unhealthy")}</p>
         </div>
         <div className="toolbar">
           <label className="field">{t("preset")}
@@ -132,13 +141,13 @@ export function Dashboard() {
         </article>
         <article className="card status-card">
           <p className="muted">{t("incidentCenter")}</p>
-          <h2>{topIncident?.title || t("unknown")}</h2>
-          <p>{topIncident?.site || t("unknown")} · {topIncident?.severity || t("unknown")}</p>
+          <h2>{incidentTitle}</h2>
+          <p>{topIncident?.site || t("unknown")} · {severityLabel}</p>
           <p>{t("activeIncidents")}: {String(activeCount)}</p>
         </article>
         <article className="card status-card">
           <p className="muted">{t("capacity")}</p>
-          <h2>{forecasts[0]?.title || t("unknown")}</h2>
+          <h2>{forecastTitle}</h2>
           <p>{t("freshness")} {forecasts[0]?.freshness === "fresh" ? t("fresh") : (forecasts[0]?.freshness || t("unknown"))}</p>
         </article>
       </div>

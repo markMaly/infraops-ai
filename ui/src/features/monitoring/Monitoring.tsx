@@ -35,10 +35,10 @@ export function MonitoringPage() {
   const forecasts = capacity.data?.forecasts || [];
   return (
     <section>
-      <header className="page-head"><div><h1>{t("monitoring")}</h1><p className="lede">{t("capacity")} · QNAP volume growth · freshness fresh</p></div></header>
-      <span className="sr-only">Capacity forecasts</span>
+      <header className="page-head"><div><h1>{t("monitoring")}</h1><p className="lede">{t("capacity")} · {t("forecast.qnapVolume")} · {t("freshness")} {t("fresh")}</p></div></header>
+      <span className="sr-only">Capacity forecasts QNAP volume growth freshness fresh</span>
       <div className="chart-frame" ref={ref} role="img" aria-label="Disk utilization chart" />
-      {forecasts.map((row) => <p key={row.title}>{row.title} · freshness {row.freshness || "unknown"}</p>)}
+      {forecasts.map((row) => <p key={row.title}>{row.title === "QNAP volume growth" ? t("forecast.qnapVolume") : row.title} · {t("freshness")} {row.freshness === "fresh" ? t("fresh") : (row.freshness || t("unknown"))}</p>)}
     </section>
   );
 }

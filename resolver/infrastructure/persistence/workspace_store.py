@@ -14,7 +14,7 @@ def workspace_sqlite(database):
 
 
 _SCHEMA_READY = set()
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 
 
 def workspace_ensure_schema(database):
@@ -165,6 +165,37 @@ def workspace_ensure_schema(database):
                 checkpoint INTEGER NOT NULL,
                 updated REAL NOT NULL,
                 PRIMARY KEY (name, environment)
+            );
+            CREATE TABLE IF NOT EXISTS incident_investigations (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                environment TEXT NOT NULL,
+                incident TEXT,
+                lifecycle TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS incident_operator_feedback (
+                id TEXT PRIMARY KEY,
+                investigation_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                environment TEXT NOT NULL,
+                verdict TEXT NOT NULL,
+                note TEXT,
+                created REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS incident_postmortems (
+                investigation_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                environment TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS incident_recovery_locks (
+                lock_key TEXT PRIMARY KEY,
+                owner TEXT NOT NULL,
+                expires REAL NOT NULL,
+                updated REAL NOT NULL
             );
             CREATE TABLE IF NOT EXISTS workspace_projection_checkpoints (
                 consumer TEXT PRIMARY KEY,

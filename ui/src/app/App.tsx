@@ -12,6 +12,7 @@ import { setLanguage } from "../i18n";
 import "../styles.css";
 
 const IncidentCenter = lazy(() => import("../features/incidents/IncidentCenter").then((mod) => ({ default: mod.IncidentCenter })));
+const IncidentIntelligence = lazy(() => import("../features/incidents/IncidentIntelligence").then((mod) => ({ default: mod.IncidentIntelligence })));
 const MonitoringPage = lazy(() => import("../features/monitoring/Monitoring").then((mod) => ({ default: mod.MonitoringPage })));
 
 type Page = string;
@@ -31,6 +32,7 @@ const MORE_LINKS: Array<[string, string]> = [
   ["automations", "Automatiky / Emergency Stop"], ["integrations", "Integrácie"],
   ["deployment", "Deployment"], ["settings", "Nastavenia"], ["jira", "Jira Knowledge"],
   ["problems", "Problems"], ["timeline", "Timeline"], ["resolutions", "Resolutions"],
+  ["intelligence", "Incidentová inteligencia"],
   ["premiumux", "Premium UX honesty"], ["premiumuxops", "Premium UX operations"],
   ["credentials", "NordPass"], ["approvals", "Approvals"], ["knowledge", "Knowledge"],
   ["budget", "Budget & usage"], ["internet", "Internet"], ["dns", "DNS"], ["ai", "AI Control"],
@@ -135,6 +137,7 @@ function PageView({ page }: { page: Page }) {
   if (page === "home" || page === "overview" || page === "dashboard") return <Dashboard />;
   if (page === "infrastructure") return <InfrastructurePage />;
   if (page === "incidents") return <Suspense fallback={<div className="skeleton" />}><IncidentCenter /></Suspense>;
+  if (page === "intelligence") return <Suspense fallback={<div className="skeleton" />}><IncidentIntelligence /></Suspense>;
   if (page === "jarvis") return <JarvisPage />;
   if (page === "settings") return <SettingsPage />;
   if (page === "monitoring") return <Suspense fallback={<div className="skeleton" />}><MonitoringPage /></Suspense>;

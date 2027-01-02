@@ -28,10 +28,54 @@ from resolver.domain.incident_labels import (
 CORRELATION_API_ENTRYPOINT = "resolver.application.use_cases.incident_correlation_facade.correlate_open_incidents"
 
 
+def _service_of(row: dict[str, Any]) -> str:
+    labels = labels_for_incident(row)
+    return str(labels.get("service") or labels.get("instance") or labels.get("job") or "")
+
+
+def _merge_dependency_members(member_ids, open_rows, dependencies):
+    """Attach downstream symptoms when an enrolled upstream is also open."""
+    by_service = {}
+    for row in open_rows:
+        service = _service_of(row)
+        if service:
+            by_service.setdefault(service, []).append(str(row.get("id")))
+    merged = list(member_ids)
+    member_services = {_service_of(row) for row in open_rows if str(row.get("id")) in set(merged)}
+    for service, parents in dependencies.items():
+        if not isinstance(parents, list):
+            continue
+        if service not in member_services and not any(parent in member_services for parent in parents):
+            continue
+        for parent in parents:
+            if parent in member_services or service in member_services:
+                merged.extend(by_service.get(service) or [])
+                merged.extend(by_service.get(parent) or [])
+    return list(dict.fromkeys(item for item in merged if item))
+
+
+def _collapse_overlapping_clusters(clusters):
+    """One primary cluster per overlapping membership. Independent clusters stay separate."""
+    collapsed = []
+    for cluster in clusters:
+        members = set(cluster.get("member_ids") or [])
+        host = next((row for row in collapsed if members & set(row.get("member_ids") or [])), None)
+        if host is None:
+            collapsed.append(cluster)
+            continue
+        combined = list(dict.fromkeys([*(host.get("member_ids") or []), *(cluster.get("member_ids") or [])]))
+        host["member_ids"] = combined
+        host["member_count"] = len(combined)
+        host["classification"] = "correlated_symptoms" if len(combined) > 1 else host.get("classification")
+        host["cross_fingerprint"] = True
+    return collapsed
+
+
 def correlate_open_incidents(
     incidents: list | None,
     *,
     now: float | None = None,
+    dependencies: dict | None = None,
 ) -> dict[str, Any]:
     """Group open incidents into correlated root clusters (advisory only)."""
     if incidents is None:
@@ -119,15 +163,25 @@ def correlate_open_incidents(
                     continue
                 for item in related:
                     rid = None
+                    reason = ""
+                    strategy = ""
                     if isinstance(item, dict):
                         rid = item.get("id") or item.get("correlated_incident_id") or item.get("episode")
+                        reason = str(item.get("reason") or "")
+                        strategy = str(item.get("strategy") or "")
                     elif isinstance(item, str):
                         rid = item
                     if rid is None:
                         continue
+                    # Temporal proximity alone is not enough to merge independent failures.
+                    temporal_only = "Temporal clustering" in reason and "depends on" not in reason and "Same service" not in reason
+                    if temporal_only and "dependency" not in strategy.lower():
+                        continue
                     rid_s = str(rid)
                     if any(str(r.get("id")) == rid_s for r in open_rows):
                         member_ids.append(rid_s)
+        if isinstance(dependencies, dict):
+            member_ids = _merge_dependency_members(member_ids, open_rows, dependencies)
         member_ids = list(dict.fromkeys(member_ids))
         for mid in member_ids:
             claimed.add(mid)
@@ -154,6 +208,7 @@ def correlate_open_incidents(
             }
         )
 
+    clusters = _collapse_overlapping_clusters(clusters)
     return {
         "ok": True,
         "clusters": clusters,

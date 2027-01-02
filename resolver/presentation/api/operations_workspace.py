@@ -39,6 +39,8 @@ WORKSPACE_GET_PATHS = frozenset({
     "/operations-workspace/snapshot",
     "/operations-workspace/cache",
     "/operations-workspace/cache/metrics",
+    "/operations-workspace/intelligence",
+    "/operations-workspace/intelligence/metrics",
 })
 WORKSPACE_POST_PATHS = frozenset({
     "/operations-workspace/preferences",
@@ -48,6 +50,10 @@ WORKSPACE_POST_PATHS = frozenset({
     "/operations-workspace/jira/preview",
     "/operations-workspace/chat",
     "/operations-workspace/simulate",
+    "/operations-workspace/intelligence/investigate",
+    "/operations-workspace/intelligence/feedback",
+    "/operations-workspace/intelligence/postmortem",
+    "/operations-workspace/intelligence/lock",
     "/operations-workspace/resolve",
     "/operations-workspace/learning/reset",
     "/operations-workspace/problems/bind",
@@ -187,6 +193,16 @@ def operations_workspace_http_dispatch(handler, database, body=None):
                 "frontend_authorization_trusted": False,
             }, default=str))
             return True
+        if handler.command == "GET" and path == "/operations-workspace/intelligence":
+            from resolver.application.use_cases.incident_investigation import incident_investigation_run
+            handler.respond(200, json.dumps(incident_investigation_run(
+                database, user_id=user_id, environment=env, incident_id=query.get("incident"),
+            ), default=str))
+            return True
+        if handler.command == "GET" and path == "/operations-workspace/intelligence/metrics":
+            from resolver.application.use_cases.incident_investigation import incident_intelligence_metrics
+            handler.respond(200, json.dumps(incident_intelligence_metrics(database, user_id=user_id, environment=env), default=str))
+            return True
         if handler.command == "GET" and path == "/operations-workspace/cache":
             from resolver.application.use_cases.cache_invalidation import cache_admin_status
             handler.respond(200, json.dumps(cache_admin_status(), default=str))
@@ -234,6 +250,32 @@ def operations_workspace_http_dispatch(handler, database, body=None):
             handler.respond(200, json.dumps(workspace_chat_answer(
                 body.get("message") or "", body.get("session") or "legacy",
                 context=ctx, database=database, user_id=user_id, environment=env,
+            ), default=str))
+            return True
+        if path == "/operations-workspace/intelligence/investigate":
+            from resolver.application.use_cases.incident_investigation import incident_investigation_run
+            handler.respond(200, json.dumps(incident_investigation_run(
+                database, user_id=user_id, environment=env, incident_id=body.get("incident"),
+                logs=body.get("logs"), changes=body.get("changes"), ai_requested=body.get("ai") is True,
+            ), default=str))
+            return True
+        if path == "/operations-workspace/intelligence/feedback":
+            from resolver.application.use_cases.incident_investigation import incident_investigation_feedback
+            handler.respond(200, json.dumps(incident_investigation_feedback(
+                database, user_id=user_id, environment=env, investigation_id=body.get("investigation_id"),
+                verdict=body.get("verdict"), note=body.get("note") or "",
+            ), default=str))
+            return True
+        if path == "/operations-workspace/intelligence/postmortem":
+            from resolver.application.use_cases.incident_investigation import incident_investigation_postmortem
+            handler.respond(200, json.dumps(incident_investigation_postmortem(
+                database, user_id=user_id, environment=env, investigation_id=body.get("investigation_id"),
+            ), default=str))
+            return True
+        if path == "/operations-workspace/intelligence/lock":
+            from resolver.application.use_cases.incident_investigation import incident_recovery_lock
+            handler.respond(200, json.dumps(incident_recovery_lock(
+                database, body.get("incident"), body.get("action"), owner=user_id,
             ), default=str))
             return True
         if path == "/operations-workspace/simulate":

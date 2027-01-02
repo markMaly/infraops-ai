@@ -85,5 +85,8 @@
   "wanUnknown": "WAN status is not verified.",
   "cachePolicy": "Events invalidate the cache. TTL remains the fallback.",
   "productionLocked": "Production deployment is not authorized.",
-  "agentReachable": "Agent reachable. Infrastructure is not healthy."
+  "agentReachable": "Agent reachable. Infrastructure is not healthy.",
+  "incident.wanLatency": "High WAN latency",
+  "forecast.qnapVolume": "QNAP volume growth",
+  "severity.critical": "critical"
 }
