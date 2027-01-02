@@ -151,6 +151,7 @@ def workspace_ensure_schema(database):
                 expires REAL NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_workspace_events_seq ON workspace_events(sequence);
+            CREATE INDEX IF NOT EXISTS idx_workspace_events_pending ON workspace_events(processed, sequence);
             CREATE INDEX IF NOT EXISTS idx_jira_history_service ON jira_history_issues(service, environment);
             CREATE INDEX IF NOT EXISTS idx_recovery_experience_fp ON recovery_experience(fingerprint);
             """

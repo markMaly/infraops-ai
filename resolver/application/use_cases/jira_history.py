@@ -3,7 +3,7 @@ import json
 import os
 import time
 
-from resolver.application.use_cases.workspace_events import workspace_publish_event
+from resolver.application.use_cases.workspace_events import workspace_consume_pending, workspace_publish_event
 from resolver.domain.workspace.untrusted_input import workspace_sanitize_external_text
 from resolver.application.ports.workspace_store import workspace_port_ensure_schema as workspace_ensure_schema, workspace_port_sqlite as workspace_sqlite
 
@@ -338,6 +338,7 @@ def jira_history_sync(database, client, project, *, now=None, max_pages=3, sleep
             if sleeper:
                 sleeper(0)
         workspace_publish_event(database, "jira.knowledge_synced", project, {"indexed": indexed, "pages": pages}, now=stamp)
+        workspace_consume_pending(database, now=stamp)
         return {
             "ok": True,
             "indexed": indexed,

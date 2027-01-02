@@ -93,10 +93,6 @@ def credential_manager_add(database, payload, *, actor, role, secret=None, sourc
 
 def credential_manager_resolve_secret(database, profile_id, *, purpose="monitoring"):
     """Trusted backend only. Never call from HTTP response builders."""
-    store = credential_manager_store(database)
-    profile = store.get_profile(profile_id)
-    if not profile or profile.get("state") in ("disabled", "revoked"):
-        raise KeyError("credential_unavailable")
     from resolver.application.use_cases.credential_resolver import credential_resolver_secret
     return credential_resolver_secret(database, profile_id, purpose=purpose)
 

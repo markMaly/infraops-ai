@@ -13,7 +13,13 @@ def integration_management_sqlite(database):
         yield db
 
 
+_INTEGRATION_SCHEMA_READY = set()
+
+
 def integration_management_ensure_schema(database):
+    key = str(database)
+    if key in _INTEGRATION_SCHEMA_READY:
+        return
     with integration_management_sqlite(database) as db, db:
         db.executescript(
             """
@@ -102,6 +108,7 @@ def integration_management_ensure_schema(database):
             );
             """
         )
+    _INTEGRATION_SCHEMA_READY.add(key)
 
 
 class IntegrationManagementStore:
@@ -208,11 +215,7 @@ class IntegrationManagementStore:
         with integration_management_sqlite(self.database) as db, db:
             db.execute("DELETE FROM credential_rotation_locks WHERE profile_id=? AND owner=?", (profile_id, owner))
 
-    def get_profile(self, profile_id):
-        with integration_management_sqlite(self.database) as db:
-            row = db.execute("SELECT * FROM credential_profiles WHERE id=?", (profile_id,)).fetchone()
-        if not row:
-            return None
+    def _profile_from_row(self, row):
         metadata = json.loads(row["metadata"])
         metadata.update({
             "id": row["id"], "owner": row["owner"], "secret_provider": row["provider"], "secret_ref": row["secret_ref"],
@@ -221,13 +224,20 @@ class IntegrationManagementStore:
         })
         return metadata
 
+    def get_profile(self, profile_id):
+        with integration_management_sqlite(self.database) as db:
+            row = db.execute("SELECT * FROM credential_profiles WHERE id=?", (profile_id,)).fetchone()
+        if not row:
+            return None
+        return self._profile_from_row(row)
+
     def list_profiles(self, owner=None):
         with integration_management_sqlite(self.database) as db:
             if owner:
-                rows = db.execute("SELECT id FROM credential_profiles WHERE owner=? ORDER BY id", (owner,)).fetchall()
+                rows = db.execute("SELECT * FROM credential_profiles WHERE owner=? ORDER BY id", (owner,)).fetchall()
             else:
-                rows = db.execute("SELECT id FROM credential_profiles ORDER BY id").fetchall()
-        return [self.get_profile(row["id"]) for row in rows]
+                rows = db.execute("SELECT * FROM credential_profiles ORDER BY id").fetchall()
+        return [self._profile_from_row(row) for row in rows]
 
     def save_integration(self, record):
         with integration_management_sqlite(self.database) as db, db:
@@ -240,22 +250,25 @@ class IntegrationManagementStore:
                  1 if record.get("draft") else 0, record.get("config_version") or 1, record.get("updated") or time.time()),
             )
 
+    def _integration_from_row(self, row):
+        payload = json.loads(row["payload"])
+        payload.update({"id": row["id"], "owner": row["owner"], "enabled": bool(row["enabled"]), "draft": bool(row["draft"]), "config_version": row["config_version"], "updated": row["updated"]})
+        return payload
+
     def get_integration(self, integration_id):
         with integration_management_sqlite(self.database) as db:
             row = db.execute("SELECT * FROM managed_integrations WHERE id=?", (integration_id,)).fetchone()
         if not row:
             return None
-        payload = json.loads(row["payload"])
-        payload.update({"id": row["id"], "owner": row["owner"], "enabled": bool(row["enabled"]), "draft": bool(row["draft"]), "config_version": row["config_version"], "updated": row["updated"]})
-        return payload
+        return self._integration_from_row(row)
 
     def list_integrations(self, owner=None):
         with integration_management_sqlite(self.database) as db:
             if owner:
-                rows = db.execute("SELECT id FROM managed_integrations WHERE owner=? ORDER BY id", (owner,)).fetchall()
+                rows = db.execute("SELECT * FROM managed_integrations WHERE owner=? ORDER BY id", (owner,)).fetchall()
             else:
-                rows = db.execute("SELECT id FROM managed_integrations ORDER BY id").fetchall()
-        return [self.get_integration(row["id"]) for row in rows]
+                rows = db.execute("SELECT * FROM managed_integrations ORDER BY id").fetchall()
+        return [self._integration_from_row(row) for row in rows]
 
     def record_diagnostic(self, integration_id, state, result, now=None):
         stamp = time.time() if now is None else now

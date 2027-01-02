@@ -31,81 +31,91 @@ def recurring_problem_detect(database, *, now=None, service=None):
     window_start = stamp - cfg["window_seconds"]
     groups = {}
     seen = {}
+
+    def _remember(scoped, marker, item):
+        known = seen.get(scoped)
+        if known is None:
+            known = set()
+            seen[scoped] = known
+            if scoped not in groups:
+                groups[scoped] = {"count": 0, "sources": [], "sample": item}
+        if marker in known:
+            return
+        known.add(marker)
+        bucket = groups[scoped]
+        bucket["count"] += 1
+        if len(bucket["sources"]) < 20:
+            bucket["sources"].append(item)
+
     with workspace_sqlite(database) as db:
+        previous_factory = db.row_factory
+        db.row_factory = None
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "resolver_episodes" in tables:
             try:
-                for row in db.execute("SELECT fingerprint, incident, started FROM resolver_episodes"):
-                    fingerprint = row["fingerprint"] if not isinstance(row, tuple) else row[0]
-                    started = row["started"] if not isinstance(row, tuple) else row[2]
+                for fingerprint, incident, started in db.execute("SELECT fingerprint, incident, started FROM resolver_episodes"):
                     if started is not None and float(started) < window_start:
                         continue
-                    groups.setdefault(fingerprint or "unknown", []).append({"source": "local", "incident": row["incident"] if not isinstance(row, tuple) else row[1]})
+                    key = fingerprint or "unknown"
+                    bucket = groups.get(key)
+                    item = {"source": "local", "incident": incident}
+                    if bucket is None:
+                        groups[key] = {"count": 1, "sources": [item], "sample": item}
+                    else:
+                        bucket["count"] += 1
+                        if len(bucket["sources"]) < 20:
+                            bucket["sources"].append(item)
             except Exception:
                 pass
         if "incidents" in tables:
-            for row in db.execute("SELECT id, event, created, state FROM incidents"):
-                created = row["created"] if not isinstance(row, tuple) else row[2]
+            for incident_id, raw, created in db.execute("SELECT id, event, created FROM incidents WHERE created IS NULL OR created>=?", (window_start,)):
                 if created is not None and float(created) < window_start:
                     continue
                 event = {}
-                raw = row["event"] if not isinstance(row, tuple) else row[1]
                 try:
                     event = json.loads(raw) if isinstance(raw, str) else {}
                 except Exception:
                     event = {}
                 labels = event.get("labels") if isinstance(event.get("labels"), dict) else {}
-                key = labels.get("service") or labels.get("alertname") or (row["id"] if not isinstance(row, tuple) else row[0])
+                key = labels.get("service") or labels.get("alertname") or incident_id
                 site = labels.get("site") or "default"
                 environment = labels.get("environment") or "default"
                 scoped = str(key) + "|" + str(site) + "|" + str(environment)
                 if service and key != service:
                     continue
-                incident_id = row["id"] if not isinstance(row, tuple) else row[0]
-                bucket = groups.setdefault(scoped, [])
-                known = seen.setdefault(scoped, set())
-                marker = "incident:" + str(incident_id)
-                if marker in known:
-                    continue
-                known.add(marker)
-                bucket.append({"source": "local", "incident": incident_id, "site": site, "environment": environment, "service": key})
+                _remember(scoped, "incident:" + str(incident_id), {"source": "local", "incident": incident_id, "site": site, "environment": environment, "service": key})
         if "jira_history_issues" in tables:
-            for row in db.execute("SELECT issue_key, service, summary, created, site, environment FROM jira_history_issues WHERE accessible=1"):
-                created = row["created"]
+            for issue_key, issue_service, summary, created, site, environment in db.execute("SELECT issue_key, service, summary, created, site, environment FROM jira_history_issues WHERE accessible=1 AND (created IS NULL OR created>=?)", (window_start,)):
                 if created is not None and float(created) < window_start:
                     continue
-                key = row["service"] or row["summary"] or row["issue_key"]
-                site = row["site"] if "site" in row.keys() else "default"
-                environment = row["environment"] if "environment" in row.keys() else "default"
-                scoped = str(key) + "|" + str(site or "default") + "|" + str(environment or "default")
+                key = issue_service or summary or issue_key
+                site = site or "default"
+                environment = environment or "default"
+                scoped = str(key) + "|" + str(site) + "|" + str(environment)
                 if service and key != service:
                     continue
-                bucket = groups.setdefault(scoped, [])
-                known = seen.setdefault(scoped, set())
-                marker = "jira:" + str(row["issue_key"])
-                if marker in known:
-                    continue
-                known.add(marker)
-                bucket.append({"source": "jira", "issue_key": row["issue_key"], "site": site, "environment": environment, "service": key})
+                _remember(scoped, "jira:" + str(issue_key), {"source": "jira", "issue_key": issue_key, "site": site, "environment": environment, "service": key})
+        db.row_factory = previous_factory
     findings = []
-    for key, items in groups.items():
-        if len(items) < cfg["threshold"]:
+    for key, bucket in groups.items():
+        if bucket["count"] < cfg["threshold"]:
             continue
-        service_name = items[0].get("service") or str(key).split("|")[0]
+        sample = bucket["sample"]
+        service_name = sample.get("service") or str(key).split("|")[0]
         ident = hashlib.sha256(f"{key}:{cfg['window_seconds']}".encode()).hexdigest()
         recommendation = (
-            str(service_name) + " occurred " + str(len(items)) + " times in the configured window. "
+            str(service_name) + " occurred " + str(bucket["count"]) + " times in the configured window. "
             "Collect scoped recovery and dependency evidence before identifying a common cause."
         )
         finding = {
             "id": ident,
             "fingerprint": key,
             "service": service_name,
-            "site": items[0].get("site"),
-            "environment": items[0].get("environment"),
-            "occurrences": len(items),
+            "site": sample.get("site"),
+            "environment": sample.get("environment"),
+            "occurrences": bucket["count"],
             "window_seconds": cfg["window_seconds"],
-            "sources": items[:20],
+            "sources": bucket["sources"],
             "repeated_temporary_fixes": None,
             "recovery_failure_evidence": "INSUFFICIENT_EVIDENCE",
             "recommendation": recommendation,
@@ -117,9 +127,9 @@ def recurring_problem_detect(database, *, now=None, service=None):
             db.execute(
                 "INSERT INTO recurring_problems(id,fingerprint,service,window_seconds,occurrences,recommendation,jira_problem_key,created,updated) "
                 "VALUES (?,?,?,?,?,?,NULL,?,?) ON CONFLICT(id) DO UPDATE SET occurrences=excluded.occurrences,recommendation=excluded.recommendation,updated=excluded.updated",
-                (ident, key, service_name, cfg["window_seconds"], len(items), recommendation, stamp, stamp),
+                (ident, key, service_name, cfg["window_seconds"], bucket["count"], recommendation, stamp, stamp),
             )
-        workspace_publish_event(database, "problem.recurring_detected", ident, {"service": key, "occurrences": len(items)}, now=stamp)
+        workspace_publish_event(database, "problem.recurring_detected", ident, {"service": key, "occurrences": bucket["count"]}, now=stamp)
     return {
         "problems": findings,
         "threshold": cfg["threshold"],

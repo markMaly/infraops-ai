@@ -131,33 +131,35 @@ def workspace_consume_pending(database, now=None):
     workspace_ensure_schema(database)
     stamp = time.time() if now is None else now
     processed = []
-    with workspace_sqlite(database) as db:
-        cursor_row = db.execute(
-            "SELECT last_sequence FROM workspace_event_cursors WHERE consumer=?",
-            ("workspace.projection",),
-        ).fetchone()
-        last = int(cursor_row["last_sequence"]) if cursor_row else 0
-        pending = db.execute(
-            "SELECT event_id, sequence, type FROM workspace_events WHERE processed=0 ORDER BY sequence ASC LIMIT 50"
-        ).fetchall()
-    ready = []
-    for row in pending:
-        sequence = int(row["sequence"])
-        if sequence != last + 1:
-            break
-        ready.append(row)
-        last = sequence
-    if ready:
+    last = 0
+    while True:
+        batch = []
         with workspace_sqlite(database) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            for row in ready:
+            cursor_row = db.execute(
+                "SELECT last_sequence FROM workspace_event_cursors WHERE consumer=?",
+                ("workspace.projection",),
+            ).fetchone()
+            last = int(cursor_row["last_sequence"]) if cursor_row else 0
+            pending = db.execute(
+                "SELECT event_id, sequence FROM workspace_events WHERE processed=0 ORDER BY sequence ASC LIMIT 50"
+            ).fetchall()
+            for row in pending:
+                sequence = int(row["sequence"])
+                if sequence != last + 1:
+                    break
                 db.execute("UPDATE workspace_events SET processed=1 WHERE event_id=?", (row["event_id"],))
-                processed.append(row["event_id"])
-            db.execute(
-                "INSERT INTO workspace_event_cursors(consumer,last_sequence,updated) VALUES (?,?,?) "
-                "ON CONFLICT(consumer) DO UPDATE SET last_sequence=excluded.last_sequence,updated=excluded.updated",
-                ("workspace.projection", last, stamp),
-            )
+                batch.append(row["event_id"])
+                last = sequence
+            if batch:
+                db.execute(
+                    "INSERT INTO workspace_event_cursors(consumer,last_sequence,updated) VALUES (?,?,?) "
+                    "ON CONFLICT(consumer) DO UPDATE SET last_sequence=excluded.last_sequence,updated=excluded.updated",
+                    ("workspace.projection", last, stamp),
+                )
+        processed.extend(batch)
+        if len(batch) < 50:
+            break
     return {"processed": processed, "cursor": last, "authority": "none"}
 
 

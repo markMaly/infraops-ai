@@ -125,7 +125,7 @@
   head(root,'Operations workspace','Live operational summary from runtime evidence. Missing data stays unknown.');
   modeSwitcher(root);
   let summary=null;
-  try{summary=await request('/operations-workspace');}
+  try{summary=await request('/operations-workspace?environment='+encodeURIComponent(workspaceContext.environment||'default'));}
   catch(err){
    root.append(el('p','Workspace summary unavailable: '+err.message,'ows-stale'));
    return;
@@ -216,16 +216,16 @@
   }catch(err){root.append(el('p',err.message,'ows-stale'));}
  }
  async function resolutionsPage(root){
-  await simpleListPage(root,'Resolutions','Ranked evidence-based candidates. Historical success never authorizes execution.',()=>request('/operations-workspace'));
+  await simpleListPage(root,'Resolutions','Ranked evidence-based candidates. Historical success never authorizes execution.',()=>request('/operations-workspace?environment='+encodeURIComponent(workspaceContext.environment||'default')));
  }
  async function problemsPage(root){
-  await simpleListPage(root,'Problems','Recurring incidents from local history and Jira. Thresholds do not auto-create tickets.',()=>request('/operations-workspace/problems'));
+  await simpleListPage(root,'Problems','Recurring incidents from local history and Jira. Thresholds do not auto-create tickets.',()=>request('/operations-workspace/problems?environment='+encodeURIComponent(workspaceContext.environment||'default')));
  }
  async function jiraKnowledgePage(root){
   head(root,'Jira Knowledge','Read-only historical index. Closed tickets are not verified recoveries.');
   modeSwitcher(root);
   try{
-   const data=await request('/operations-workspace/jira');
+   const data=await request('/operations-workspace/jira?environment='+encodeURIComponent(workspaceContext.environment||'default'));
    root.append(el('p','Freshness: '+((data.health||{}).freshness||'unknown')+' · indexed '+String((data.health||{}).indexed||0)));
    const list=el('div');
    for(const issue of data.issues||[]){
@@ -240,7 +240,7 @@
   }catch(err){root.append(el('p',err.message,'ows-stale'));}
  }
  async function timelinePage(root){
-  await simpleListPage(root,'Timeline','Chronological incident, recommendation, execution, and verification events.',()=>request('/operations-workspace/timeline'));
+  await simpleListPage(root,'Timeline','Chronological incident, recommendation, execution, and verification events.',()=>request('/operations-workspace/timeline?environment='+encodeURIComponent(workspaceContext.environment||'default')));
  }
  if(typeof PAGES==='object'){
   PAGES.resolutions=PAGES.resolutions||'Resolutions';
