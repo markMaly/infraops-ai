@@ -951,8 +951,14 @@ def network_tables(q):
     r=read_device(device,cmd)
     return {'device':device,'management_ip':ALL_DEVICES[device],'table':op,'offset':off,'stdout':r.stdout[off:off+5000],'stderr':r.stderr[:500],'exit_code':r.returncode,'next_offset':off+5000 if len(r.stdout)>off+5000 else None,'live_read':True}
 
+def _topology_host_table(db):
+    rows = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'topology_host_observations' in rows:
+        return 'topology_host_observations'
+    return 'topology_observations'
+
 with sqlite3.connect(DB) as db:
-    db.execute('create table if not exists topology_observations (ip text primary key, observed real not null, evidence text not null)')
+    db.execute('create table if not exists topology_host_observations (ip text primary key, observed real not null, evidence text not null)')
 
 def locate_host(q):
     ip=net_ip(q['ip']); core='CCR2004-Core'; ping=net_read(core,'/ping '+ip+' count=2')
@@ -969,7 +975,7 @@ def locate_host(q):
                 try: evidence['devices'][jobs[f]]=f.result()
                 except Exception as exc: evidence['devices'][jobs[f]]={'error':type(exc).__name__}
     # Avoid huge output; store bounded raw observations locally, not AI conclusions.
-    with sqlite3.connect(DB) as db: db.execute('insert or replace into topology_observations values (?,?,?)',(ip,time.time(),json.dumps(evidence)))
+    with sqlite3.connect(DB) as db: db.execute('insert or replace into '+_topology_host_table(db)+' values (?,?,?)',(ip,time.time(),json.dumps(evidence)))
     # Keep FDB entries first and compact neighbor evidence; individual tables can be paged separately.
     for d in evidence['devices'].values():
         if 'neighbors' in d:
@@ -978,7 +984,7 @@ def locate_host(q):
 
 def topology_history(q):
     ip=net_ip(q['ip']);
-    with sqlite3.connect(DB) as db: r=db.execute('select observed,evidence from topology_observations where ip=?',(ip,)).fetchone()
+    with sqlite3.connect(DB) as db: r=db.execute('select observed,evidence from '+_topology_host_table(db)+' where ip=?',(ip,)).fetchone()
     if not r:return {'ip':ip,'observed':False}
     d=json.loads(r[1]); return {'ip':ip,'observed_at':r[0],'age_seconds':int(time.time()-r[0]),'macs':d.get('macs',[]),'fdb':{k:v.get('fdb',[]) for k,v in d.get('devices',{}).items()},'note':'Historical observations only; repeat live locate_host before acting.'}
 
@@ -1263,7 +1269,7 @@ def km_classify(e):
 
 def locate_host(q):
     result=_original_locate_v219(q)
-    with sqlite3.connect(DB) as db: row=db.execute('select evidence from topology_observations where ip=?',(result['ip'],)).fetchone()
+    with sqlite3.connect(DB) as db: row=db.execute('select evidence from '+_topology_host_table(db)+' where ip=?',(result['ip'],)).fetchone()
     evidence=json.loads(row[0]) if row else result
     result['attachment']=km_classify(evidence)
     return result
@@ -1571,7 +1577,7 @@ def infra_inventory(q):
         sync = db.execute('SELECT source,checked,success FROM infra_sync_v221').fetchall()
         topology = []
         for address in sorted(set(re.findall(r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])', query)))[:4]:
-            row = db.execute('SELECT observed,evidence FROM topology_observations WHERE ip=?', (address,)).fetchone()
+            row = db.execute('SELECT observed,evidence FROM '+_topology_host_table(db)+' WHERE ip=?', (address,)).fetchone()
             if row:
                 evidence = json.loads(row[1])
                 candidates = [device for device, data in evidence.get('devices', {}).items()
@@ -1704,6 +1710,17 @@ def valid_session(s):
     return isinstance(s,str) and (s=="legacy" or re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}",s) is not None)
 
 class Handler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        # A full stderr pipe must not stall request handling.
+        try:
+            import os, select, sys
+            line = "%s - - [%s] %s\n" % (self.address_string(), self.log_date_time_string(), format % args)
+            fd = sys.stderr.fileno()
+            if not select.select([], [fd], [], 0)[1]:
+                return
+            os.write(fd, line.encode("utf-8", "replace"))
+        except Exception:
+            return
     def respond(self,status,data,ctype='application/json'):
         self.send_response(status);self.send_header('Content-Type',ctype);self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(data.encode())
     def valid(self): return self.headers.get('Host') in ('localhost:8090','127.0.0.1:8090')

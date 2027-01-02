@@ -4,6 +4,7 @@ import time
 from contextlib import closing
 from .topology_changes import topology_change_history,topology_attachment_candidates,topology_port_evidence
 from .config_drift import config_drift_history
+from .topology_memory import ensure_topology_observation_schema
 
 def topology_identity_map(database,now,max_age=1800):
     """Only unique fresh self identities map to enrolled aliases; no name guessing."""
@@ -71,6 +72,7 @@ def build_topology_graph(rows,now,max_age=3600,identity_map=None,epoch_resolver=
 
 def topology_graph_snapshot(database):
     now=time.time()
+    ensure_topology_observation_schema(database)
     with closing(sqlite3.connect(database)) as db:
         exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topology_observations'").fetchone()
         rows=db.execute("SELECT device,relation,peer,source,observed FROM topology_observations WHERE observed>=? ORDER BY observed DESC LIMIT 2001",(now-3600,)).fetchall() if exists else []
@@ -95,6 +97,7 @@ def topology_graph_at(database, at, max_age=3600):
         raise ValueError("Invalid topology timestamp")
     if type(max_age) not in (int,float) or not 60<=max_age<=86400:
         raise ValueError("Invalid topology max age")
+    ensure_topology_observation_schema(database)
     with closing(sqlite3.connect(database)) as db:
         exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topology_observations'").fetchone()
         rows=db.execute("""SELECT device,relation,peer,source,observed FROM topology_observations

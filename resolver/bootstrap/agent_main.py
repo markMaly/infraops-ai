@@ -45,9 +45,25 @@ def _resolve_handler_module():
     return mod, handler
 
 
+def _secure_agent_database_files() -> None:
+    """SQLite sidecars must stay private or readiness and operator config fail closed."""
+    raw = (os.environ.get("INFRAOPS_AGENT_DATABASE") or "").strip()
+    if not raw.startswith("/"):
+        return
+    os.umask(0o077)
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        path = raw + suffix
+        try:
+            if os.path.isfile(path) and os.stat(path).st_uid == os.geteuid():
+                os.chmod(path, 0o600)
+        except OSError:
+            continue
+
+
 def run_http() -> None:
     """Start the management HTTP server (main only)."""
     _refuse_physical_writes()
+    os.umask(0o077)
     container = build_container()
     # Production EDA path: one observational tick when bus is wired (fail-closed).
     if getattr(container, "event_bus", None) is not None:
@@ -63,6 +79,7 @@ def run_http() -> None:
     startup = getattr(mod, "infraops_main_startup", None)
     if callable(startup):
         startup()
+    _secure_agent_database_files()
     httpd = ThreadingHTTPServer((bind, port), handler)
     print(f"agent_listening {bind}:{port}", flush=True)
     httpd.serve_forever()

@@ -6,13 +6,34 @@ import sqlite3
 import time
 from contextlib import closing
 
+def ensure_topology_observation_schema(database):
+    """Keep neighbor observations separate from the legacy host-lookup table.
+
+    Startup still creates topology_observations(ip, observed, evidence). The graph
+    reader expects device/relation/peer/source. Rename the legacy table before
+    creating the neighbor schema so /topology does not fail on a missing column.
+    """
+    with closing(sqlite3.connect(database)) as db, db:
+        row = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topology_observations'").fetchone()
+        if row:
+            cols = {item[1] for item in db.execute("PRAGMA table_info(topology_observations)")}
+            if "device" not in cols:
+                host = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topology_host_observations'").fetchone()
+                if host:
+                    db.execute("INSERT OR IGNORE INTO topology_host_observations(ip, observed, evidence) SELECT ip, observed, evidence FROM topology_observations")
+                    db.execute("DROP TABLE topology_observations")
+                else:
+                    db.execute("ALTER TABLE topology_observations RENAME TO topology_host_observations")
+        db.execute("CREATE TABLE IF NOT EXISTS topology_observations (device TEXT,relation TEXT,peer TEXT,source TEXT,observed REAL,PRIMARY KEY(device,relation,peer,source))")
+        db.execute("CREATE TABLE IF NOT EXISTS topology_host_observations (ip TEXT PRIMARY KEY, observed REAL NOT NULL, evidence TEXT NOT NULL)")
+
+
 class TopologyMemory:
     SOURCES=frozenset(("lldp","cdp","fdb","arp","dns","inventory","enrollment"))
     RELATIONS=frozenset(("neighbor","mac_on_port","ip_to_mac","name_to_ip","enrolled","hosts_container","runs_service","provides_storage","depends_on_dns","uses_uplink","uses_tunnel","manages_device"))
     def __init__(self,database):
         self.database=database
-        with closing(sqlite3.connect(database)) as db,db:
-            db.execute("CREATE TABLE IF NOT EXISTS topology_observations (device TEXT,relation TEXT,peer TEXT,source TEXT,observed REAL,PRIMARY KEY(device,relation,peer,source))")
+        ensure_topology_observation_schema(database)
     def record(self,device,relation,peer,source,observed=None):
         if source not in self.SOURCES or relation not in self.RELATIONS:
             raise ValueError("Unsupported topology evidence")

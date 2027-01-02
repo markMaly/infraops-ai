@@ -280,10 +280,11 @@ button.linkish{background:none;border:0;color:#93c5fd;padding:0;cursor:pointer;f
 .pic-tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:4px}
 .pic-tile{
   background:var(--ic-card)!important;border:1px solid var(--ic-line)!important;border-radius:14px!important;
-  padding:16px 12px!important;min-height:78px;display:grid!important;place-items:center;gap:6px;text-align:center
+  padding:16px 12px!important;min-height:78px;display:grid!important;place-items:center;gap:6px;text-align:center;
+  color:var(--ic-ink)!important
 }
-.pic-tile .ic{font-size:1.25rem;line-height:1;opacity:.92}
-.pic-tile .lb{font-weight:650;font-size:.92rem}
+.pic-tile .ic{font-size:1.25rem;line-height:1;opacity:.92;color:var(--ic-ink)}
+.pic-tile .lb{font-weight:650;font-size:.92rem;color:var(--ic-ink)}
 .pic-ask{
   display:flex;gap:8px;align-items:center;background:var(--ic-card-2);border:1px solid var(--ic-line);
   border-radius:999px;padding:8px 8px 8px 14px;position:sticky;

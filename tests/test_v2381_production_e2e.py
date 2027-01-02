@@ -208,6 +208,9 @@ class V2381PackageNativeHttpE2E(unittest.TestCase):
                     proc.wait(timeout=8)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                    proc.wait(timeout=5)
+                if proc.stdout:
+                    proc.stdout.close()
 
 
 class V2381ExecutorAclE2E(unittest.TestCase):

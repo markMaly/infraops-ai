@@ -85,7 +85,7 @@
    workspaceSource.onerror=()=>{
     try{workspaceSource.close();}catch(_e){}
     workspaceSource=null;
-    if(!workspaceReconnect)workspaceReconnect=setTimeout(()=>{workspaceReconnect=null;connectWorkspaceEvents();},4000);
+    if(!workspaceReconnect)workspaceReconnect=setTimeout(()=>{workspaceReconnect=null;connectWorkspaceEvents();},15000);
    };
   }catch(_e){}
  }
@@ -128,7 +128,11 @@
   try{summary=await request('/operations-workspace?environment='+encodeURIComponent(workspaceContext.environment||'default'));}
   catch(err){
    root.append(el('p','Workspace summary unavailable: '+err.message,'ows-stale'));
-   return;
+   summary={preferences:{preferences:{}}};
+   try{
+    const prefsNow=await request('/operations-workspace/preferences?environment='+encodeURIComponent(workspaceContext.environment||'default'));
+    summary.preferences=prefsNow;
+   }catch(_e){}
   }
   const wrap=el('div',undefined,'ows-summary');
   wrap.append(el('h2',(summary.greeting_name?('Good day, '+summary.greeting_name+'.'):'Operations summary')));
