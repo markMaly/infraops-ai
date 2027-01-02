@@ -17,6 +17,7 @@ from resolver.application.use_cases.nordpass_credentials import (
     nordpass_credentials_provision,
     nordpass_credentials_refresh_metadata,
     nordpass_credentials_status,
+    nordpass_credentials_validate,
 )
 from resolver.domain.credentials.credential_health import credential_health_classify
 from resolver.infrastructure.persistence.integration_management_store import IntegrationManagementStore
@@ -104,7 +105,7 @@ class NordPassCredentialTests(unittest.TestCase):
 
     def test_missing_cli_and_unavailable_provider(self):
         os.environ["INFRAOPS_NORDPASS_CLI"] = str(self.root / "missing-np")
-        status = nordpass_credentials_status(self.db)
+        status = nordpass_credentials_validate(self.db, actor="alice")
         self.assertFalse(status["cli_available"])
         self.assertFalse(status["unattended_direct_supported"])
         self.assertEqual(credential_health_classify("nordpass_cli_unavailable")["state"], "CLI_UNAVAILABLE")
@@ -112,10 +113,10 @@ class NordPassCredentialTests(unittest.TestCase):
 
     def test_locked_vault_and_expired_session(self):
         self._write_state(locked=True)
-        status = nordpass_credentials_status(self.db)
+        status = nordpass_credentials_validate(self.db, actor="alice")
         self.assertTrue(status["vault_locked"])
         self._write_state(signed_in=False)
-        status = nordpass_credentials_status(self.db)
+        status = nordpass_credentials_validate(self.db, actor="alice")
         self.assertTrue(status["session_expired"])
 
     def test_direct_resolution_uses_stable_id_not_title(self):

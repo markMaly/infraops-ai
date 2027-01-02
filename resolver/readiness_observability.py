@@ -493,4 +493,9 @@ def render_prometheus_metrics(snapshot: dict) -> str:
     registry_lines = snapshot.get("model_registry_metrics")
     if isinstance(registry_lines, str) and registry_lines.strip():
         lines.extend(registry_lines.rstrip("\n").splitlines())
+    try:
+        from .infrastructure.secrets.nordpass_provider import nordpass_metrics_text
+        lines.extend(nordpass_metrics_text().rstrip("\n").splitlines())
+    except Exception:
+        pass
     return "\n".join(lines) + "\n"

@@ -18,7 +18,18 @@ def _dependency_sqlite(database):
     db.execute("PRAGMA busy_timeout=5000")
     return db
 
+_DEPENDENCY_SCHEMA_READY = set()
+
+
 def dependency_intelligence_ensure_schema(db):
+    row = db.execute("PRAGMA database_list").fetchone()
+    path = row[2] if row and len(row) > 2 else ""
+    if path and path in _DEPENDENCY_SCHEMA_READY:
+        # Schema setup can run inside a caller transaction. A later rollback
+        # drops those tables, so a cached path is not proof they still exist.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='di_health'").fetchone():
+            return
+        _DEPENDENCY_SCHEMA_READY.discard(path)
     db.execute(
         """CREATE TABLE IF NOT EXISTS di_nodes (
             id TEXT PRIMARY KEY, node_type TEXT NOT NULL, site TEXT NOT NULL, label TEXT NOT NULL,
@@ -75,6 +86,8 @@ def dependency_intelligence_ensure_schema(db):
         """CREATE TABLE IF NOT EXISTS di_refresh_meta (
             key TEXT PRIMARY KEY, value TEXT NOT NULL)"""
     )
+    if path:
+        _DEPENDENCY_SCHEMA_READY.add(path)
 
 def _dependency_insert_rows(db, statement, rows):
     """Batch bound values within SQLite's parameter limit and the caller's transaction."""

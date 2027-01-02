@@ -387,10 +387,11 @@ button.linkish{background:none;border:0;color:#93c5fd;padding:0;cursor:pointer;f
 .pic-tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:4px}
 .pic-tile{
   background:var(--ic-card)!important;border:1px solid var(--ic-line)!important;border-radius:14px!important;
-  padding:16px 12px!important;min-height:78px;display:grid!important;place-items:center;gap:6px;text-align:center
+  padding:16px 12px!important;min-height:78px;display:grid!important;place-items:center;gap:6px;text-align:center;
+  color:var(--ic-ink)!important
 }
-.pic-tile .ic{font-size:1.25rem;line-height:1;opacity:.92}
-.pic-tile .lb{font-weight:650;font-size:.92rem}
+.pic-tile .ic{font-size:1.25rem;line-height:1;opacity:.92;color:var(--ic-ink)}
+.pic-tile .lb{font-weight:650;font-size:.92rem;color:var(--ic-ink)}
 .pic-ask{
   display:flex;gap:8px;align-items:center;background:var(--ic-card-2);border:1px solid var(--ic-line);
   border-radius:999px;padding:8px 8px 8px 14px;position:sticky;
@@ -875,11 +876,23 @@ function safeInternalNext(value){
  }catch(e){}
  return '#home';
 }
+let jarvisSessionInflight=null;
+async function fetchJarvisSession(){
+ if(!jarvisSessionInflight){
+  jarvisSessionInflight=(async()=>{
+   const r=await fetch('/auth/session',{credentials:'same-origin',cache:'no-store'});
+   const d=await r.json().catch(()=>({}));
+   return {ok:r.ok,status:r.status,body:d};
+  })().finally(()=>{jarvisSessionInflight=null;});
+ }
+ return jarvisSessionInflight;
+}
 async function ensureSession(){
  syncCsrfFromCookie();
  try{
-  const r=await fetch('/auth/session',{credentials:'same-origin',cache:'no-store'});
-  const d=await r.json().catch(()=>({}));
+  const session=await fetchJarvisSession();
+  const r={ok:session.ok,status:session.status};
+  const d=session.body;
   if(r.status===503){showLogin(d.error||'Administrator authentication is not initialized');return false;}
   if(!r.ok||!d.authenticated){
    jarvisIdp=d.identity_provider||jarvisIdp;
@@ -910,7 +923,31 @@ async function bootAuthenticated(next){
  if(typeof navigate==='function')navigate(target.startsWith('/')?'home':target);
  updateStatusStrip();
 }
+const JARVIS_AI_SNAPSHOT_PATHS=new Set(['/hybrid-ai','/daily-briefing','/hybrid-ai-optimization','/infrastructure-assistant','/intelligent-discovery']);
+const jarvisAiSnapshotCache=new Map();
+const jarvisAiSnapshotInflight=new Map();
+let jarvisAiSnapshotFresh=false;
+function refreshCurrentView(){jarvisAiSnapshotFresh=true;return navigate(view);}
 async function request(path,body,token){
+ const url=new URL(path,location.origin);
+ if(typeof path!=='string'||!path.startsWith('/')||url.origin!==location.origin||url.username||url.password||url.hash)throw Error('Invalid API endpoint.');
+ const publicPath=['/health','/health/inventory','/auth/session','/auth/login'].includes(url.pathname);
+ if(body===undefined&&!token&&JARVIS_AI_SNAPSHOT_PATHS.has(url.pathname)){
+  const cacheKey=url.pathname+url.search;
+  const cached=jarvisAiSnapshotCache.get(cacheKey);
+  if(!jarvisAiSnapshotFresh&&cached&&cached.expires>Date.now())return cached.value;
+  if(jarvisAiSnapshotInflight.has(cacheKey))return jarvisAiSnapshotInflight.get(cacheKey);
+  const pending=requestUncached(path,body,token).then(value=>{
+   jarvisAiSnapshotCache.set(cacheKey,{value,expires:Date.now()+45000});
+   jarvisAiSnapshotFresh=false;
+   return value;
+  }).finally(()=>jarvisAiSnapshotInflight.delete(cacheKey));
+  jarvisAiSnapshotInflight.set(cacheKey,pending);
+  return pending;
+ }
+ return requestUncached(path,body,token);
+}
+async function requestUncached(path,body,token){
  const url=new URL(path,location.origin);
  if(typeof path!=='string'||!path.startsWith('/')||url.origin!==location.origin||url.username||url.password||url.hash)throw Error('Invalid API endpoint.');
  const publicPath=['/health','/health/inventory','/auth/session','/auth/login'].includes(url.pathname);
@@ -926,8 +963,9 @@ async function request(path,body,token){
     // BUG-FR-050: route 403 ≠ session death — re-check /auth/session before login gate.
     let stillAuth=false;
     try{
-     const sr=await fetch('/auth/session',{credentials:'same-origin',cache:'no-store'});
-     const sd=await sr.json().catch(()=>({}));
+     const session=await fetchJarvisSession();
+     const sr={ok:session.ok};
+     const sd=session.body;
      stillAuth=!!(sr.ok&&sd.authenticated);
      if(stillAuth){jarvisUser=sd.username||jarvisUser;jarvisCsrf=sd.csrf||jarvisCsrf;authReady=true;}
     }catch(_e){stillAuth=false;}
@@ -948,7 +986,7 @@ function stamp(value){if(!value)return 'Not available';const d=new Date(Number(v
 function badge(value){return el('span',String(value||'unknown').replaceAll('_',' '),'badge');}
 function empty(root,text){root.append(el('p',text,'empty'));}
 function validSession(value){return typeof value==='string'&&(value==='legacy'||/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value));}
-function head(root,title,description){const n=el('header',undefined,'page-head'),copy=el('div');copy.append(el('div',prefs.workspace,'eyebrow'),el('h1',title),el('p',description,'muted'));n.append(copy,button('Refresh',()=>navigate(view)));root.append(n);}
+function head(root,title,description){const n=el('header',undefined,'page-head'),copy=el('div');copy.append(el('div',prefs.workspace,'eyebrow'),el('h1',title),el('p',description,'muted'));n.append(copy,button('Refresh',()=>refreshCurrentView()));root.append(n);}
 async function navigate(name){if(name==='dashboard')name='home';if(name==='chat')name='jarvis';if(name==='operations')name='approvals';if(!Object.hasOwn(PAGES,name))return;view=name;try{const hash='#'+name;if(window.__jarvisNavSilent){history.replaceState({page:name},'',hash);}else if(location.hash!==hash){history.pushState({page:name},'',hash);}else{history.replaceState({page:name},'',hash);}}catch(e){}const token=++sequence;main.replaceChildren(skeletonPage());main.setAttribute('aria-busy','true');syncNavCurrent();document.body.dataset.menu='closed';const menuBtn=document.getElementById('menu');if(menuBtn)menuBtn.setAttribute('aria-expanded','false');const root=el('div');try{await renderers[name](root);if(token!==sequence)return;main.replaceChildren(root);main.focus({preventScroll:true});}catch(e){if(token!==sequence)return;main.replaceChildren(el('h1',PAGES[name]),el('p',e.message,'error'),button('Try again',()=>navigate(name)));}finally{if(token===sequence)main.removeAttribute('aria-busy');}}
 function favoriteButton(id){const yes=prefs.favorites.includes(id),b=button(yes?'★':'☆',()=>{prefs.favorites=yes?prefs.favorites.filter(x=>x!==id):[...prefs.favorites,id];savePrefs();navigate('dashboard');},'star');b.setAttribute('aria-label',(yes?'Remove ':'Add ')+ACTIONS[id].title+(yes?' from favorites':' to favorites'));b.setAttribute('aria-pressed',String(yes));return b;}
 function actionCard(id){const a=ACTIONS[id],c=card('',a.description),row=el('div',undefined,'row between');row.append(el('h3',a.title),favoriteButton(id));c.prepend(row);c.append(button('Prepare diagnostic',()=>openGuide(id),'primary'));return c;}
@@ -1551,7 +1589,7 @@ function pageHeader(root,title,description,{refresh=true}={}){
  copy.append(el('h1',title));
  if(description)copy.append(el('p',description,'muted'));
  n.append(copy);
- if(refresh)n.append(button('Refresh',()=>navigate(view),'ds-btn sm'));
+ if(refresh)n.append(button('Refresh',()=>refreshCurrentView(),'ds-btn sm'));
  root.append(n);
  return n;
 }
@@ -3891,8 +3929,8 @@ async function refreshHealthChip(){
  }
  async function ensureWorkspaceCsrf(){
   try{
-   const sess=await fetch('/auth/session',{credentials:'same-origin',cache:'no-store'});
-   const body=await sess.json().catch(()=>({}));
+   const session=typeof fetchJarvisSession==='function'?await fetchJarvisSession():null;
+   const body=session?session.body:await (await fetch('/auth/session',{credentials:'same-origin',cache:'no-store'})).json().catch(()=>({}));
    if(body&&body.csrf&&typeof jarvisCsrf!=='undefined')jarvisCsrf=body.csrf;
    if(typeof syncCsrfFromCookie==='function')syncCsrfFromCookie();
   }catch(_e){}
@@ -3933,20 +3971,35 @@ async function refreshHealthChip(){
    }
   }catch(_e){}
  }
+ let workspaceReconnect=null;
  function connectWorkspaceEvents(){
   if(typeof EventSource==='undefined')return;
+  if(workspaceReconnect){clearTimeout(workspaceReconnect);workspaceReconnect=null;}
   if(workspaceSource){try{workspaceSource.close();}catch(_e){}}
   try{
-   workspaceSource=new EventSource('/operations-workspace/events?cursor='+encodeURIComponent(String(workspaceCursor)));
+   workspaceSource=new EventSource('/operations-workspace/events?cursor='+encodeURIComponent(String(workspaceCursor))+'&environment='+encodeURIComponent(String((workspaceContext&&workspaceContext.environment)||'default')));
    workspaceSource.addEventListener('snapshot',ev=>{
     try{const data=JSON.parse(ev.data);if(data&&data.cursor)workspaceCursor=data.cursor;}catch(_e){}
    });
    workspaceSource.addEventListener('heartbeat',ev=>{
     try{const data=JSON.parse(ev.data);if(data&&data.cursor)workspaceCursor=data.cursor;}catch(_e){}
    });
+   workspaceSource.addEventListener('revoked',()=>{
+    try{workspaceSource.close();}catch(_e){}
+   });
+   const refreshWorkspace=()=>{
+    if(typeof view==='string'&&typeof navigate==='function'&&['home','overview','dashboard','jira','problems','timeline','resolutions'].includes(view))navigate(view);
+   };
+   for(const name of ['preference.changed','dashboard.configured','jira.knowledge_synced','incident.history_indexed','problem.recurring_detected','integration.health_changed','resolution.verified','resolution.failed','credential.rotated']){
+    workspaceSource.addEventListener(name,ev=>{
+     try{const data=JSON.parse(ev.data);if(data&&data.sequence)workspaceCursor=data.sequence;}catch(_e){}
+     refreshWorkspace();
+    });
+   }
    workspaceSource.onerror=()=>{
     try{workspaceSource.close();}catch(_e){}
-    setTimeout(connectWorkspaceEvents,4000);
+    workspaceSource=null;
+    if(!workspaceReconnect)workspaceReconnect=setTimeout(()=>{workspaceReconnect=null;connectWorkspaceEvents();},4000);
    };
   }catch(_e){}
  }
@@ -3960,6 +4013,20 @@ async function refreshHealthChip(){
    row.append(b);
   }
   root.append(row);
+  const env=el('select');
+  env.setAttribute('aria-label','Workspace environment');
+  for(const name of ['default','lab','prod']){
+   const option=el('option',name);
+   option.value=name;
+   if(name===(workspaceContext.environment||'default'))option.selected=true;
+   env.append(option);
+  }
+  env.addEventListener('change',()=>{
+   workspaceContext.environment=env.value;
+   connectWorkspaceEvents();
+   if(typeof navigate==='function')navigate(typeof view==='string'?view:'home');
+  });
+  root.append(env);
  }
  function kpi(label,value){
   const n=el('div',undefined,'ows-kpi');
@@ -3972,10 +4039,14 @@ async function refreshHealthChip(){
   head(root,'Operations workspace','Live operational summary from runtime evidence. Missing data stays unknown.');
   modeSwitcher(root);
   let summary=null;
-  try{summary=await request('/operations-workspace');}
+  try{summary=await request('/operations-workspace?environment='+encodeURIComponent(workspaceContext.environment||'default'));}
   catch(err){
    root.append(el('p','Workspace summary unavailable: '+err.message,'ows-stale'));
-   return;
+   summary={preferences:{preferences:{}}};
+   try{
+    const prefsNow=await request('/operations-workspace/preferences?environment='+encodeURIComponent(workspaceContext.environment||'default'));
+    summary.preferences=prefsNow;
+   }catch(_e){}
   }
   const wrap=el('div',undefined,'ows-summary');
   wrap.append(el('h2',(summary.greeting_name?('Good day, '+summary.greeting_name+'.'):'Operations summary')));
@@ -4003,6 +4074,12 @@ async function refreshHealthChip(){
    card.append(el('p','Recommended action: '+(top.recommended_action||'diagnose')));
    const actions=el('div',undefined,'ows-actions');
    actions.append(button('Diagnose',()=>runWorkspaceAction({id:'diagnose_dns',state_changing:false,available:true,target:top.probable_cause||'dns'}),'primary'));
+   actions.append(button('Request recovery approval',async()=>{
+    try{
+     const result=await request('/operations-workspace/resolve',{incident:top.id,request_id:'ui-'+top.id,phase:'begin'});
+     toast(result.accepted?'Recovery request recorded. Execution stays approval-controlled.':'Recovery request refused: '+(result.reason||'denied'));
+    }catch(err){toast(err.message);}
+   }));
    actions.append(button('View impact',()=>navigate('topology')));
    actions.append(button('Show history',()=>navigate('jira')));
    actions.append(button('Ask JARVIS',()=>{workspaceContext.incident=top.id;navigate('jarvis');}));
@@ -4023,6 +4100,20 @@ async function refreshHealthChip(){
   fav.append(el('h3','Favorites'));
   const favorites=((summary.preferences||{}).preferences||{}).favorite_services||[];
   fav.append(el('p',favorites.length?favorites.join(', '):'No favorite services yet.','muted'));
+  const favInput=el('input');
+  favInput.placeholder='Service name';
+  favInput.setAttribute('aria-label','Favorite service');
+  fav.append(favInput,button('Save favorite',async()=>{
+   const name=String(favInput.value||'').trim();
+   if(!name)return toast('Enter a service name.');
+   await ensureWorkspaceCsrf();
+   const current=await request('/operations-workspace/preferences?environment='+encodeURIComponent(workspaceContext.environment||'default'));
+   const next=Object.assign({},current.preferences||{});
+   next.favorite_services=[...new Set([...(next.favorite_services||[]),name])];
+   next.revision=current.revision;
+   await request('/operations-workspace/preferences?environment='+encodeURIComponent(workspaceContext.environment||'default'),next);
+   navigate('home');
+  }));
   wrap.append(fav);
   root.append(wrap);
  }
@@ -4043,16 +4134,16 @@ async function refreshHealthChip(){
   }catch(err){root.append(el('p',err.message,'ows-stale'));}
  }
  async function resolutionsPage(root){
-  await simpleListPage(root,'Resolutions','Ranked evidence-based candidates. Historical success never authorizes execution.',()=>request('/operations-workspace'));
+  await simpleListPage(root,'Resolutions','Ranked evidence-based candidates. Historical success never authorizes execution.',()=>request('/operations-workspace?environment='+encodeURIComponent(workspaceContext.environment||'default')));
  }
  async function problemsPage(root){
-  await simpleListPage(root,'Problems','Recurring incidents from local history and Jira. Thresholds do not auto-create tickets.',()=>request('/operations-workspace/problems'));
+  await simpleListPage(root,'Problems','Recurring incidents from local history and Jira. Thresholds do not auto-create tickets.',()=>request('/operations-workspace/problems?environment='+encodeURIComponent(workspaceContext.environment||'default')));
  }
  async function jiraKnowledgePage(root){
   head(root,'Jira Knowledge','Read-only historical index. Closed tickets are not verified recoveries.');
   modeSwitcher(root);
   try{
-   const data=await request('/operations-workspace/jira');
+   const data=await request('/operations-workspace/jira?environment='+encodeURIComponent(workspaceContext.environment||'default'));
    root.append(el('p','Freshness: '+((data.health||{}).freshness||'unknown')+' · indexed '+String((data.health||{}).indexed||0)));
    const list=el('div');
    for(const issue of data.issues||[]){
@@ -4067,7 +4158,7 @@ async function refreshHealthChip(){
   }catch(err){root.append(el('p',err.message,'ows-stale'));}
  }
  async function timelinePage(root){
-  await simpleListPage(root,'Timeline','Chronological incident, recommendation, execution, and verification events.',()=>request('/operations-workspace/timeline'));
+  await simpleListPage(root,'Timeline','Chronological incident, recommendation, execution, and verification events.',()=>request('/operations-workspace/timeline?environment='+encodeURIComponent(workspaceContext.environment||'default')));
  }
  if(typeof PAGES==='object'){
   PAGES.resolutions=PAGES.resolutions||'Resolutions';
@@ -4156,8 +4247,15 @@ async function refreshHealthChip(){
   const started=await request('/operations-workspace/integrations/onboarding',{action:'start',integration_type:'jira'});
   const card=el('section',undefined,'im-card');
   card.append(el('h3','Guided onboarding'),el('p','Step '+started.step+' of 9. Recovery permissions are not granted automatically.'));
-  card.append(button('Save Jira draft',async()=>{
-   await request('/operations-workspace/integrations/onboarding',{step:3,id:'jira-draft',integration_type:'jira',display_name:'Jira',endpoint:'https://example.atlassian.net',credential_profile:null,monitoring_enabled:true});
+  const endpoint=el('input');
+  endpoint.placeholder='https://jira.example';
+  endpoint.setAttribute('aria-label','Jira endpoint');
+  const profile=el('input');
+  profile.placeholder='Credential profile';
+  profile.setAttribute('aria-label','Credential profile');
+  card.append(endpoint,profile,button('Save Jira draft',async()=>{
+   if(!endpoint.value)return toast('Enter the enrolled Jira endpoint.');
+   await request('/operations-workspace/integrations/onboarding',{step:3,id:'jira-draft',integration_type:'jira',display_name:'Jira',endpoint:endpoint.value,credential_profile:profile.value||null,monitoring_enabled:true});
    toast('Draft saved disabled until validation succeeds.');
   }));
   root.append(card);
@@ -4172,10 +4270,22 @@ async function refreshHealthChip(){
    box.append(el('p','Provider: '+(nordpass.provider||'nordpass')+' · mode: '+(nordpass.runtime_mode||'NORDPASS_PROVISIONED')));
    box.append(el('p','CLI: '+(nordpass.cli_available?'available':'unavailable')+' · authentication: '+(nordpass.authenticated?'signed in':'not signed in')+' · vault: '+(nordpass.vault_locked===true?'locked':nordpass.vault_locked===false?'unlocked':'unknown')));
    box.append(el('p','Enrolled credentials: '+String(nordpass.enrolled_credentials||0)+' · active bindings: '+String(nordpass.active_bindings||0)));
-   box.append(el('p','Last synchronization: '+(nordpass.last_sync||'never')+' · unattended direct mode: unsupported'));
+   box.append(el('p','Last synchronization: '+(nordpass.last_sync||'never')+' · last validation: '+(nordpass.last_validation||'never')+' · unattended direct mode: unsupported'));
+   box.append(el('p','Provisioned locally: '+String(nordpass.credentials_provisioned||0)+' · unavailable locally: '+String(nordpass.credentials_unavailable||0)+' · managed profiles: '+String(nordpass.managed_profiles||nordpass.enrolled_credentials||0)+' · expiring: '+String((nordpass.expiring_credentials||[]).length)));
+   box.append(el('p','Circuit: '+(nordpass.circuit_breaker_state||'CLOSED')+' · requests last minute: '+String(nordpass.requests_last_minute||0)+' · local reads: '+String(nordpass.local_reads_total||0)+' · coalesced: '+String(nordpass.requests_coalesced_total||0)+' · next retry: '+(nordpass.next_retry_at||'none')));
+   box.append(el('p','Pending rotations: '+((nordpass.pending_rotations||[]).join(', ')||'none')+' · synchronization delayed: '+(nordpass.synchronization_delayed?'yes':'no')+'. Automatic change detection is unavailable from the provider.','muted'));
+   box.append(el('p','Verification source: '+(nordpass.status_source||'unverified')+'. Application request limits are internal defaults, not official NordPass limits.','muted'));
+   if(nordpass.operator_action_required)box.append(el('p','NordPass needs an attended sign-in or vault unlock outside JARVIS. JARVIS never asks for the Master Password.','ows-stale'));
    box.append(el('p','Affected integrations: '+((nordpass.affected_integrations||[]).join(', ')||'none'),'muted'));
-   box.append(button('Validate provider',()=>request('/operations-workspace/credentials/nordpass/validate',{}).then(()=>navigate('settings')).catch(err=>toast(err.message))));
+   box.append(el('p','Dependent services: '+((nordpass.dependent_services||[]).join(', ')||'none'),'muted'));
+   box.append(el('p','Synchronization history: '+((nordpass.synchronization_history||[]).map(item=>item.action).join(', ')||'none'),'muted'));
+   box.append(button('Test provider',()=>request('/operations-workspace/credentials/nordpass/validate',{}).then(()=>navigate('settings')).catch(err=>toast(err.message))));
    box.append(button('Refresh metadata',()=>request('/operations-workspace/credentials/nordpass/refresh',{}).then(()=>navigate('settings')).catch(err=>toast(err.message))));
+   box.append(button('Synchronize authorized profiles',()=>request('/operations-workspace/credentials/nordpass/provision-selected',{ids:nordpass.managed_profile_ids||[]}).then(()=>navigate('settings')).catch(err=>toast(err.message))));
+   box.append(button('Synchronize selected profiles',()=>request('/operations-workspace/credentials/nordpass/provision-selected',{ids:nordpass.profiles_needing_provision||[]}).then(()=>navigate('settings')).catch(err=>toast(err.message))));
+   box.append(button('Validate local credentials',()=>request('/operations-workspace/credentials/failures').then(data=>toast('Correlated credential groups: '+String((data.groups||[]).length))).catch(err=>toast(err.message))));
+   box.append(button('Review pending rotations',()=>toast('Pending rotations: '+((nordpass.pending_rotations||[]).join(', ')||'none'))));
+   box.append(button('Show dependent services',()=>toast('Dependent services: '+((nordpass.dependent_services||[]).join(', ')||'none'))));
    root.append(box);
   }catch(err){
    root.append(el('p','NordPass status unavailable: '+err.message,'muted'));
@@ -4186,6 +4296,21 @@ async function refreshHealthChip(){
    const card=el('section',undefined,'im-card');
    card.append(el('strong',profile.display_name||profile.id),el('p',(profile.credential_type||'')+' · '+(profile.secret_provider||'')+' · v'+(profile.version||1)));
    card.append(el('p','Used by: '+((profile.referencing_services||[]).join(', ')||'none'),'muted'));
+   const integration=el('input');
+   integration.placeholder='Integration id';
+   integration.setAttribute('aria-label','Integration id for '+profile.id);
+   card.append(integration,button('Assign credential',async()=>{
+    try{
+     const result=await request('/operations-workspace/credentials/nordpass/bind',{profile_id:profile.id,integration_id:integration.value});
+     toast(result.bound?'Credential assigned.':'Credential assignment was not recorded.');
+    }catch(err){toast(err.message);}
+   }));
+   card.append(button('Review rotation impact',async()=>{
+    try{
+     const result=await request('/operations-workspace/credentials/rotate',{action:'impact',id:profile.id});
+     toast('Rotation impact: '+String((result.referencing_integrations||[]).length)+' integrations. Browser secret entry stays disabled.');
+    }catch(err){toast(err.message);}
+   }));
    root.append(card);
   }
   const rec=await loadJson('/operations-workspace/credentials/recommendations');

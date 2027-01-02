@@ -223,6 +223,26 @@ def bind_propose_socket(path: str) -> socket.socket:
     return server
 
 
+def reject_unauthorized_peer(conn: socket.socket) -> None:
+    """Write the denial and leave the socket readable until the peer finishes.
+
+    Closing immediately races a client that has connected but not yet sent.
+    The acceptance check requires the exact JSON body. A broken pipe is not
+    that rejection.
+    """
+    try:
+        conn.sendall(b'{"error":"peer_unauthorized"}\n')
+        conn.shutdown(socket.SHUT_WR)
+    except OSError:
+        return
+    try:
+        conn.settimeout(2.0)
+        while conn.recv(4096):
+            pass
+    except OSError:
+        pass
+
+
 def serve_forever(dispatch) -> None:
     path = propose_sock_path()
     server = bind_propose_socket(path)
@@ -232,10 +252,7 @@ def serve_forever(dispatch) -> None:
         with conn:
             try:
                 if not peer_authorized(conn):
-                    try:
-                        conn.sendall(b'{"error":"peer_unauthorized"}\n')
-                    except OSError:
-                        pass
+                    reject_unauthorized_peer(conn)
                     continue
                 raw = conn.makefile("rb").readline(1048576)
                 if not raw:

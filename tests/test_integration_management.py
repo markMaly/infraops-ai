@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from cryptography.fernet import Fernet
@@ -134,7 +135,7 @@ class IntegrationManagementTests(unittest.TestCase):
         self.assertEqual(other["profiles"], [])
 
     def test_ssh_host_change_and_auth_failure(self):
-        self._add("ssh-key", allowed_integrations=["ssh"])
+        self._add("ssh-key", allowed_integrations=["ssh"], credential_type="ssh_private_key")
         integration_management_save(
             self.db,
             {"id": "ssh-1", "integration_type": "ssh", "endpoint": "ssh://dns1", "credential_profile": "ssh-key", "environment": "lab", "monitoring_enabled": True},
@@ -172,20 +173,56 @@ class IntegrationManagementTests(unittest.TestCase):
         self.assertFalse(auth["recommend_infrastructure_restart"])
 
     def test_rotation_success_failure_and_rollback(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+        expected = {"token": "synthetic-token"}
+
+        class Probe(BaseHTTPRequestHandler):
+            def do_GET(self):
+                auth = self.headers.get("Authorization") or ""
+                if self.path != "/rest/api/2/myself":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                if auth == "Bearer " + expected["token"]:
+                    body = b'{"accountId":"acct-rot","displayName":"rotator"}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(401)
+                    self.end_headers()
+            def log_message(self, *_args):
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Probe)
+        thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
+        thread.start()
+        def _stop():
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+        self.addCleanup(_stop)
+        endpoint = "http://127.0.0.1:%d" % server.server_address[1]
         self._add("rot")
         integration_management_save(
             self.db,
-            {"id": "jira-rot", "integration_type": "jira", "endpoint": "https://example.atlassian.net", "credential_profile": "rot", "environment": "lab", "monitoring_enabled": True},
+            {"id": "jira-rot", "integration_type": "jira", "endpoint": endpoint, "credential_profile": "rot", "environment": "lab", "monitoring_enabled": True},
             actor="alice",
             role="admin",
             activate=True,
         )
-        staged = credential_rotation_stage(self.db, "rot", "new-token", actor="alice", role="admin")
+        staged = credential_rotation_stage(self.db, "rot", "wrong-token", actor="alice", role="admin")
         self.assertTrue(staged["staged"])
-        failed = credential_rotation_activate(self.db, "rot", staged["version"], actor="alice", role="admin", observed={"connected": True, "auth_ok": False})
+        failed = credential_rotation_activate(self.db, "rot", staged["version"], actor="alice", role="admin")
         self.assertFalse(failed["activated"])
-        activated = credential_rotation_activate(self.db, "rot", staged["version"], actor="alice", role="admin", observed={"connected": True, "auth_ok": True})
-        self.assertTrue(activated["activated"])
+        self.assertEqual(IntegrationManagementStore(self.db).get_profile("rot")["version"], 1)
+        expected["token"] = "new-token"
+        staged_ok = credential_rotation_stage(self.db, "rot", "new-token", actor="alice", role="admin")
+        activated = credential_rotation_activate(self.db, "rot", staged_ok["version"], actor="alice", role="admin")
+        self.assertTrue(activated["activated"], activated)
         rolled = credential_rotation_rollback(self.db, "rot", actor="alice", role="admin")
         self.assertEqual(rolled["version"], 1)
         store = IntegrationManagementStore(self.db)
@@ -214,6 +251,41 @@ class IntegrationManagementTests(unittest.TestCase):
         again = credential_manager_list(self.db, actor="alice", role="admin")
         self.assertTrue(any(row["id"] == "persist" for row in again["profiles"]))
 
+    def test_rotation_http_rejects_client_evidence_and_unavailable_validation(self):
+        from resolver.presentation.api.integration_management import integration_management_http_dispatch
+        class Headers(dict):
+            def get_all(self, name):
+                value = self.get(name)
+                return [] if value is None else [value]
+        class Identity:
+            username = "alice"
+            role = "admin"
+            kind = "browser"
+        import resolver.presentation.api.operations_workspace as workspace_api
+        workspace_api.resolve_request_identity = lambda **kwargs: Identity()
+        class Handler:
+            path = "/operations-workspace/credentials/rotate"
+            command = "POST"
+            headers = Headers()
+            def application_admin_authorized(self):
+                return True
+            def valid(self):
+                return True
+            def respond(self, status, body):
+                self.status, self.body = status, json.loads(body)
+        self._add("rot-http")
+        staged = credential_rotation_stage(self.db, "rot-http", "staged-invalid", actor="alice", role="admin")
+        for action in ("validate", "activate"):
+            handler = Handler()
+            integration_management_http_dispatch(handler, self.db, {"action": action, "id": "rot-http", "version": staged["version"], "observed": {"connected": True, "auth_ok": True}})
+            self.assertEqual(handler.status, 400)
+            self.assertEqual(handler.body["error"], "unexpected_rotation_field")
+            integration_management_http_dispatch(handler, self.db, {"action": action, "id": "rot-http", "version": staged["version"]})
+            self.assertNotEqual(handler.status, 503)
+            self.assertFalse(handler.body.get("validated") is True and not handler.body.get("results"))
+            self.assertNotIn("staged-invalid", json.dumps(handler.body))
+        self.assertEqual(IntegrationManagementStore(self.db).get_profile("rot-http")["version"], 1)
+
     def test_onboarding_does_not_grant_recovery(self):
         started = integration_onboarding_start("jira")
         self.assertFalse(started["recovery_granted"])
@@ -238,7 +310,7 @@ class IntegrationManagementTests(unittest.TestCase):
 
     def test_legacy_migration_preserves_table(self):
         import sqlite3
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("CREATE TABLE integration_credentials (integration TEXT, device TEXT, ciphertext BLOB, PRIMARY KEY(integration, device))")
             db.execute("INSERT INTO integration_credentials VALUES ('jira','main',?)", (b"cipher",))
         result = credential_manager_migrate_legacy(self.db)

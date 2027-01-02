@@ -208,6 +208,9 @@ class V2381PackageNativeHttpE2E(unittest.TestCase):
                     proc.wait(timeout=8)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                    proc.wait(timeout=5)
+                if proc.stdout:
+                    proc.stdout.close()
 
 
 class V2381ExecutorAclE2E(unittest.TestCase):
@@ -292,6 +295,8 @@ class V2381ExecutorAclE2E(unittest.TestCase):
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                if proc.stdout:
+                    proc.stdout.close()
 
             # Second process: wrong peer UID allowlist → unauthorized.
             env["INFRAOPS_AGENT_DATABASE_UID"] = str(os.getuid() + 424242)
@@ -336,12 +341,29 @@ class V2381ExecutorAclE2E(unittest.TestCase):
                         f"executor2 sock not accepting before deadline: {last_err!r}"
                     )
                 self.assertEqual(resp.get("error"), "peer_unauthorized")
+                # A client that connects and then sends must still read the denial.
+                # Closing the socket before that write is a broken pipe, not a rejection.
+                delayed = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    delayed.connect(sock_path2)
+                    time.sleep(0.05)
+                    delayed.sendall(b'{"_ui":"list"}\n')
+                    reader = delayed.makefile("rb")
+                    try:
+                        delayed_raw = reader.readline(65536)
+                    finally:
+                        reader.close()
+                finally:
+                    delayed.close()
+                self.assertEqual(json.loads(delayed_raw.decode()), {"error": "peer_unauthorized"})
             finally:
                 proc2.terminate()
                 try:
                     proc2.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     proc2.kill()
+                if proc2.stdout:
+                    proc2.stdout.close()
 
     def test_bind_survives_restart(self):
         from resolver.bootstrap.executor_main import bind_propose_socket

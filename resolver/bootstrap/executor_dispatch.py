@@ -28,6 +28,9 @@ def dispatch(request: dict) -> dict:
         if result.get("note") == "ui_bridge_noop_under_estop_or_shadow":
             return {"status": "error", "error": "placeholder_response_forbidden"}
         return result
+    if isinstance(result, list):
+        # Device-operation and policy lists are the response body, not a wrapped value.
+        return result
     return {"status": "ok", "result": result}
 
 

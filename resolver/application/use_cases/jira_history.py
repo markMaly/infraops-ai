@@ -3,7 +3,7 @@ import json
 import os
 import time
 
-from resolver.application.use_cases.workspace_events import workspace_publish_event
+from resolver.application.use_cases.workspace_events import workspace_consume_pending, workspace_publish_event
 from resolver.domain.workspace.untrusted_input import workspace_sanitize_external_text
 from resolver.application.ports.workspace_store import workspace_port_ensure_schema as workspace_ensure_schema, workspace_port_sqlite as workspace_sqlite
 
@@ -35,8 +35,9 @@ def _jira_ts(value):
         if len(cleaned) >= 5 and cleaned[-5] in "+-" and cleaned[-3] != ":":
             cleaned = cleaned[:-2] + ":" + cleaned[-2:]
         from datetime import datetime
-        return datetime.fromisoformat(cleaned).timestamp()
-    except Exception:
+        parsed = datetime.fromisoformat(cleaned)
+        return None if parsed.utcoffset() is None else parsed.timestamp()
+    except (ValueError, OverflowError):
         return None
 
 
@@ -120,7 +121,7 @@ def jira_history_upsert(database, project, record, *, accessible=True, permissio
     workspace_ensure_schema(database)
     stamp = time.time() if now is None else now
     with workspace_sqlite(database) as db, db:
-        db.execute(
+        result = db.execute(
             """INSERT INTO jira_history_issues(
                 issue_key,project,summary,status,resolution,issue_type,priority,components,labels,created,resolved,updated,
                 fingerprint,service,environment,site,root_cause,error_signature,recovery_action,outcome_state,description,comments,
@@ -130,8 +131,14 @@ def jira_history_upsert(database, project, record, *, accessible=True, permissio
                 summary=excluded.summary,status=excluded.status,resolution=excluded.resolution,issue_type=excluded.issue_type,
                 priority=excluded.priority,components=excluded.components,labels=excluded.labels,created=excluded.created,
                 resolved=excluded.resolved,updated=excluded.updated,fingerprint=excluded.fingerprint,service=excluded.service,
-                environment=excluded.environment,site=excluded.site,description=excluded.description,comments=excluded.comments,
-                accessible=excluded.accessible,permission_scope=excluded.permission_scope,indexed_at=excluded.indexed_at
+                environment=excluded.environment,site=excluded.site,root_cause=excluded.root_cause,
+                error_signature=excluded.error_signature,recovery_action=excluded.recovery_action,outcome_state=excluded.outcome_state,
+                description=excluded.description,comments=excluded.comments,accessible=excluded.accessible,
+                permission_scope=excluded.permission_scope,indexed_at=excluded.indexed_at
+            WHERE jira_history_issues.updated IS NULL OR
+                (excluded.updated IS NOT NULL AND excluded.updated > jira_history_issues.updated) OR
+                (excluded.updated IS NOT NULL AND jira_history_issues.updated IS NOT NULL AND excluded.updated = jira_history_issues.updated
+                 AND excluded.status = jira_history_issues.status)
             """,
             (
                 record["issue_key"], project, record.get("summary"), record.get("status"), record.get("resolution"),
@@ -143,7 +150,13 @@ def jira_history_upsert(database, project, record, *, accessible=True, permissio
                 1 if accessible else 0, permission_scope, stamp,
             ),
         )
-    workspace_publish_event(database, "incident.history_indexed", record["issue_key"], {"project": project}, now=stamp)
+        changed = result.rowcount > 0
+    if changed:
+        workspace_publish_event(
+            database, "incident.history_indexed", record["issue_key"],
+            {"project": project, "status": record.get("status"), "updated": record.get("updated")},
+            now=stamp,
+        )
     return record["issue_key"]
 
 
@@ -151,13 +164,24 @@ def jira_history_mark_inaccessible(database, issue_key, now=None):
     workspace_ensure_schema(database)
     stamp = time.time() if now is None else now
     with workspace_sqlite(database) as db, db:
+        db.execute("BEGIN IMMEDIATE")
         db.execute(
             "UPDATE jira_history_issues SET accessible=0, indexed_at=? WHERE issue_key=?",
             (stamp, issue_key),
         )
 
 
-def jira_history_search_local(database, query=None, *, limit=20, include_inaccessible=False):
+def jira_history_revoke_project(database, project, now=None):
+    workspace_ensure_schema(database)
+    stamp = time.time() if now is None else now
+    with workspace_sqlite(database) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        keys = [row["issue_key"] for row in db.execute("SELECT issue_key FROM jira_history_issues WHERE project=?", (project,))]
+        db.execute("UPDATE jira_history_issues SET accessible=0, indexed_at=? WHERE project=?", (stamp, project))
+    return keys
+
+
+def jira_history_search_local(database, query=None, *, limit=20, include_inaccessible=False, environment=None, user_id=None):
     workspace_ensure_schema(database)
     limit = 20 if type(limit) is not int else max(1, min(limit, 50))
     sql = "SELECT * FROM jira_history_issues"
@@ -165,6 +189,9 @@ def jira_history_search_local(database, query=None, *, limit=20, include_inacces
     clauses = []
     if not include_inaccessible:
         clauses.append("accessible=1")
+    if environment:
+        clauses.append("(environment IS NULL OR environment=? OR environment='default')")
+        args.append(environment)
     if isinstance(query, str) and query.strip():
         clauses.append("(issue_key LIKE ? OR summary LIKE ? OR service LIKE ? OR labels LIKE ? OR error_signature LIKE ?)")
         like = "%" + query.strip()[:80] + "%"
@@ -200,9 +227,12 @@ def jira_history_checkpoint(database, project):
         return {"project": project, "freshness": "never_synced", "last_success": None, "last_error": None}
     age = None if row["last_success"] is None else time.time() - float(row["last_success"])
     freshness = "never_synced" if row["last_success"] is None else ("fresh" if age is not None and age <= 900 else "stale")
+    if row["next_page_token"]:
+        freshness = "incomplete"
     return {
         "project": project,
         "updated_after": row["updated_after"],
+        "pending_updated_after": row["pending_updated_after"],
         "next_page_token": row["next_page_token"],
         "last_success": row["last_success"],
         "last_error": row["last_error"],
@@ -218,6 +248,7 @@ def _checkpoint_write(database, project, **fields):
     current = jira_history_checkpoint(database, project)
     merged = {
         "updated_after": fields.get("updated_after", current.get("updated_after")),
+        "pending_updated_after": fields.get("pending_updated_after", current.get("pending_updated_after")),
         "next_page_token": fields.get("next_page_token", current.get("next_page_token")),
         "last_success": fields.get("last_success", current.get("last_success")),
         "last_error": fields.get("last_error", current.get("last_error")),
@@ -226,11 +257,11 @@ def _checkpoint_write(database, project, **fields):
     }
     with workspace_sqlite(database) as db, db:
         db.execute(
-            "INSERT INTO jira_history_checkpoint(project,updated_after,next_page_token,last_success,last_error,last_status,pages) "
-            "VALUES (?,?,?,?,?,?,?) ON CONFLICT(project) DO UPDATE SET updated_after=excluded.updated_after,"
+            "INSERT INTO jira_history_checkpoint(project,updated_after,next_page_token,last_success,last_error,last_status,pages,pending_updated_after) "
+            "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(project) DO UPDATE SET updated_after=excluded.updated_after,"
             "next_page_token=excluded.next_page_token,last_success=excluded.last_success,last_error=excluded.last_error,"
-            "last_status=excluded.last_status,pages=excluded.pages",
-            (project, merged["updated_after"], merged["next_page_token"], merged["last_success"], merged["last_error"], merged["last_status"], merged["pages"]),
+            "last_status=excluded.last_status,pages=excluded.pages,pending_updated_after=excluded.pending_updated_after",
+            (project, merged["updated_after"], merged["next_page_token"], merged["last_success"], merged["last_error"], merged["last_status"], merged["pages"], merged["pending_updated_after"]),
         )
 
 
@@ -243,18 +274,37 @@ def jira_history_sync(database, client, project, *, now=None, max_pages=3, sleep
     if client is None:
         _checkpoint_write(database, project, last_error="jira_unavailable", last_status="unavailable")
         return {"ok": False, "reason": "jira_unavailable", "read_only": True, "local_resolving_blocked": False}
+    workspace_ensure_schema(database)
+    owner = "sync-" + str(stamp)
+    with workspace_sqlite(database) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        lease = db.execute("SELECT owner,expires FROM jira_history_sync_leases WHERE project=?", (project,)).fetchone()
+        if lease and float(lease["expires"]) > stamp:
+            return {"ok": False, "reason": "sync_in_progress", "read_only": True, "local_resolving_blocked": False}
+        db.execute(
+            "INSERT INTO jira_history_sync_leases(project,owner,expires) VALUES (?,?,?) ON CONFLICT(project) DO UPDATE SET owner=excluded.owner,expires=excluded.expires",
+            (project, owner, stamp + 60),
+        )
     checkpoint = jira_history_checkpoint(database, project)
     token = checkpoint.get("next_page_token")
+    latest = checkpoint.get("pending_updated_after") or checkpoint.get("updated_after")
     indexed = 0
     pages = 0
     try:
         while pages < max_pages:
-            page = client.search_updated(project, updated_after=checkpoint.get("updated_after"), next_page_token=token, max_results=50)
+            try:
+                page = client.search_updated(project, updated_after=checkpoint.get("updated_after"), next_page_token=token, max_results=50)
+            except RuntimeError as exc:
+                if str(exc) == "jira_page_token_expired" or "jira_page_token_expired" in str(exc):
+                    token = None
+                    _checkpoint_write(database, project, next_page_token=None, last_status="token_expired", last_error="jira_page_token_expired")
+                    page = client.search_updated(project, updated_after=checkpoint.get("updated_after"), next_page_token=None, max_results=50)
+                else:
+                    raise
             pages += 1
             issues = page.get("issues") if isinstance(page, dict) else None
             if not isinstance(issues, list):
                 raise ValueError("invalid_jira_page")
-            latest = checkpoint.get("updated_after")
             for issue in issues:
                 try:
                     record = jira_history_normalize_issue(
@@ -267,21 +317,28 @@ def jira_history_sync(database, client, project, *, now=None, max_pages=3, sleep
                 jira_history_upsert(database, project, record, now=stamp)
                 indexed += 1
                 updated = (issue.get("fields") or {}).get("updated")
-                if isinstance(updated, str) and (latest is None or updated > latest):
+                updated_ts = _jira_ts(updated)
+                if updated_ts is None:
+                    raise ValueError("invalid_jira_updated_timestamp")
+                if latest is None or _jira_ts(latest) is None or updated_ts > _jira_ts(latest):
                     latest = updated
             token = page.get("nextPageToken")
+            complete = page.get("isLast") is True or not token
             _checkpoint_write(
                 database, project,
-                updated_after=latest, next_page_token=token,
-                last_success=stamp, last_error=None, last_status="ok",
+                updated_after=latest if complete else checkpoint.get("updated_after"),
+                pending_updated_after=None if complete else latest,
+                next_page_token=None if complete else token,
+                last_success=stamp if complete else checkpoint.get("last_success"),
+                last_error=None, last_status="ok" if complete else "incomplete",
                 pages=(checkpoint.get("pages") or 0) + pages,
             )
-            if page.get("isLast") is True or not token:
-                token = None
+            if complete:
                 break
             if sleeper:
                 sleeper(0)
         workspace_publish_event(database, "jira.knowledge_synced", project, {"indexed": indexed, "pages": pages}, now=stamp)
+        workspace_consume_pending(database, now=stamp)
         return {
             "ok": True,
             "indexed": indexed,
@@ -292,15 +349,18 @@ def jira_history_sync(database, client, project, *, now=None, max_pages=3, sleep
             "checkpoint": jira_history_checkpoint(database, project),
         }
     except PermissionError:
-        with workspace_sqlite(database) as db:
-            keys = [row["issue_key"] for row in db.execute("SELECT issue_key FROM jira_history_issues WHERE project=?", (project,))]
-        for key in keys:
-            jira_history_mark_inaccessible(database, key, now=stamp)
+        jira_history_revoke_project(database, project, now=stamp)
         _checkpoint_write(database, project, last_error="permissions_revoked", last_status="forbidden")
         return {"ok": False, "reason": "permissions_revoked", "read_only": True, "local_resolving_blocked": False}
     except Exception as exc:
         status = "rate_limited" if "429" in str(exc) or type(exc).__name__ == "JiraRateLimited" else "error"
         delay = min(30, 2 ** min(pages + 1, 4))
+        retry_after = getattr(exc, "retry_after", None)
+        try:
+            if retry_after is not None:
+                delay = min(30, max(delay, int(float(retry_after))))
+        except (TypeError, ValueError):
+            pass
         if sleeper:
             sleeper(delay)
         _checkpoint_write(database, project, last_error=type(exc).__name__, last_status=status)
@@ -312,6 +372,9 @@ def jira_history_sync(database, client, project, *, now=None, max_pages=3, sleep
             "read_only": True,
             "local_resolving_blocked": False,
         }
+    finally:
+        with workspace_sqlite(database) as db, db:
+            db.execute("DELETE FROM jira_history_sync_leases WHERE project=? AND owner=?", (project, owner))
 
 
 def jira_history_health(database, project):

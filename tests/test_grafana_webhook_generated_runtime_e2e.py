@@ -265,6 +265,8 @@ raise SystemExit(1)
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), _ManagementHandler)
         thread = Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
+        # shutdown stops serve_forever; server_close releases the listening socket.
+        self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
         port = httpd.server_address[1]
         return f"http://127.0.0.1:{port}/health"
@@ -1199,7 +1201,11 @@ raise SystemExit(1)
             if phase and phase != last_phase:
                 phase_trail.append(str(phase))
                 last_phase = phase
-            if phase == "dispatching":
+            # Claim moves the case from dispatching to executing in about 100ms,
+            # which a 100ms poll can miss. The held write is still in flight in
+            # either phase, and the executor SSH timeout is 12s. Interrupt there
+            # before that timeout finalizes the uncertain write as quarantined.
+            if phase in {"dispatching", "executing"}:
                 saw = phase
                 break
             if phase in {"resolved", "escalated", "quarantined", "awaiting_approval"}:
@@ -1208,11 +1214,12 @@ raise SystemExit(1)
                 if proc.poll() is not None:
                     self.fail(f"runtime exited before interrupt: {proc.returncode}; trail={phase_trail!r}")
             time.sleep(0.1)
-        self.assertEqual(
+        self.assertIn(
             saw,
-            "dispatching",
-            f"did not reach dispatching before interrupt; last={last_phase!r} trail={phase_trail!r}",
+            {"dispatching", "executing"},
+            f"did not reach an in-flight write before interrupt; last={last_phase!r} trail={phase_trail!r}",
         )
+        self.assertEqual(int(rt["counter_path"].read_text() or "0"), 0, "interrupt must happen before the held write mutates")
         app = rt["app_proc"]
         exe = rt["exe_proc"]
         self._stop(app)

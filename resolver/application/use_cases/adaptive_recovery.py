@@ -343,7 +343,7 @@ def adaptive_apply_runtime_decision(database, case, target, settings, correlatio
     mode = context["mode"]
     block = False
     if mode == "ENFORCED":
-        if decision["decision"] in ("SUPPRESS_REPEATED_REPAIR", "INVESTIGATE_UPSTREAM", "WAIT_FOR_EVIDENCE", "ESCALATE_TO_OPERATOR", "OBSERVE_RECOVERY"):
+        if decision["decision"] in ("SUPPRESS_REPEATED_REPAIR", "INVESTIGATE_UPSTREAM", "WAIT_FOR_EVIDENCE", "ESCALATE_TO_OPERATOR", "OBSERVE_RECOVERY", "ALTERNATIVE_REMEDIATION"):
             block = True
         if decision["decision"] == "REUSE_VERIFIED_RUNBOOK" and not existing_fast_path:
             block = True

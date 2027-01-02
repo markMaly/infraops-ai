@@ -920,6 +920,7 @@ def _intelligent_infrastructure_modules() -> str:
         "infrastructure/persistence/bus_test_faults",
         "infrastructure/persistence/sqlite_event_bus",
         "infrastructure/persistence/recovery_event_bus",
+        "infrastructure/persistence/workspace_event_bus",
         "application/use_cases/recovery_runtime_hooks",
         "application/use_cases/dependency_conversation",
         "infrastructure/monitoring/recovery_observations",

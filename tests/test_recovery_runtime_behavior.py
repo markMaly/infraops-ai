@@ -48,6 +48,33 @@ from resolver.service_recovery import (
 NOW = 1_700_200_000
 
 
+
+def _observe_bound(database, incident, generation, checkpoint, sample, now=None):
+    import sqlite3
+    from contextlib import closing
+    payload = dict(sample or {})
+    with closing(sqlite3.connect(database)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT site,environment,target_identity,enrollment_digest,action_id,dispatch_id,device FROM adaptive_stability WHERE incident=? AND generation=? AND checkpoint=?",
+            (incident, generation, checkpoint),
+        ).fetchone()
+    payload.setdefault("incident", incident)
+    payload.setdefault("generation", generation)
+    if row:
+        payload.setdefault("site", row["site"])
+        payload.setdefault("environment", row["environment"] or "default")
+        payload.setdefault("target_identity", row["target_identity"] or row["device"])
+        payload.setdefault("enrollment_digest", row["enrollment_digest"] or "test-enrollment")
+        payload.setdefault("action_id", row["action_id"])
+        payload.setdefault("dispatch_id", row["dispatch_id"] or row["action_id"])
+        payload.setdefault("recovery_episode", str(incident) + ":" + str(generation))
+    payload.setdefault("source", payload.get("source") or "probe")
+    if payload.get("sample_time") is None and now is not None:
+        payload["sample_time"] = now
+    return adaptive_stability_observe(database, incident, generation, checkpoint, payload, now)
+
+
 class RecoveryRuntimeBehaviorTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -503,7 +530,7 @@ class RecoveryRuntimeBehaviorTests(unittest.TestCase):
         self.assertFalse(guard["allow"])
         identity = adaptive_identity_from_case(case, {"kind": "ubuntu", "device": "plex", "unit": "plex"})
         adaptive_recovery_open_episode(self.db, {"incident": "pending", "generation": 1, "fingerprint": "fp", "dispatch_id": "d", "verification_result": "independent"}, identity, NOW, NOW)
-        adaptive_stability_observe(self.db, "pending", 1, "m5", {"status": "unhealthy", "sample_time": NOW + 480, "source": "probe"}, NOW + 480)
+        _observe_bound(self.db, "pending", 1, "m5", {"status": "unhealthy", "sample_time": NOW + 480, "source": "probe"}, NOW + 480)
         with sqlite3.connect(self.db) as conn:
             pending = conn.execute("SELECT projection FROM adaptive_stability WHERE incident='pending' AND checkpoint='m5'").fetchone()[0]
             memory = conn.execute("SELECT outcome_state FROM adaptive_incident_memory WHERE incident='pending'").fetchone()[0]

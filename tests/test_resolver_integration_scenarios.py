@@ -61,6 +61,24 @@ class CrossModuleTests(unittest.TestCase):
         self.env["resolver_jira_client"]=client
         self.env["resolver_jira_publish"]()
         client.assert_not_called()
+    def test_legacy_host_lookup_table_does_not_break_topology_snapshot(self):
+        import sqlite3
+        from resolver.topology_memory import ensure_topology_observation_schema
+        db = self.fixture.db
+        with sqlite3.connect(db) as conn:
+            conn.execute("DROP TABLE IF EXISTS topology_observations")
+            conn.execute("CREATE TABLE topology_observations (ip TEXT PRIMARY KEY, observed REAL NOT NULL, evidence TEXT NOT NULL)")
+            conn.execute("INSERT INTO topology_observations VALUES ('192.0.2.8', 1, '{}')")
+            conn.commit()
+        ensure_topology_observation_schema(db)
+        graph = topology_graph_snapshot(db)
+        self.assertEqual(graph["nodes"], [])
+        with sqlite3.connect(db) as conn:
+            host = conn.execute("SELECT ip FROM topology_observations").fetchone()
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(topology_neighbor_observations)")}
+        self.assertEqual(host[0], "192.0.2.8")
+        self.assertIn("device", cols)
+
     def test_topology_collection_to_graph(self):
         def rpc(q):
             rows=[{"identity":"switch","interface":"ether1","mac-address":"AA:BB:CC:DD:EE:FF","discovered-by":"lldp"}] if q["kind"]=="neighbors" else []

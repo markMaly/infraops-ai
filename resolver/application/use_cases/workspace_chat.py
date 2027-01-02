@@ -1,5 +1,6 @@
 """Workspace-aware JARVIS chat. Never executes commands from chat text."""
 import sqlite3
+from contextlib import closing
 
 from resolver.application.use_cases.impact_analysis import impact_analysis_simulate
 from resolver.application.use_cases.incident_similarity import incident_similarity_match
@@ -18,7 +19,7 @@ CHAT_MARKERS = (
 )
 
 
-def workspace_chat_answer(msg, session="legacy", incident=False, resolver_stage=None, context=None, database=None, user_id="admin"):
+def workspace_chat_answer(msg, session="legacy", incident=False, resolver_stage=None, context=None, database=None, user_id="admin", environment="default"):
     text = str(msg or "")
     folded = text.lower()
     database = database or (DB if "DB" in globals() else None)
@@ -32,7 +33,7 @@ def workspace_chat_answer(msg, session="legacy", incident=False, resolver_stage=
         return reply
     handled = (not incident) and database and any(marker in folded for marker in CHAT_MARKERS)
     if handled:
-        summary = operations_workspace_summary(database, user_id=user_id)
+        summary = operations_workspace_summary(database, user_id=user_id, environment=environment)
         cards = []
         reply = None
         if any(token in folded for token in ("pokazilo", "what broke", "prvé", "prve", "first")):
@@ -50,7 +51,7 @@ def workspace_chat_answer(msg, session="legacy", incident=False, resolver_stage=
                 "symptoms": text,
             }
             matches = incident_similarity_match(database, current)
-            issues = jira_history_search_local(database, context.get("jira") or context.get("service") or "", limit=5)
+            issues = jira_history_search_local(database, context.get("jira") or context.get("service") or "", limit=5, environment=environment, user_id=user_id)
             reply = "Podobné záznamy: " + str(len(matches.get("matches") or [])) + ". Jira index: " + str(len(issues)) + ". Uzavretý tiket nie je dôkaz overenej obnovy."
             cards.append({"kind": "history", "matches": matches.get("matches"), "jira": issues})
         elif any(token in folded for token in ("závis", "zavis", "depend", "reštart", "restart", "stane")):
@@ -108,7 +109,7 @@ def _store_history(database, session, user_text, reply):
     if not database:
         return
     try:
-        with sqlite3.connect(database) as db:
+        with closing(sqlite3.connect(database)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS history(role TEXT, content TEXT, session TEXT)")
             db.execute("INSERT INTO history(role,content,session) VALUES (?,?,?)", ("user", user_text, session))
             db.execute("INSERT INTO history(role,content,session) VALUES (?,?,?)", ("assistant", reply, session))

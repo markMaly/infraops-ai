@@ -15,8 +15,8 @@
  }
  async function ensureWorkspaceCsrf(){
   try{
-   const sess=await fetch('/auth/session',{credentials:'same-origin',cache:'no-store'});
-   const body=await sess.json().catch(()=>({}));
+   const session=typeof fetchJarvisSession==='function'?await fetchJarvisSession():null;
+   const body=session?session.body:await (await fetch('/auth/session',{credentials:'same-origin',cache:'no-store'})).json().catch(()=>({}));
    if(body&&body.csrf&&typeof jarvisCsrf!=='undefined')jarvisCsrf=body.csrf;
    if(typeof syncCsrfFromCookie==='function')syncCsrfFromCookie();
   }catch(_e){}
@@ -57,20 +57,35 @@
    }
   }catch(_e){}
  }
+ let workspaceReconnect=null;
  function connectWorkspaceEvents(){
   if(typeof EventSource==='undefined')return;
+  if(workspaceReconnect){clearTimeout(workspaceReconnect);workspaceReconnect=null;}
   if(workspaceSource){try{workspaceSource.close();}catch(_e){}}
   try{
-   workspaceSource=new EventSource('/operations-workspace/events?cursor='+encodeURIComponent(String(workspaceCursor)));
+   workspaceSource=new EventSource('/operations-workspace/events?cursor='+encodeURIComponent(String(workspaceCursor))+'&environment='+encodeURIComponent(String((workspaceContext&&workspaceContext.environment)||'default')));
    workspaceSource.addEventListener('snapshot',ev=>{
     try{const data=JSON.parse(ev.data);if(data&&data.cursor)workspaceCursor=data.cursor;}catch(_e){}
    });
    workspaceSource.addEventListener('heartbeat',ev=>{
     try{const data=JSON.parse(ev.data);if(data&&data.cursor)workspaceCursor=data.cursor;}catch(_e){}
    });
+   workspaceSource.addEventListener('revoked',()=>{
+    try{workspaceSource.close();}catch(_e){}
+   });
+   const refreshWorkspace=()=>{
+    if(typeof view==='string'&&typeof navigate==='function'&&['home','overview','dashboard','jira','problems','timeline','resolutions'].includes(view))navigate(view);
+   };
+   for(const name of ['preference.changed','dashboard.configured','jira.knowledge_synced','incident.history_indexed','problem.recurring_detected','integration.health_changed','resolution.verified','resolution.failed','credential.rotated']){
+    workspaceSource.addEventListener(name,ev=>{
+     try{const data=JSON.parse(ev.data);if(data&&data.sequence)workspaceCursor=data.sequence;}catch(_e){}
+     refreshWorkspace();
+    });
+   }
    workspaceSource.onerror=()=>{
     try{workspaceSource.close();}catch(_e){}
-    setTimeout(connectWorkspaceEvents,4000);
+    workspaceSource=null;
+    if(!workspaceReconnect)workspaceReconnect=setTimeout(()=>{workspaceReconnect=null;connectWorkspaceEvents();},4000);
    };
   }catch(_e){}
  }
@@ -84,6 +99,20 @@
    row.append(b);
   }
   root.append(row);
+  const env=el('select');
+  env.setAttribute('aria-label','Workspace environment');
+  for(const name of ['default','lab','prod']){
+   const option=el('option',name);
+   option.value=name;
+   if(name===(workspaceContext.environment||'default'))option.selected=true;
+   env.append(option);
+  }
+  env.addEventListener('change',()=>{
+   workspaceContext.environment=env.value;
+   connectWorkspaceEvents();
+   if(typeof navigate==='function')navigate(typeof view==='string'?view:'home');
+  });
+  root.append(env);
  }
  function kpi(label,value){
   const n=el('div',undefined,'ows-kpi');
@@ -96,10 +125,14 @@
   head(root,'Operations workspace','Live operational summary from runtime evidence. Missing data stays unknown.');
   modeSwitcher(root);
   let summary=null;
-  try{summary=await request('/operations-workspace');}
+  try{summary=await request('/operations-workspace?environment='+encodeURIComponent(workspaceContext.environment||'default'));}
   catch(err){
    root.append(el('p','Workspace summary unavailable: '+err.message,'ows-stale'));
-   return;
+   summary={preferences:{preferences:{}}};
+   try{
+    const prefsNow=await request('/operations-workspace/preferences?environment='+encodeURIComponent(workspaceContext.environment||'default'));
+    summary.preferences=prefsNow;
+   }catch(_e){}
   }
   const wrap=el('div',undefined,'ows-summary');
   wrap.append(el('h2',(summary.greeting_name?('Good day, '+summary.greeting_name+'.'):'Operations summary')));
@@ -127,6 +160,12 @@
    card.append(el('p','Recommended action: '+(top.recommended_action||'diagnose')));
    const actions=el('div',undefined,'ows-actions');
    actions.append(button('Diagnose',()=>runWorkspaceAction({id:'diagnose_dns',state_changing:false,available:true,target:top.probable_cause||'dns'}),'primary'));
+   actions.append(button('Request recovery approval',async()=>{
+    try{
+     const result=await request('/operations-workspace/resolve',{incident:top.id,request_id:'ui-'+top.id,phase:'begin'});
+     toast(result.accepted?'Recovery request recorded. Execution stays approval-controlled.':'Recovery request refused: '+(result.reason||'denied'));
+    }catch(err){toast(err.message);}
+   }));
    actions.append(button('View impact',()=>navigate('topology')));
    actions.append(button('Show history',()=>navigate('jira')));
    actions.append(button('Ask JARVIS',()=>{workspaceContext.incident=top.id;navigate('jarvis');}));
@@ -147,6 +186,20 @@
   fav.append(el('h3','Favorites'));
   const favorites=((summary.preferences||{}).preferences||{}).favorite_services||[];
   fav.append(el('p',favorites.length?favorites.join(', '):'No favorite services yet.','muted'));
+  const favInput=el('input');
+  favInput.placeholder='Service name';
+  favInput.setAttribute('aria-label','Favorite service');
+  fav.append(favInput,button('Save favorite',async()=>{
+   const name=String(favInput.value||'').trim();
+   if(!name)return toast('Enter a service name.');
+   await ensureWorkspaceCsrf();
+   const current=await request('/operations-workspace/preferences?environment='+encodeURIComponent(workspaceContext.environment||'default'));
+   const next=Object.assign({},current.preferences||{});
+   next.favorite_services=[...new Set([...(next.favorite_services||[]),name])];
+   next.revision=current.revision;
+   await request('/operations-workspace/preferences?environment='+encodeURIComponent(workspaceContext.environment||'default'),next);
+   navigate('home');
+  }));
   wrap.append(fav);
   root.append(wrap);
  }
@@ -167,16 +220,16 @@
   }catch(err){root.append(el('p',err.message,'ows-stale'));}
  }
  async function resolutionsPage(root){
-  await simpleListPage(root,'Resolutions','Ranked evidence-based candidates. Historical success never authorizes execution.',()=>request('/operations-workspace'));
+  await simpleListPage(root,'Resolutions','Ranked evidence-based candidates. Historical success never authorizes execution.',()=>request('/operations-workspace?environment='+encodeURIComponent(workspaceContext.environment||'default')));
  }
  async function problemsPage(root){
-  await simpleListPage(root,'Problems','Recurring incidents from local history and Jira. Thresholds do not auto-create tickets.',()=>request('/operations-workspace/problems'));
+  await simpleListPage(root,'Problems','Recurring incidents from local history and Jira. Thresholds do not auto-create tickets.',()=>request('/operations-workspace/problems?environment='+encodeURIComponent(workspaceContext.environment||'default')));
  }
  async function jiraKnowledgePage(root){
   head(root,'Jira Knowledge','Read-only historical index. Closed tickets are not verified recoveries.');
   modeSwitcher(root);
   try{
-   const data=await request('/operations-workspace/jira');
+   const data=await request('/operations-workspace/jira?environment='+encodeURIComponent(workspaceContext.environment||'default'));
    root.append(el('p','Freshness: '+((data.health||{}).freshness||'unknown')+' · indexed '+String((data.health||{}).indexed||0)));
    const list=el('div');
    for(const issue of data.issues||[]){
@@ -191,7 +244,7 @@
   }catch(err){root.append(el('p',err.message,'ows-stale'));}
  }
  async function timelinePage(root){
-  await simpleListPage(root,'Timeline','Chronological incident, recommendation, execution, and verification events.',()=>request('/operations-workspace/timeline'));
+  await simpleListPage(root,'Timeline','Chronological incident, recommendation, execution, and verification events.',()=>request('/operations-workspace/timeline?environment='+encodeURIComponent(workspaceContext.environment||'default')));
  }
  if(typeof PAGES==='object'){
   PAGES.resolutions=PAGES.resolutions||'Resolutions';

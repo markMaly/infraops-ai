@@ -229,6 +229,9 @@ class V2381RemountPlaywrightTests(unittest.TestCase):
                 cls.proc.wait(timeout=8)
             except subprocess.TimeoutExpired:
                 cls.proc.kill()
+                cls.proc.wait(timeout=8)
+            if cls.proc.stdout:
+                cls.proc.stdout.close()
             cls._tmp.cleanup()
 
     def _new_context(self, *, token: str | None, mobile: bool = False):

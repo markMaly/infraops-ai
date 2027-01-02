@@ -132,6 +132,7 @@ raise SystemExit(1)
         port = httpd.server_address[1]
         thread = Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
+        self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
         return f"http://127.0.0.1:{port}/health"
 

@@ -37,6 +37,7 @@ from resolver.application.use_cases.nordpass_credentials import (
     nordpass_credentials_enroll,
     nordpass_credentials_failure_group,
     nordpass_credentials_provision,
+    nordpass_credentials_provision_selected,
     nordpass_credentials_refresh_metadata,
     nordpass_credentials_status,
     nordpass_credentials_validate,
@@ -72,6 +73,7 @@ INTEGRATION_POST_PATHS = frozenset({
     "/operations-workspace/credentials/nordpass/refresh",
     "/operations-workspace/credentials/nordpass/enroll",
     "/operations-workspace/credentials/nordpass/provision",
+    "/operations-workspace/credentials/nordpass/provision-selected",
     "/operations-workspace/credentials/nordpass/bind",
 })
 
@@ -82,11 +84,17 @@ def integration_management_http_query(path):
 
 
 def integration_management_identity(handler):
-    if "operations_workspace_identity_from_handler" in globals():
-        ident = operations_workspace_identity_from_handler(handler)
+    ident_fn = globals().get("operations_workspace_identity_from_handler")
+    if ident_fn is None:
+        try:
+            from resolver.presentation.api.operations_workspace import operations_workspace_identity_from_handler as ident_fn
+        except Exception:
+            ident_fn = None
+    if callable(ident_fn):
+        ident = ident_fn(handler)
         if ident:
             return ident
-    return {"user_id": "authenticated-administrator", "role": "admin"}
+    return None
 
 
 def integration_management_http_dispatch(handler, database, body=None):
@@ -102,6 +110,9 @@ def integration_management_http_dispatch(handler, database, body=None):
         handler.respond(403, json.dumps({"error": "Administrator authorization required", "authority": "none"}))
         return True
     ident = integration_management_identity(handler)
+    if not ident or not ident.get("user_id"):
+        handler.respond(403, json.dumps({"error": "verified_identity_required", "authority": "none", "secrets_returned": False}))
+        return True
     actor, role = ident["user_id"], ident.get("role") or "admin"
     body = body if isinstance(body, dict) else {}
     try:
@@ -164,6 +175,9 @@ def integration_management_http_dispatch(handler, database, body=None):
         if path == "/operations-workspace/credentials/nordpass/provision":
             handler.respond(200, json.dumps(nordpass_credentials_provision(database, body.get("id"), actor=actor, role=role, field=body.get("field") or "password"), default=str))
             return True
+        if path == "/operations-workspace/credentials/nordpass/provision-selected":
+            handler.respond(200, json.dumps(nordpass_credentials_provision_selected(database, body.get("ids") or [], actor=actor, role=role), default=str))
+            return True
         if path == "/operations-workspace/credentials/nordpass/bind":
             handler.respond(200, json.dumps(nordpass_credentials_bind(database, body, actor=actor, role=role), default=str))
             return True
@@ -180,6 +194,9 @@ def integration_management_http_dispatch(handler, database, body=None):
             return True
         if path == "/operations-workspace/credentials/rotate":
             action = body.get("action") or "impact"
+            allowed_fields = {"action", "id", "version", "secret"} if action == "stage" else {"action", "id", "version"}
+            if set(body) - allowed_fields:
+                raise ValueError("unexpected_rotation_field")
             if action == "impact":
                 result = credential_rotation_impact(database, body.get("id"))
             elif action == "stage":
@@ -188,9 +205,9 @@ def integration_management_http_dispatch(handler, database, body=None):
                     return True
                 result = credential_rotation_stage(database, body.get("id"), body.get("secret") or "", actor=actor, role=role)
             elif action == "validate":
-                result = credential_rotation_validate(database, body.get("id"), body.get("version"), observed=body.get("observed"))
+                result = credential_rotation_validate(database, body.get("id"), body.get("version"))
             elif action == "activate":
-                result = credential_rotation_activate(database, body.get("id"), body.get("version"), actor=actor, role=role, observed=body.get("observed"))
+                result = credential_rotation_activate(database, body.get("id"), body.get("version"), actor=actor, role=role)
             elif action == "rollback":
                 result = credential_rotation_rollback(database, body.get("id"), actor=actor, role=role)
             else:

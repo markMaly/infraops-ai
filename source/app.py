@@ -1704,6 +1704,17 @@ def valid_session(s):
     return isinstance(s,str) and (s=="legacy" or re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}",s) is not None)
 
 class Handler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        # A full stderr pipe must not stall request handling.
+        try:
+            import os, select, sys
+            line = "%s - - [%s] %s\n" % (self.address_string(), self.log_date_time_string(), format % args)
+            fd = sys.stderr.fileno()
+            if not select.select([], [fd], [], 0)[1]:
+                return
+            os.write(fd, line.encode("utf-8", "replace"))
+        except Exception:
+            return
     def respond(self,status,data,ctype='application/json'):
         self.send_response(status);self.send_header('Content-Type',ctype);self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(data.encode())
     def valid(self): return self.headers.get('Host') in ('localhost:8090','127.0.0.1:8090')

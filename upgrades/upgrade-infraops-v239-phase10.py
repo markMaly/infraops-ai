@@ -57,6 +57,32 @@ _WAN_SESSION = (
     + _SESSION_OR_BEARER
     + "            return self.respond(200,json.dumps(wan_snapshot(DB) if os.environ.get('INFRAOPS_WAN_HEALTH_ENABLED')=='1' else []))"
 )
+_TOPOLOGY_BEARER = (
+    "        if self.path=='/topology':\n"
+    "            import hmac\n"
+    "            admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')\n"
+    "            if not self.valid() or len(admin)<32 or not hmac.compare_digest(self.headers.get('Authorization','').encode(),('Bearer '+admin).encode()): return self.respond(403,'{}')\n"
+    "            return self.respond(200,json.dumps(digital_twin_snapshot(DB)))"
+)
+_TOPOLOGY_SESSION = (
+    "        if self.path=='/topology':\n"
+    + _SESSION_OR_BEARER
+    + "            return self.respond(200,json.dumps(digital_twin_snapshot(DB)))"
+)
+_OPERATOR_CONFIG_BEARER = (
+    "        if self.path=='/operator-config':\n"
+    "            import hmac\n"
+    "            admin=os.environ.get('INFRAOPS_INTEGRATION_ADMIN_TOKEN','')\n"
+    "            if not self.valid() or len(admin)<32 or not hmac.compare_digest(self.headers.get('Authorization','').encode(),('Bearer '+admin).encode()): return self.respond(403,'{}')\n"
+    "            try: return self.respond(200,json.dumps(operator_config_request(DB)))\n"
+    "            except Exception: return self.respond(503,'{}')"
+)
+_OPERATOR_CONFIG_SESSION = (
+    "        if self.path=='/operator-config':\n"
+    + _SESSION_OR_BEARER
+    + "            try: return self.respond(200,json.dumps(operator_config_request(DB)))\n"
+    "            except Exception: return self.respond(503,'{}')"
+)
 
 
 def once(source: str, needle: str, insertion: str) -> str:
@@ -97,6 +123,10 @@ def _align_cookie_session_reads(source: str) -> str:
         source = source.replace(_RECOVERY_BEARER, _RECOVERY_SESSION, 1)
     if _WAN_BEARER in source:
         source = source.replace(_WAN_BEARER, _WAN_SESSION, 1)
+    if _TOPOLOGY_BEARER in source:
+        source = source.replace(_TOPOLOGY_BEARER, _TOPOLOGY_SESSION, 1)
+    if _OPERATOR_CONFIG_BEARER in source:
+        source = source.replace(_OPERATOR_CONFIG_BEARER, _OPERATOR_CONFIG_SESSION, 1)
     return source
 
 

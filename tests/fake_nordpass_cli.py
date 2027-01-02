@@ -12,7 +12,17 @@ def state():
 
 
 def main(argv):
+    log = os.environ.get("INFRAOPS_NORDPASS_FAKE_CALLS")
+    if log:
+        with open(log, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(argv) + "\n")
     data = state()
+    if data.get("rate_limited"):
+        print("rate limit retry-after 2", file=sys.stderr)
+        return 429
+    if data.get("unavailable"):
+        print("provider unavailable", file=sys.stderr)
+        return 1
     if argv == ["--version"]:
         print("np 1.1.1-test")
         return 0

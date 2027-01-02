@@ -1,6 +1,8 @@
 """Credential profile lifecycle. Secret material stays inside trusted providers."""
 import json
+import sqlite3
 import time
+from contextlib import closing
 
 from resolver.application.ports.integration_management import integration_port_secret_provider, integration_port_store
 from resolver.application.use_cases.workspace_events import workspace_publish_event
@@ -89,14 +91,10 @@ def credential_manager_add(database, payload, *, actor, role, secret=None, sourc
     return credential_profile_public(store.get_profile(meta["id"]))
 
 
-def credential_manager_resolve_secret(database, profile_id):
+def credential_manager_resolve_secret(database, profile_id, *, purpose="monitoring"):
     """Trusted backend only. Never call from HTTP response builders."""
-    store = credential_manager_store(database)
-    profile = store.get_profile(profile_id)
-    if not profile or profile.get("state") in ("disabled", "revoked"):
-        raise KeyError("credential_unavailable")
     from resolver.application.use_cases.credential_resolver import credential_resolver_secret
-    return credential_resolver_secret(database, profile_id)
+    return credential_resolver_secret(database, profile_id, purpose=purpose)
 
 
 def credential_manager_disable(database, profile_id, *, actor, role):
@@ -141,7 +139,7 @@ def credential_manager_migrate_legacy(database, *, actor="migration"):
     """Create profile references for existing integration_credentials rows without exposing secrets."""
     store = credential_manager_store(database)
     migrated = []
-    with __import__("sqlite3").connect(database) as db:
+    with closing(sqlite3.connect(database)) as db:
         exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='integration_credentials'").fetchone()
         rows = db.execute("SELECT integration, device FROM integration_credentials").fetchall() if exists else []
     for integration, device in rows:

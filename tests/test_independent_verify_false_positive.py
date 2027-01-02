@@ -48,6 +48,7 @@ class IndependentVerifyFalsePositiveTests(unittest.TestCase):
         self.ok = ThreadingHTTPServer(("127.0.0.1", 0), _StructuredHandler)
         for srv in (self.html, self.ok):
             threading.Thread(target=srv.serve_forever, daemon=True).start()
+            self.addCleanup(srv.server_close)
             self.addCleanup(srv.shutdown)
         self.env = patch.dict(
             os.environ,

@@ -3,7 +3,7 @@ import sqlite3
 from contextlib import closing
 
 from resolver.domain.contracts.observation_clock import observation_time
-from resolver.domain.dependencies.evaluation import dependency_criticality, dependency_recovery_order, dependency_shared_upstream
+from resolver.domain.dependencies.evaluation import dependency_adjacency, dependency_recovery_order, dependency_shared_upstream
 from resolver.domain.dependencies.model import LAYERS, WHAT_IF_QUESTIONS
 from resolver.application.ports.dependency_graph import (
     dependency_port_discover,
@@ -64,11 +64,43 @@ def dependency_map_view(database, now=None):
     snapshot = dependency_port_health_snapshot(database, now)
     health = snapshot.get("health") if isinstance(snapshot, dict) else {}
     nodes = []
+    children, parents, _groups = dependency_adjacency(graph)
+    incomplete_by_node = {}
+    for edge in graph.get("edges") or []:
+        if not isinstance(edge, dict):
+            continue
+        bad = edge.get("confidence") in ("UNKNOWN", "STALE", "INFERRED")
+        for key in ("source", "target"):
+            ident = edge.get(key)
+            if not ident:
+                continue
+            incomplete_by_node[ident] = bool(incomplete_by_node.get(ident)) or bad
     for node in graph.get("nodes") or []:
-        crit = dependency_criticality(graph, node["id"])
-        sample = health.get(node["id"]) if isinstance(health, dict) else None
+        ident = node["id"]
+        dependents = children.get(ident) or ()
+        flag = incomplete_by_node.get(ident)
+        missing = flag is None or flag
+        if missing:
+            reasons = ["Topology evidence is incomplete or unverified, so criticality confidence is reduced."]
+            level = "UNKNOWN" if not dependents else "HIGH"
+        elif len(dependents) >= 4:
+            level = "CRITICAL"
+            reasons = ["Multiple enrolled dependents require this component."]
+        elif len(dependents) >= 2:
+            level = "HIGH"
+            reasons = ["More than one enrolled dependent uses this component."]
+        elif dependents:
+            level = "MEDIUM"
+            reasons = ["At least one enrolled dependent uses this component."]
+        else:
+            level = "LOW"
+            reasons = ["No enrolled dependents were found on verified edges."]
+        if any(edge.get("criticality") == "redundant" for edge in parents.get(ident, ())):
+            reasons.append("Some dependencies are enrolled as redundant; redundancy still needs current health evidence.")
+        sample = health.get(ident) if isinstance(health, dict) else None
         state = sample.get("state") if isinstance(sample, dict) else "UNKNOWN"
-        nodes.append({**node, "criticality": crit["level"], "criticality_reasons": crit["reasons"], "health": state or "UNKNOWN", "freshness": (sample or {}).get("freshness") or "UNKNOWN"})
+        nodes.append({**node, "criticality": level, "criticality_reasons": reasons, "health": state or "UNKNOWN", "freshness": (sample or {}).get("freshness") or "UNKNOWN"})
+    children = parents = incomplete_by_node = snapshot = health = None
     failed = [node["id"] for node in nodes if node.get("health") in ("FAILED", "UNREACHABLE", "DEGRADED")]
     unknown = [node["id"] for node in nodes if node.get("health") in (None, "", "UNKNOWN", "STALE")]
     stamp = observation_time(now)

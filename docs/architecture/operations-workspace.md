@@ -8,6 +8,8 @@ Package modules live under `resolver/domain/workspace`, `resolver/application/us
 
 Preferences are stored per authenticated user and environment. Browser `localStorage` is migrated once onto that server row. A client-supplied user id is ignored.
 
+Workspace and integration-management SQLite helpers own their connections as context managers: they commit or roll back on exit and close the connection, including on exceptions. Callers must not use a connection after leaving its context.
+
 ## Events
 
 Workspace changes append durable projection rows with correlation, causation, and idempotency keys, then reuse `infrastructure_event`. Duplicate keys are ignored. Consumers process in sequence order. The UI uses authenticated Server-Sent Events with a replay cursor and a snapshot event. Dashboard polling is not required for workspace updates.
@@ -15,6 +17,16 @@ Workspace changes append durable projection rows with correlation, causation, an
 ## Jira knowledge
 
 Incremental Jira synchronization is read-only. Writes remain behind `INFRAOPS_JIRA_WRITE_ENABLED`. Issue text is untrusted, redacted, and never executed. A closed ticket is not treated as verified recovery. If Jira is unavailable, local resolving continues.
+
+Indexed Jira-derived fields are updated together, including ticket outcome. An older or undated observation cannot replace a record with a known newer update timestamp. Equal timestamps may refresh detail and permission fields, but they cannot replace a stored status with a conflicting status. This ordering does not establish a verified runtime recovery outcome.
+
+Jira pagination retains the committed query boundary until the final page. The pending maximum update timestamp survives restart, and incomplete sessions report incomplete freshness. A legacy checkpoint containing a continuation token has no trustworthy query boundary, so migration clears that checkpoint and restarts the project from the beginning. Query timestamps are formatted for Jira JQL. An expired continuation token restarts from the committed boundary. Concurrent synchronization is fenced with a project lease. Rate-limit responses honor retry backoff without advancing the committed watermark. Equal update timestamps may refresh detail and permission fields, but they cannot replace a stored status with a conflicting status.
+
+The recurring-problem view suppresses stored projections no longer supported by the current detection result and hides a bound Jira problem key unless its indexed issue is accessible. Recurrence is scoped by service, site, and environment. Repeated observations of the same incident or Jira key count once. Occurrences outside the configured window are ignored. Permission revocation marks project issues inaccessible in one transaction and the view immediately stops treating those issues as supporting evidence.
+
+Workspace HTTP handlers require a verified request identity. Preferences, search, timeline, chat, and SSE snapshots are scoped to that identity. There is no shared authenticated-administrator fallback.
+
+Workspace domain events are published through the existing SQLite Event Bus. Occurrence identity keeps HEALTHY → DEGRADED → HEALTHY as distinct events, and replaying the final occurrence does not duplicate effects.
 
 ## Safety
 

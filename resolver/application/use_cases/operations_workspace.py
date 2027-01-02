@@ -98,6 +98,8 @@ def operations_workspace_summary(database, *, user_id, environment="default", no
     stamp = time.time() if now is None else now
     prefs = user_preferences_get(database, user_id, environment)
     incidents = [_incident_view(row, stamp) for row in _load_incidents(database)]
+    if environment:
+        incidents = [row for row in incidents if row.get("environment") in (None, "", "default", environment)]
     open_incidents = [row for row in incidents if row.get("open")]
     graph = {"nodes": [], "edges": []}
     health = {}
@@ -127,7 +129,7 @@ def operations_workspace_summary(database, *, user_id, environment="default", no
     top = ranked[0] if ranked else None
     history = incident_similarity_match(database, top) if top else {"matches": [], "classification": "INSUFFICIENT_EVIDENCE"}
     ranking = resolution_ranking_for_incident(database, {**(top or {}), "shared_upstream": bool(root.get("probable_root_cause")), "service": (top or {}).get("service") or ("dns" if root.get("probable_root_cause") else None)}, graph=graph, health=health, now=stamp) if top else {"candidates": []}
-    problems = recurring_problem_view(database)
+    problems = recurring_problem_view(database, environment=environment, user_id=user_id, detected=rec)
     insights = proactive_insights_collect(database, now=stamp)
     verified = 0
     similar = len(history.get("matches") or [])
@@ -186,17 +188,20 @@ def operations_workspace_summary(database, *, user_id, environment="default", no
     }
 
 
-def operations_workspace_search(database, query, *, limit=20):
+def operations_workspace_search(database, query, *, limit=20, user_id=None, environment=None):
     workspace_ensure_schema(database)
     q = (query or "").strip().lower()
     results = []
     if not q:
         return {"results": [], "authority": "none"}
     for row in _load_incidents(database):
+        view = _incident_view(row, time.time())
+        if environment and view.get("environment") not in (None, "", "default", environment):
+            continue
         blob = json.dumps(row, default=str).lower()
         if q in blob:
             results.append({"kind": "incident", "id": row.get("id"), "title": str(row.get("id"))})
-    for issue in jira_history_search_local(database, query, limit=limit):
+    for issue in jira_history_search_local(database, query, limit=limit, environment=environment, user_id=user_id):
         results.append({"kind": "jira", "id": issue["issue_key"], "title": issue.get("summary") or issue["issue_key"]})
     if "dependency_graph_load" in globals():
         try:
@@ -210,7 +215,7 @@ def operations_workspace_search(database, query, *, limit=20):
     for action in action_catalog_build([{"id": "dns", "kind": "technitium"}, {"id": "docker", "kind": "docker"}]).get("actions") or []:
         if q in (action.get("purpose") or "").lower() or q in (action.get("id") or ""):
             results.append({"kind": "action", "id": action.get("id"), "title": action.get("purpose")})
-    return {"results": results[:limit], "authority": "none"}
+    return {"results": results[:limit], "user_id": user_id, "environment": environment, "authority": "none"}
 
 
 def operations_workspace_simulate_restart(database, target, action="restart"):
@@ -232,9 +237,51 @@ def operations_workspace_jira_sync(database, client=None, project=None):
     return jira_history_sync(database, client, project)
 
 
-def operations_workspace_events(database, cursor=0):
-    return workspace_event_snapshot(database, after_sequence=cursor)
+def _redact_inaccessible_jira(database, payload):
+    if not isinstance(payload, dict):
+        return payload
+    key = payload.get("issue_key") or payload.get("jira_problem_key")
+    subject = payload.get("subject")
+    candidate = key or (subject if isinstance(subject, str) and "-" in subject else None)
+    if not candidate:
+        return payload
+    with workspace_sqlite(database) as db:
+        row = db.execute("SELECT accessible FROM jira_history_issues WHERE issue_key=?", (candidate,)).fetchone()
+    if row is not None and not row["accessible"]:
+        redacted = dict(payload)
+        for field in ("issue_key", "jira_problem_key", "summary", "description", "comments"):
+            if field in redacted:
+                redacted[field] = None
+        redacted["redacted"] = True
+        return redacted
+    return payload
+
+
+def operations_workspace_events(database, cursor=0, *, user_id=None, environment=None):
+    snapshot = workspace_event_snapshot(database, after_sequence=cursor)
+    events = []
+    for event in snapshot.get("events") or []:
+        payload = _redact_inaccessible_jira(database, {**(event.get("payload") or {}), "subject": event.get("subject")})
+        if environment and isinstance(event.get("payload"), dict) and event["payload"].get("environment") not in (None, "", environment, "default"):
+            continue
+        events.append({**event, "payload": payload, "user_id": user_id, "environment": environment})
+    snapshot["events"] = events
+    snapshot["user_id"] = user_id
+    snapshot["environment"] = environment
+    return snapshot
 
 
 def operations_workspace_timeline(database, **kwargs):
-    return unified_incident_timeline(database, **kwargs)
+    user_id = kwargs.pop("user_id", None)
+    environment = kwargs.pop("environment", None)
+    timeline = unified_incident_timeline(database, **kwargs)
+    events = []
+    for event in timeline.get("events") or []:
+        evidence = _redact_inaccessible_jira(database, event.get("evidence") or {})
+        if environment and evidence.get("environment") not in (None, "", "default", environment):
+            continue
+        events.append({**event, "evidence": evidence})
+    timeline["events"] = events
+    timeline["user_id"] = user_id
+    timeline["environment"] = environment
+    return timeline

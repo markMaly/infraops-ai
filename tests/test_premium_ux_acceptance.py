@@ -707,6 +707,11 @@ class UiHonestySurfaceTests(unittest.TestCase):
         rec_idx = agent.index("if self.path=='/recovery-readiness':")
         self.assertIn("application_admin_authorized", agent[wan_idx : wan_idx + 700])
         self.assertIn("application_admin_authorized", agent[rec_idx : rec_idx + 700])
+        topo_idx = agent.index("if self.path=='/topology':")
+        op_idx = agent.index("if self.path=='/operator-config':")
+        self.assertIn("application_admin_authorized", agent[topo_idx : topo_idx + 700])
+        self.assertIn("application_admin_authorized", agent[op_idx : op_idx + 700])
+        self.assertIn("A full stderr pipe must not stall request handling.", agent)
         # Flattened /app/runtime/app.py must not IndexError on parents[3] at import.
         self.assertNotIn("_REPO_ROOT = Path(__file__).resolve().parents[3]", agent)
         self.assertIn("def resolve_premium_ux_repo_root(", agent)

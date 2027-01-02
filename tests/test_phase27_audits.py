@@ -584,6 +584,7 @@ class Phase27AuditTests(unittest.TestCase):
             self.assertTrue(jira.get("recurrence_handled"))
         finally:
             server.shutdown()
+            server.server_close()
 
     def test_aud009_zero_touch_deploy_rollback_quarantine(self):
         auth = {

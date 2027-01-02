@@ -123,6 +123,10 @@ def stop_mock_stack(stack: dict) -> None:
             server.shutdown()
         except Exception:
             pass
+        try:
+            server.server_close()
+        except Exception:
+            pass
 
 
 def run_live_inventory_collection(

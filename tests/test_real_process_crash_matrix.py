@@ -139,6 +139,10 @@ class RealProcessCrashMatrixTests(unittest.TestCase):
             proc.wait(timeout=5)
         self.assertIsNotNone(proc.poll())
         self.assertNotEqual(proc.returncode, 0)
+        if proc.stdout:
+            proc.stdout.close()
+        if proc.stderr:
+            proc.stderr.close()
 
         from resolver.execution_admission import claim_execution, reconcile_orphaned_claims
 

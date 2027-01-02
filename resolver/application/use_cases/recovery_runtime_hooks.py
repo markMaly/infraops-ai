@@ -123,11 +123,32 @@ def adaptive_runtime_worker_tick(database, host):
             unavailable = attach(database) is None
         except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError, OSError):
             unavailable = True
+    workspace_attach = host.get("attach_workspace_event_bus")
+    if callable(workspace_attach):
+        try:
+            bus = workspace_attach(database)
+            binder = host.get("bind_workspace_event_handler")
+            consume = host.get("workspace_consume_pending")
+            if callable(binder) and callable(consume):
+                binder(database, lambda event: consume(database) or {"ok": True, "persisted": True})
+            registrar = host.get("register_workspace_event_consumer")
+            if callable(registrar):
+                registrar(database, bus)
+            elif callable(consume):
+                consume(database)
+        except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError, OSError):
+            unavailable = True
     result = host["adaptive_runtime_maintenance_tick"](
         database, host.get("resolver_adaptive_stability_sample"), host.get("adaptive_recovery_mode"),
         host.get("adaptive_recovery_config"), host.get("dependency_refresh"), None,
         host.get("adaptive_process_stability_due"),
     )
+    starter = host.get("start_workspace_event_consumption")
+    if callable(starter):
+        try:
+            starter(database)
+        except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError, OSError):
+            unavailable = True
     if unavailable:
         result["event_bus_error"] = "recovery_event_bus_unavailable"
     return result

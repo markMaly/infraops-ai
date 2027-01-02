@@ -40,6 +40,33 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+
+def _observe_bound(database, incident, generation, checkpoint, sample, now=None):
+    import sqlite3
+    from contextlib import closing
+    payload = dict(sample or {})
+    with closing(sqlite3.connect(database)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT site,environment,target_identity,enrollment_digest,action_id,dispatch_id,device FROM adaptive_stability WHERE incident=? AND generation=? AND checkpoint=?",
+            (incident, generation, checkpoint),
+        ).fetchone()
+    payload.setdefault("incident", incident)
+    payload.setdefault("generation", generation)
+    if row:
+        payload.setdefault("site", row["site"])
+        payload.setdefault("environment", row["environment"] or "default")
+        payload.setdefault("target_identity", row["target_identity"] or row["device"])
+        payload.setdefault("enrollment_digest", row["enrollment_digest"] or "test-enrollment")
+        payload.setdefault("action_id", row["action_id"])
+        payload.setdefault("dispatch_id", row["dispatch_id"] or row["action_id"])
+        payload.setdefault("recovery_episode", str(incident) + ":" + str(generation))
+    payload.setdefault("source", payload.get("source") or "probe")
+    if payload.get("sample_time") is None and now is not None:
+        payload["sample_time"] = now
+    return adaptive_stability_observe(database, incident, generation, checkpoint, payload, now)
+
+
 class AdaptiveRecoveryTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -98,15 +125,58 @@ class AdaptiveRecoveryTests(unittest.TestCase):
         decision = adaptive_recovery_decide({"mode": "ENFORCED", "emergency_stop": False, "failed_attempt_blocked": True, "memory_status": "OK"}, NOW)
         self.assertEqual(decision["decision"], "SUPPRESS_REPEATED_REPAIR")
 
+    def test_negative_memory_precedes_all_feedback(self):
+        from resolver.infrastructure.persistence.recovery_memory import FEEDBACK_VERDICTS
+        for verdict in FEEDBACK_VERDICTS:
+            for restriction in ({"failed_attempt_blocked": True}, {"cooldown": {"active": True}}):
+                with self.subTest(verdict=verdict, restriction=restriction):
+                    decision = adaptive_recovery_decide({"mode": "ENFORCED", "emergency_stop": False, "memory_status": "OK", "operator_feedback": verdict, **restriction}, NOW)
+                    self.assertEqual(decision["decision"], "SUPPRESS_REPEATED_REPAIR")
+
+    def test_feedback_cannot_bypass_runtime_guard_for_each_target_kind(self):
+        from resolver.adaptive_recovery import adaptive_runtime_context_from_case
+        from resolver.infrastructure.persistence.recovery_memory import FEEDBACK_VERDICTS
+        settings = {"emergency_stop": False, "auto_mode": "full"}
+        targets = ({"kind": "ubuntu", "device": "dns1", "unit": "dns1"},
+                   {"kind": "docker", "device": "plex", "service": "plex"},
+                   {"kind": "alloy", "device": "alloy", "service": "alloy"})
+        for target in targets:
+            for verdict in FEEDBACK_VERDICTS:
+                with self.subTest(target=target, verdict=verdict):
+                    fingerprint = "fp-" + target["device"] + "-" + verdict
+                    case = {"id": fingerprint, "generation": 1, "fingerprint": fingerprint, "event": json.dumps({"labels": {"site": "malachov"}})}
+                    context = adaptive_runtime_context_from_case(case, target, settings, [], self.db, NOW)
+                    failed_attempt_record(self.db, fingerprint, context["action_id"], context["target_hash"], context["enrollment_digest"], "verification_failed", NOW)
+                    adaptive_feedback_record(self.db, case["id"], 1, verdict, "", NOW, operator="operator-1", site="malachov", target=target["device"], fingerprint=fingerprint)
+                    guard = adaptive_pre_dispatch_guard(self.db, case, target, settings, NOW)
+                    self.assertFalse(guard["allow"])
+                    self.assertEqual(guard["reason"], "same_action_failed_or_relapsed")
+
     def test_recovery_followed_by_relapse_after_eight_minutes(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "linux_service_start", NOW, NOW)
-        adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "unhealthy", "sample_time": NOW + 480}, NOW + 480)
+        _observe_bound(self.db, "inc", 1, "m5", {"status": "unhealthy", "sample_time": NOW + 480}, NOW + 480)
         projected = adaptive_stability_project(self.db, "inc", 1, NOW + 480, recurrent=True)
         self.assertEqual(projected["state"], "RELAPSED")
         cool = adaptive_cooldown_start(self.db, "malachov", "dns1", "fp", "linux_service_start", digest("e"), "relapse", NOW + 480)
         again = adaptive_cooldown_start(self.db, "malachov", "dns1", "fp", "linux_service_start", digest("e"), "relapse", NOW + 500)
         self.assertEqual(cool["expires"], again["expires"])
         self.assertFalse(again["extended"])
+
+    def test_relapse_survives_unknown_healthy_and_restart(self):
+        from resolver.infrastructure.persistence.recovery_memory import adaptive_memory_finalize
+        self.record(1, outcome="UNVERIFIED", stability=None)
+        incident = "inc-dns1-1"
+        adaptive_stability_schedule(self.db, incident, 1, "malachov", "dns1", "linux_service_start", NOW, NOW)
+        first = _observe_bound(self.db, incident, 1, "m5", {"status": "unhealthy", "sample_time": NOW + 300}, NOW + 300)
+        self.assertEqual(first["projection"], "relapsed")
+        for checkpoint, sample, stamp in (("m5", {"status": "unknown"}, NOW + 301),
+                                          ("m5", {"status": "healthy", "sample_time": NOW + 302}, NOW + 302),
+                                          ("m30", {"status": "healthy", "sample_time": NOW + 1800}, NOW + 1800)):
+            self.assertEqual(_observe_bound(self.db, incident, 1, checkpoint, sample, stamp)["projection"], "relapsed")
+        self.assertEqual(adaptive_stability_project(self.db, incident, 1, NOW + 1800)["state"], "RELAPSED")
+        self.assertEqual(adaptive_memory_finalize(self.db, incident, 1, "VERIFIED_SUCCESS", 1800, NOW + 1800)["reason"], "relapse_preserved")
+        self.assertTrue(adaptive_memory_finalize(self.db, incident, 1, "RELAPSED", None, NOW + 1800)["updated"])
+        self.assertEqual(adaptive_memory_finalize(self.db, incident, 1, "UNVERIFIED", None, NOW + 1801)["reason"], "relapse_preserved")
 
     def test_same_device_name_at_another_site(self):
         self.record(1, site="malachov", device="dns1")
@@ -182,6 +252,28 @@ class AdaptiveRecoveryTests(unittest.TestCase):
         self.assertTrue(loaded["active"])
         self.assertEqual(loaded["expires"], started["expires"])
 
+    def test_disabled_sites_do_not_starve_due_checkpoints(self):
+        import runpy
+        from resolver.infrastructure.persistence.recovery_memory import adaptive_process_stability_due
+        for index in range(55):
+            adaptive_stability_schedule(self.db, "disabled-%03d" % index, 1, "disabled", "dns1", "op", NOW, NOW)
+            adaptive_stability_schedule(self.db, "enabled-%03d" % index, 1, "enabled", "dns1", "op", NOW, NOW)
+        observed = []
+        sample = lambda item: observed.append(item["incident"]) or {"status": "unknown"}
+        mode = lambda site: "DISABLED" if site == "disabled" else "ENFORCED"
+        upgrade = Path(__file__).resolve().parents[1] / "upgrades" / "upgrade-infraops-v238.py"
+        load = runpy.run_path(str(upgrade))["_load"]
+        runtime = {}
+        for module in ("domain/contracts/observation_clock", "application/ports/recovery_memory", "infrastructure/persistence/recovery_memory"):
+            exec(load(module), runtime)
+        generated_due = runtime["adaptive_stability_due"](self.db, NOW + 300, mode)
+        self.assertEqual([item["incident"] for item in generated_due], ["enabled-%03d" % index for index in range(50)])
+        first = adaptive_process_stability_due(self.db, sample, mode, NOW + 300)
+        second = adaptive_process_stability_due(self.db, sample, mode, NOW + 300)
+        self.assertEqual(len(first), 50)
+        self.assertEqual(len(second), 5)
+        self.assertEqual(observed, ["enabled-%03d" % index for index in range(55)])
+
     def test_emergency_stop_during_planning(self):
         decision = adaptive_recovery_decide({"emergency_stop": True, "mode": "ENFORCED"}, NOW)
         self.assertEqual(decision["decision"], "ESCALATE_TO_OPERATOR")
@@ -202,12 +294,12 @@ class AdaptiveRecoveryTests(unittest.TestCase):
 
     def test_stale_monitoring_evidence(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "op", NOW, NOW)
-        result = adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW - 1000}, NOW + 300)
+        result = _observe_bound(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW - 1000}, NOW + 300)
         self.assertEqual(result["projection"], "unknown")
 
     def test_missing_monitoring_samples(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "op", NOW, NOW)
-        result = adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "unknown"}, NOW + 300)
+        result = _observe_bound(self.db, "inc", 1, "m5", {"status": "unknown"}, NOW + 300)
         self.assertEqual(result["projection"], "unknown")
         projected = adaptive_stability_project(self.db, "inc", 1, NOW + 400)
         self.assertEqual(projected["state"], "INSUFFICIENT_EVIDENCE")
@@ -240,6 +332,31 @@ class AdaptiveRecoveryTests(unittest.TestCase):
         guard = adaptive_pre_dispatch_guard(self.db, {"id": "inc", "generation": 1, "fingerprint": "fp", "event": "{}"}, {"kind": "ubuntu", "device": "dns1"}, {"emergency_stop": False, "auto_mode": "full"}, NOW)
         self.assertTrue(guard["allow"])
 
+    def test_site_override_uses_canonical_identity_and_rejects_conflicts(self):
+        from resolver.domain.recovery.identity import adaptive_recovery_identity
+        env = {"INFRAOPS_ADAPTIVE_RECOVERY_MODE": "ENFORCED", "INFRAOPS_ADAPTIVE_RECOVERY_SITES": '{"Bernolakovo":"DISABLED","LEGACY":"SHADOW"}'}
+        identity = adaptive_recovery_identity("Bernolakovo", "docker", "plex", "plex")
+        self.assertEqual(identity["site"], "bernolakovo")
+        self.assertEqual(adaptive_recovery_mode(identity["site"], env), "DISABLED")
+        self.assertEqual(adaptive_recovery_mode("BERNOLAKOVO", env), "DISABLED")
+        self.assertEqual(adaptive_recovery_mode("legacy", env), "SHADOW")
+        for raw in ('{"Bernolakovo":"DISABLED","bernolakovo":"ENFORCED"}', '{"lab":"DISABLED","lab":"ENFORCED"}', 'invalid', '[]', ''):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                adaptive_recovery_mode("bernolakovo", {**env, "INFRAOPS_ADAPTIVE_RECOVERY_SITES": raw})
+
+    def test_generated_runtime_site_override_parity(self):
+        import runpy
+        upgrade = Path(__file__).resolve().parents[1] / "upgrades" / "upgrade-infraops-v238.py"
+        load = runpy.run_path(str(upgrade))["_load"]
+        runtime = {}
+        for module in ("domain/recovery/identity", "application/services/recovery_settings"):
+            exec(load(module), runtime)
+        env = {"INFRAOPS_ADAPTIVE_RECOVERY_MODE": "ENFORCED", "INFRAOPS_ADAPTIVE_RECOVERY_SITES": '{"Bernolakovo":"DISABLED"}'}
+        self.assertEqual(runtime["adaptive_recovery_mode"]("bernolakovo", env), "DISABLED")
+        env["INFRAOPS_ADAPTIVE_RECOVERY_SITES"] = '{"lab":"DISABLED","LAB":"ENFORCED"}'
+        with self.assertRaises(ValueError):
+            runtime["adaptive_recovery_mode"]("lab", env)
+
     def test_disabled_mode_regression_compatibility(self):
         os.environ["INFRAOPS_ADAPTIVE_RECOVERY_MODE"] = "DISABLED"
         self.assertEqual(adaptive_recovery_mode("malachov"), "DISABLED")
@@ -256,7 +373,8 @@ class AdaptiveRecoveryTests(unittest.TestCase):
         for module in ("domain/contracts/observation_clock", "domain/recovery/decisions"):
             exec(load(module), runtime)
         for override in ({}, {"mode": "SHADOW"}, {"mode": "DISABLED"}, {"emergency_stop": True},
-                         {"memory_status": "MEMORY_UNAVAILABLE"}, {"failed_attempt_blocked": False}):
+                         {"memory_status": "MEMORY_UNAVAILABLE"}, {"failed_attempt_blocked": False},
+                         {"operator_feedback": "repair_unsuccessful"}):
             with self.subTest(override=override):
                 case = {**context, **override}
                 package = adaptive_recovery_decide(case, NOW)
@@ -308,8 +426,8 @@ class AdaptiveRecoveryTests(unittest.TestCase):
 
     def test_late_and_out_of_order_monitoring_events(self):
         adaptive_stability_schedule(self.db, "inc", 1, "malachov", "dns1", "op", NOW, NOW)
-        adaptive_stability_observe(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW + 300}, NOW + 300)
-        adaptive_stability_observe(self.db, "inc", 1, "m30", {"status": "healthy", "sample_time": NOW + 1800}, NOW + 1800)
+        _observe_bound(self.db, "inc", 1, "m5", {"status": "healthy", "sample_time": NOW + 300}, NOW + 300)
+        _observe_bound(self.db, "inc", 1, "m30", {"status": "healthy", "sample_time": NOW + 1800}, NOW + 1800)
         projected = adaptive_stability_project(self.db, "inc", 1, NOW + 1801)
         self.assertEqual(projected["state"], "VERIFIED_SUCCESS")
 

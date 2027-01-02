@@ -336,6 +336,7 @@ class RealHttpParitySmoke(unittest.TestCase):
             self.assertNotEqual(code, 200)
         finally:
             httpd.shutdown()
+            httpd.server_close()
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Adaptive recovery operations
 
-Default `INFRAOPS_ADAPTIVE_RECOVERY_MODE=DISABLED`. Site overrides use `INFRAOPS_ADAPTIVE_RECOVERY_SITES`.
+Default `INFRAOPS_ADAPTIVE_RECOVERY_MODE=DISABLED`. Site overrides use `INFRAOPS_ADAPTIVE_RECOVERY_SITES`, a JSON object mapping site identifiers to modes. Site identifiers match case-insensitively and must be at most 64 characters. Malformed configuration, invalid entries, and duplicate identifiers with conflicting modes raise a configuration error rather than falling back to the global mode.
 
 - `DISABLED`: existing dispatch behavior.
 - `SHADOW`: compute and store decisions. Dispatch, live checks, and notifications stay unchanged.

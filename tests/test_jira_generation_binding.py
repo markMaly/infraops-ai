@@ -45,6 +45,7 @@ class JiraGenerationBindingTests(unittest.TestCase):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _JiraHandler)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         _JiraHandler.create_count = 0
 

@@ -2,18 +2,25 @@
 import json
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 
 
+@contextmanager
 def workspace_sqlite(database):
-    db = sqlite3.connect(database, timeout=30)
-    db.execute("PRAGMA busy_timeout=30000")
-    db.row_factory = sqlite3.Row
-    return db
+    with closing(sqlite3.connect(database, timeout=30)) as db, db:
+        db.execute("PRAGMA busy_timeout=30000")
+        db.row_factory = sqlite3.Row
+        yield db
+
+
+_SCHEMA_READY = set()
 
 
 def workspace_ensure_schema(database):
-    with closing(workspace_sqlite(database)) as db, db:
+    key = str(database)
+    if key in _SCHEMA_READY:
+        return
+    with workspace_sqlite(database) as db, db:
         db.executescript(
             """
             CREATE TABLE IF NOT EXISTS workspace_preferences (
@@ -138,11 +145,23 @@ def workspace_ensure_schema(database):
                 created REAL NOT NULL,
                 PRIMARY KEY (issue_key, digest)
             );
+            CREATE TABLE IF NOT EXISTS jira_history_sync_leases (
+                project TEXT PRIMARY KEY,
+                owner TEXT NOT NULL,
+                expires REAL NOT NULL
+            );
             CREATE INDEX IF NOT EXISTS idx_workspace_events_seq ON workspace_events(sequence);
+            CREATE INDEX IF NOT EXISTS idx_workspace_events_pending ON workspace_events(processed, sequence);
             CREATE INDEX IF NOT EXISTS idx_jira_history_service ON jira_history_issues(service, environment);
             CREATE INDEX IF NOT EXISTS idx_recovery_experience_fp ON recovery_experience(fingerprint);
             """
         )
+        db.execute("BEGIN IMMEDIATE")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(jira_history_checkpoint)")}
+        if "pending_updated_after" not in columns:
+            db.execute("ALTER TABLE jira_history_checkpoint ADD COLUMN pending_updated_after TEXT")
+            db.execute("UPDATE jira_history_checkpoint SET updated_after=NULL, next_page_token=NULL, last_success=NULL, last_status='legacy_pagination_restart' WHERE next_page_token IS NOT NULL")
+    _SCHEMA_READY.add(key)
 
 
 def workspace_next_sequence(db):
@@ -155,7 +174,7 @@ def workspace_append_event(database, event, now=None):
     stamp = time.time() if now is None else now
     event_id = event["event_id"]
     key = event["idempotency_key"]
-    with closing(workspace_sqlite(database)) as db, db:
+    with workspace_sqlite(database) as db, db:
         db.execute("BEGIN IMMEDIATE")
         existing = db.execute(
             "SELECT event_id, sequence FROM workspace_events WHERE idempotency_key=? OR event_id=?",
@@ -184,7 +203,7 @@ def workspace_append_event(database, event, now=None):
 
 def workspace_mark_event_processed(database, event_id, *, ok, error=None, now=None):
     stamp = time.time() if now is None else now
-    with closing(workspace_sqlite(database)) as db, db:
+    with workspace_sqlite(database) as db, db:
         db.execute("BEGIN IMMEDIATE")
         if ok:
             db.execute("UPDATE workspace_events SET processed=1 WHERE event_id=?", (event_id,))
@@ -203,7 +222,7 @@ def workspace_replay_events(database, after_sequence=0, limit=100):
     workspace_ensure_schema(database)
     limit = 100 if type(limit) is not int else max(1, min(limit, 200))
     after = 0 if type(after_sequence) is not int else max(0, after_sequence)
-    with closing(workspace_sqlite(database)) as db:
+    with workspace_sqlite(database) as db:
         rows = db.execute(
             "SELECT event_id,type,source,subject,correlation_id,causation_id,sequence,observed_at,payload,processed "
             "FROM workspace_events WHERE sequence>? ORDER BY sequence ASC LIMIT ?",
@@ -227,6 +246,12 @@ def workspace_replay_events(database, after_sequence=0, limit=100):
 
 
 from resolver.application.ports.workspace_store import bind_workspace_store
+from resolver.infrastructure.persistence.workspace_event_bus import (
+    attach_workspace_event_bus,
+    bind_workspace_event_handler,
+    register_workspace_event_consumer,
+    start_workspace_event_consumption,
+)
 
 bind_workspace_store(
     workspace_ensure_schema=workspace_ensure_schema,
@@ -234,4 +259,8 @@ bind_workspace_store(
     workspace_append_event=workspace_append_event,
     workspace_mark_event_processed=workspace_mark_event_processed,
     workspace_replay_events=workspace_replay_events,
+    attach_workspace_event_bus=attach_workspace_event_bus,
+    start_workspace_event_consumption=start_workspace_event_consumption,
+    register_workspace_event_consumer=register_workspace_event_consumer,
+    bind_workspace_event_handler=bind_workspace_event_handler,
 )

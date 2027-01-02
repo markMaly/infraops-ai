@@ -201,6 +201,7 @@ class OperatorAcceptanceTests(unittest.TestCase):
                     self.assertEqual(requests.count("/rest/ip/neighbor"), 2)
             finally:
                 server.shutdown()
+                server.server_close()
                 thread.join()
 
     def test_unconfirmed_edge_does_not_authorize_recovery(self):

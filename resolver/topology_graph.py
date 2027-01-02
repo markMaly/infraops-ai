@@ -4,6 +4,7 @@ import time
 from contextlib import closing
 from .topology_changes import topology_change_history,topology_attachment_candidates,topology_port_evidence
 from .config_drift import config_drift_history
+from .topology_memory import ensure_topology_observation_schema, topology_neighbor_table
 
 def topology_identity_map(database,now,max_age=1800):
     """Only unique fresh self identities map to enrolled aliases; no name guessing."""
@@ -71,9 +72,10 @@ def build_topology_graph(rows,now,max_age=3600,identity_map=None,epoch_resolver=
 
 def topology_graph_snapshot(database):
     now=time.time()
+    ensure_topology_observation_schema(database)
     with closing(sqlite3.connect(database)) as db:
-        exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topology_observations'").fetchone()
-        rows=db.execute("SELECT device,relation,peer,source,observed FROM topology_observations WHERE observed>=? ORDER BY observed DESC LIMIT 2001",(now-3600,)).fetchall() if exists else []
+        table=topology_neighbor_table(db)
+        rows=db.execute("SELECT device,relation,peer,source,observed FROM %s WHERE observed>=? ORDER BY observed DESC LIMIT 2001" % table,(now-3600,)).fetchall() if table else []
     identities=topology_identity_map(database,now)
     resolve=topology_epoch_resolver(database,now)
     result=build_topology_graph(rows[:2000],now,epoch_resolver=resolve)
@@ -95,10 +97,11 @@ def topology_graph_at(database, at, max_age=3600):
         raise ValueError("Invalid topology timestamp")
     if type(max_age) not in (int,float) or not 60<=max_age<=86400:
         raise ValueError("Invalid topology max age")
+    ensure_topology_observation_schema(database)
     with closing(sqlite3.connect(database)) as db:
-        exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='topology_observations'").fetchone()
-        rows=db.execute("""SELECT device,relation,peer,source,observed FROM topology_observations
-            WHERE observed>=? AND observed<=? ORDER BY observed DESC LIMIT 2001""",(at-max_age,at)).fetchall() if exists else []
+        table=topology_neighbor_table(db)
+        rows=db.execute("""SELECT device,relation,peer,source,observed FROM %s
+            WHERE observed>=? AND observed<=? ORDER BY observed DESC LIMIT 2001""" % table,(at-max_age,at)).fetchall() if table else []
     result=build_topology_graph(rows[:2000],at,max_age=max_age)
     result["as_of"]=at
     result["historical"]=True

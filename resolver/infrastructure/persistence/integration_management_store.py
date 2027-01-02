@@ -2,18 +2,25 @@
 import json
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 
 
+@contextmanager
 def integration_management_sqlite(database):
-    db = sqlite3.connect(database, timeout=30)
-    db.execute("PRAGMA busy_timeout=30000")
-    db.row_factory = sqlite3.Row
-    return db
+    with closing(sqlite3.connect(database, timeout=30)) as db, db:
+        db.execute("PRAGMA busy_timeout=30000")
+        db.row_factory = sqlite3.Row
+        yield db
+
+
+_INTEGRATION_SCHEMA_READY = set()
 
 
 def integration_management_ensure_schema(database):
-    with closing(integration_management_sqlite(database)) as db, db:
+    key = str(database)
+    if key in _INTEGRATION_SCHEMA_READY:
+        return
+    with integration_management_sqlite(database) as db, db:
         db.executescript(
             """
             CREATE TABLE IF NOT EXISTS credential_profiles (
@@ -83,8 +90,25 @@ def integration_management_ensure_schema(database):
                 failures INTEGER NOT NULL,
                 locked_until REAL
             );
+            CREATE TABLE IF NOT EXISTS credential_rotation_evidence (
+                profile_id TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                integration_id TEXT NOT NULL,
+                target_identity TEXT NOT NULL,
+                config_revision INTEGER NOT NULL,
+                state TEXT NOT NULL,
+                evidence_digest TEXT NOT NULL,
+                validated_at REAL NOT NULL,
+                PRIMARY KEY (profile_id, version, integration_id)
+            );
+            CREATE TABLE IF NOT EXISTS credential_rotation_locks (
+                profile_id TEXT PRIMARY KEY,
+                owner TEXT NOT NULL,
+                expires REAL NOT NULL
+            );
             """
         )
+    _INTEGRATION_SCHEMA_READY.add(key)
 
 
 class IntegrationManagementStore:
@@ -122,16 +146,76 @@ class IntegrationManagementStore:
                     record.get("last_validated"), record.get("last_rotated"), record.get("expires_at"),
                 ),
             )
+            existing_version = db.execute(
+                "SELECT state FROM credential_secret_versions WHERE profile_id=? AND version=?",
+                (record["id"], record["version"]),
+            ).fetchone()
+            version_state = record["state"]
+            if existing_version and record["state"] == "rotating" and existing_version["state"] in ("active", "rotating"):
+                version_state = existing_version["state"] if existing_version["state"] == "active" else "active"
             db.execute(
                 "INSERT OR REPLACE INTO credential_secret_versions(profile_id,version,secret_ref,state,created) VALUES (?,?,?,?,?)",
-                (record["id"], record["version"], record["secret_ref"], record["state"], record["updated"]),
+                (record["id"], record["version"], record["secret_ref"], version_state, record["updated"]),
             )
 
-    def get_profile(self, profile_id):
+    def save_secret_version(self, profile_id, version, secret_ref, state, now=None):
+        stamp = time.time() if now is None else now
+        with integration_management_sqlite(self.database) as db, db:
+            db.execute(
+                "INSERT OR REPLACE INTO credential_secret_versions(profile_id,version,secret_ref,state,created) VALUES (?,?,?,?,?)",
+                (profile_id, int(version), secret_ref, state, stamp),
+            )
+
+    def get_secret_version(self, profile_id, version):
         with integration_management_sqlite(self.database) as db:
-            row = db.execute("SELECT * FROM credential_profiles WHERE id=?", (profile_id,)).fetchone()
-        if not row:
-            return None
+            row = db.execute(
+                "SELECT secret_ref,state,created FROM credential_secret_versions WHERE profile_id=? AND version=?",
+                (profile_id, int(version)),
+            ).fetchone()
+        return None if not row else {"secret_ref": row["secret_ref"], "state": row["state"], "created": row["created"]}
+
+    def save_rotation_evidence(self, rows, now=None):
+        stamp = time.time() if now is None else now
+        with integration_management_sqlite(self.database) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            for row in rows:
+                db.execute(
+                    """INSERT OR REPLACE INTO credential_rotation_evidence(
+                        profile_id,version,integration_id,target_identity,config_revision,state,evidence_digest,validated_at
+                    ) VALUES (?,?,?,?,?,?,?,?)""",
+                    (
+                        row["profile_id"], int(row["version"]), row["integration_id"], row["target_identity"],
+                        int(row["config_revision"]), row["state"], row["evidence_digest"], stamp,
+                    ),
+                )
+
+    def list_rotation_evidence(self, profile_id, version):
+        with integration_management_sqlite(self.database) as db:
+            rows = db.execute(
+                "SELECT * FROM credential_rotation_evidence WHERE profile_id=? AND version=? ORDER BY integration_id",
+                (profile_id, int(version)),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def acquire_rotation_lock(self, profile_id, owner, *, now=None, ttl=30):
+        stamp = time.time() if now is None else now
+        with integration_management_sqlite(self.database) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT owner,expires FROM credential_rotation_locks WHERE profile_id=?", (profile_id,)).fetchone()
+            if row and float(row["expires"]) > stamp and row["owner"] != owner:
+                return False
+            db.execute(
+                "INSERT INTO credential_rotation_locks(profile_id,owner,expires) VALUES (?,?,?) "
+                "ON CONFLICT(profile_id) DO UPDATE SET owner=excluded.owner,expires=excluded.expires",
+                (profile_id, owner, stamp + ttl),
+            )
+            return True
+
+    def release_rotation_lock(self, profile_id, owner):
+        with integration_management_sqlite(self.database) as db, db:
+            db.execute("DELETE FROM credential_rotation_locks WHERE profile_id=? AND owner=?", (profile_id, owner))
+
+    def _profile_from_row(self, row):
         metadata = json.loads(row["metadata"])
         metadata.update({
             "id": row["id"], "owner": row["owner"], "secret_provider": row["provider"], "secret_ref": row["secret_ref"],
@@ -140,13 +224,20 @@ class IntegrationManagementStore:
         })
         return metadata
 
+    def get_profile(self, profile_id):
+        with integration_management_sqlite(self.database) as db:
+            row = db.execute("SELECT * FROM credential_profiles WHERE id=?", (profile_id,)).fetchone()
+        if not row:
+            return None
+        return self._profile_from_row(row)
+
     def list_profiles(self, owner=None):
         with integration_management_sqlite(self.database) as db:
             if owner:
-                rows = db.execute("SELECT id FROM credential_profiles WHERE owner=? ORDER BY id", (owner,)).fetchall()
+                rows = db.execute("SELECT * FROM credential_profiles WHERE owner=? ORDER BY id", (owner,)).fetchall()
             else:
-                rows = db.execute("SELECT id FROM credential_profiles ORDER BY id").fetchall()
-        return [self.get_profile(row["id"]) for row in rows]
+                rows = db.execute("SELECT * FROM credential_profiles ORDER BY id").fetchall()
+        return [self._profile_from_row(row) for row in rows]
 
     def save_integration(self, record):
         with integration_management_sqlite(self.database) as db, db:
@@ -159,22 +250,25 @@ class IntegrationManagementStore:
                  1 if record.get("draft") else 0, record.get("config_version") or 1, record.get("updated") or time.time()),
             )
 
+    def _integration_from_row(self, row):
+        payload = json.loads(row["payload"])
+        payload.update({"id": row["id"], "owner": row["owner"], "enabled": bool(row["enabled"]), "draft": bool(row["draft"]), "config_version": row["config_version"], "updated": row["updated"]})
+        return payload
+
     def get_integration(self, integration_id):
         with integration_management_sqlite(self.database) as db:
             row = db.execute("SELECT * FROM managed_integrations WHERE id=?", (integration_id,)).fetchone()
         if not row:
             return None
-        payload = json.loads(row["payload"])
-        payload.update({"id": row["id"], "owner": row["owner"], "enabled": bool(row["enabled"]), "draft": bool(row["draft"]), "config_version": row["config_version"], "updated": row["updated"]})
-        return payload
+        return self._integration_from_row(row)
 
     def list_integrations(self, owner=None):
         with integration_management_sqlite(self.database) as db:
             if owner:
-                rows = db.execute("SELECT id FROM managed_integrations WHERE owner=? ORDER BY id", (owner,)).fetchall()
+                rows = db.execute("SELECT * FROM managed_integrations WHERE owner=? ORDER BY id", (owner,)).fetchall()
             else:
-                rows = db.execute("SELECT id FROM managed_integrations ORDER BY id").fetchall()
-        return [self.get_integration(row["id"]) for row in rows]
+                rows = db.execute("SELECT * FROM managed_integrations ORDER BY id").fetchall()
+        return [self._integration_from_row(row) for row in rows]
 
     def record_diagnostic(self, integration_id, state, result, now=None):
         stamp = time.time() if now is None else now
@@ -263,6 +357,10 @@ from resolver.infrastructure.secrets.nordpass_provider import (
     nordpass_provider_status,
     nordpass_read_field,
     nordpass_runtime_mode,
+    nordpass_metrics_snapshot,
+    nordpass_write_provisioned_secret,
+    nordpass_metric_set,
+    nordpass_invalidate_read_cache,
 )
 from resolver.infrastructure.secrets.secret_providers import secret_provider_for
 
@@ -274,4 +372,9 @@ bind_integration_management(
     nordpass_folder_metadata=nordpass_folder_metadata,
     nordpass_read_field=nordpass_read_field,
     nordpass_runtime_mode=nordpass_runtime_mode,
+    nordpass_metrics_snapshot=nordpass_metrics_snapshot,
+    nordpass_provider_probe=lambda: nordpass_provider_status(live=True),
+    nordpass_write_provisioned_secret=nordpass_write_provisioned_secret,
+    nordpass_metric_set=nordpass_metric_set,
+    nordpass_invalidate_read_cache=nordpass_invalidate_read_cache,
 )
