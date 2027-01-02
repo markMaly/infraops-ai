@@ -156,6 +156,12 @@
    card.append(el('p','Recommended action: '+(top.recommended_action||'diagnose')));
    const actions=el('div',undefined,'ows-actions');
    actions.append(button('Diagnose',()=>runWorkspaceAction({id:'diagnose_dns',state_changing:false,available:true,target:top.probable_cause||'dns'}),'primary'));
+   actions.append(button('Request recovery approval',async()=>{
+    try{
+     const result=await request('/operations-workspace/resolve',{incident:top.id,request_id:'ui-'+top.id,phase:'begin'});
+     toast(result.accepted?'Recovery request recorded. Execution stays approval-controlled.':'Recovery request refused: '+(result.reason||'denied'));
+    }catch(err){toast(err.message);}
+   }));
    actions.append(button('View impact',()=>navigate('topology')));
    actions.append(button('Show history',()=>navigate('jira')));
    actions.append(button('Ask JARVIS',()=>{workspaceContext.incident=top.id;navigate('jarvis');}));

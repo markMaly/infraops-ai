@@ -42,14 +42,20 @@ def resolution_request_begin(database, incident, request_id, *, config=None, now
     stamp = time.time() if now is None else now
     try:
         from resolver.application.ports.integration_management import integration_port_store
-        from resolver.application.use_cases.credential_manager import credential_manager_resolve_secret
         store = integration_port_store(database)
-        for item in store.list_integrations():
-            if item.get("recovery_enabled") is not True or not item.get("credential_profile"):
-                continue
-            credential_manager_resolve_secret(database, item["credential_profile"], purpose="recovery")
-    except (KeyError, RuntimeError, PermissionError):
-        return {"accepted": False, "reason": "credential_evidence_unavailable", "execution_authorized": False, "authority": "none"}
+    except RuntimeError as exc:
+        if "unbound" not in str(exc):
+            raise
+        store = None
+    if store is not None:
+        from resolver.application.use_cases.credential_manager import credential_manager_resolve_secret
+        try:
+            for item in store.list_integrations():
+                if item.get("recovery_enabled") is not True or not item.get("credential_profile"):
+                    continue
+                credential_manager_resolve_secret(database, item["credential_profile"], purpose="recovery")
+        except (KeyError, RuntimeError, PermissionError):
+            return {"accepted": False, "reason": "credential_evidence_unavailable", "execution_authorized": False, "authority": "none"}
     digest = resolution_config_digest(config)
     binding = resolution_binding_digest(database) or digest
     with workspace_sqlite(database) as db, db:

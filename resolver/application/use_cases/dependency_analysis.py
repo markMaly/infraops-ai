@@ -3,7 +3,7 @@ import sqlite3
 from contextlib import closing
 
 from resolver.domain.contracts.observation_clock import observation_time
-from resolver.domain.dependencies.evaluation import dependency_criticality, dependency_recovery_order, dependency_shared_upstream
+from resolver.domain.dependencies.evaluation import dependency_adjacency, dependency_criticality, dependency_recovery_order, dependency_shared_upstream
 from resolver.domain.dependencies.model import LAYERS, WHAT_IF_QUESTIONS
 from resolver.application.ports.dependency_graph import (
     dependency_port_discover,
@@ -64,8 +64,18 @@ def dependency_map_view(database, now=None):
     snapshot = dependency_port_health_snapshot(database, now)
     health = snapshot.get("health") if isinstance(snapshot, dict) else {}
     nodes = []
+    adjacency = dependency_adjacency(graph)
+    nodes_by_id = {node["id"]: node for node in graph.get("nodes") or [] if isinstance(node, dict) and node.get("id")}
+    edges_by_node = {}
+    for edge in graph.get("edges") or []:
+        if not isinstance(edge, dict):
+            continue
+        for key in ("source", "target"):
+            ident = edge.get(key)
+            if ident:
+                edges_by_node.setdefault(ident, []).append(edge)
     for node in graph.get("nodes") or []:
-        crit = dependency_criticality(graph, node["id"])
+        crit = dependency_criticality(graph, node["id"], adjacency=adjacency, edges_by_node=edges_by_node, nodes_by_id=nodes_by_id)
         sample = health.get(node["id"]) if isinstance(health, dict) else None
         state = sample.get("state") if isinstance(sample, dict) else "UNKNOWN"
         nodes.append({**node, "criticality": crit["level"], "criticality_reasons": crit["reasons"], "health": state or "UNKNOWN", "freshness": (sample or {}).get("freshness") or "UNKNOWN"})

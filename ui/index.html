@@ -4069,6 +4069,12 @@ async function refreshHealthChip(){
    card.append(el('p','Recommended action: '+(top.recommended_action||'diagnose')));
    const actions=el('div',undefined,'ows-actions');
    actions.append(button('Diagnose',()=>runWorkspaceAction({id:'diagnose_dns',state_changing:false,available:true,target:top.probable_cause||'dns'}),'primary'));
+   actions.append(button('Request recovery approval',async()=>{
+    try{
+     const result=await request('/operations-workspace/resolve',{incident:top.id,request_id:'ui-'+top.id,phase:'begin'});
+     toast(result.accepted?'Recovery request recorded. Execution stays approval-controlled.':'Recovery request refused: '+(result.reason||'denied'));
+    }catch(err){toast(err.message);}
+   }));
    actions.append(button('View impact',()=>navigate('topology')));
    actions.append(button('Show history',()=>navigate('jira')));
    actions.append(button('Ask JARVIS',()=>{workspaceContext.incident=top.id;navigate('jarvis');}));
@@ -4285,6 +4291,21 @@ async function refreshHealthChip(){
    const card=el('section',undefined,'im-card');
    card.append(el('strong',profile.display_name||profile.id),el('p',(profile.credential_type||'')+' · '+(profile.secret_provider||'')+' · v'+(profile.version||1)));
    card.append(el('p','Used by: '+((profile.referencing_services||[]).join(', ')||'none'),'muted'));
+   const integration=el('input');
+   integration.placeholder='Integration id';
+   integration.setAttribute('aria-label','Integration id for '+profile.id);
+   card.append(integration,button('Assign credential',async()=>{
+    try{
+     const result=await request('/operations-workspace/credentials/nordpass/bind',{profile_id:profile.id,integration_id:integration.value});
+     toast(result.bound?'Credential assigned.':'Credential assignment was not recorded.');
+    }catch(err){toast(err.message);}
+   }));
+   card.append(button('Review rotation impact',async()=>{
+    try{
+     const result=await request('/operations-workspace/credentials/rotate',{action:'impact',id:profile.id});
+     toast('Rotation impact: '+String((result.referencing_integrations||[]).length)+' integrations. Browser secret entry stays disabled.');
+    }catch(err){toast(err.message);}
+   }));
    root.append(card);
   }
   const rec=await loadJson('/operations-workspace/credentials/recommendations');

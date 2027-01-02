@@ -91,6 +91,21 @@
    const card=el('section',undefined,'im-card');
    card.append(el('strong',profile.display_name||profile.id),el('p',(profile.credential_type||'')+' · '+(profile.secret_provider||'')+' · v'+(profile.version||1)));
    card.append(el('p','Used by: '+((profile.referencing_services||[]).join(', ')||'none'),'muted'));
+   const integration=el('input');
+   integration.placeholder='Integration id';
+   integration.setAttribute('aria-label','Integration id for '+profile.id);
+   card.append(integration,button('Assign credential',async()=>{
+    try{
+     const result=await request('/operations-workspace/credentials/nordpass/bind',{profile_id:profile.id,integration_id:integration.value});
+     toast(result.bound?'Credential assigned.':'Credential assignment was not recorded.');
+    }catch(err){toast(err.message);}
+   }));
+   card.append(button('Review rotation impact',async()=>{
+    try{
+     const result=await request('/operations-workspace/credentials/rotate',{action:'impact',id:profile.id});
+     toast('Rotation impact: '+String((result.referencing_integrations||[]).length)+' integrations. Browser secret entry stays disabled.');
+    }catch(err){toast(err.message);}
+   }));
    root.append(card);
   }
   const rec=await loadJson('/operations-workspace/credentials/recommendations');
